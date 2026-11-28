@@ -18,7 +18,8 @@ VERSION="${3:?usage: build-offline-deb.sh <payload-dir> <closure-dir> <version> 
 OUT_DIR="${4:?usage: build-offline-deb.sh <payload-dir> <closure-dir> <version> <out-dir>}"
 
 SCRIPT_DIR=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
-REPO_ROOT=$(cd -- "$SCRIPT_DIR/../../../.." && pwd)
+# 脚本在 <repo>/packaging/kylin/v10-sp1，上三级才是仓库根（多写一级会指到仓库的父目录）
+REPO_ROOT=$(cd -- "$SCRIPT_DIR/../../.." && pwd)
 GLIBC_MAX="2.31"
 PACKAGE_NAME="rustgis"
 DELIVERABLE="RustGIS-${VERSION}-kylin-v10-sp1-aarch64-glibc2.31-offline.deb"

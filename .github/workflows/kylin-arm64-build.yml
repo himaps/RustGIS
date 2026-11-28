@@ -218,11 +218,29 @@ jobs:
           path: closure
 
       - name: Build the deb
+        shell: bash
         run: |
           set -euo pipefail
           mkdir -p dist/kylin
-          bash packaging/kylin/v10-sp1/build-offline-deb.sh \
-            payload closure "${{ steps.version.outputs.version }}" dist/kylin
+          if bash packaging/kylin/v10-sp1/build-offline-deb.sh \
+              payload closure "${{ steps.version.outputs.version }}" dist/kylin \
+            > assemble.log 2>&1; then
+            tail -3 assemble.log
+          else
+            grep -aE '^E: |error|失败|缺少' assemble.log | sed -n '1,8p' | while IFS= read -r l; do
+              e="${l//\%/%%}"
+              printf '::error ::%s\n' "${e:0:400}"
+            done || true
+            exit 1
+          fi
+
+      - name: Upload assemble log
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: rustgis-kylin-assemble-log
+          path: assemble.log
+          if-no-files-found: warn
 
       - name: Upload workflow artifact
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
