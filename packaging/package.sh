@@ -277,11 +277,11 @@ SPEC
     ;;
 
   windows)
-    # PKG_ONLY=setup ships just the NSIS installer (the Release pipeline's choice): the
-    # portable zip, the .msi and the .msix are skipped, and so are the tools that build
-    # them.
+    # PKG_ONLY: `setup` ships just the NSIS installer; `setup-zip` (the Release pipeline's
+    # choice) ships the installer plus the portable zip; the .msi and the .msix are only
+    # built with the default `all`, and so are the tools that build them.
     only="${PKG_ONLY:-all}"
-    if [ "$only" = all ]; then
+    if [ "$only" = all ] || [ "$only" = setup-zip ]; then
     # Portable zip: unzip anywhere and run, no installer or admin rights.
     d="$work/$name"
     mkdir -p "$d"

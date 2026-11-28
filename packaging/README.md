@@ -1,11 +1,13 @@
 # Packaging
 
 The Release workflow (`.github/workflows/release.yml`, which starts when a
-`v*` tag is pushed) builds exactly two installers, and attaches them to that
-tag's release page:
+`v*` tag is pushed) builds exactly three installers, and attaches them to
+that tag's release page:
 
-- **Windows x64**: `package.sh` with `PKG_ONLY=setup` builds the NSIS
-  `RustGIS-<v>-windows-x86_64-setup.exe` on a `windows-latest` runner.
+- **Windows x64**: `package.sh` with `PKG_ONLY=setup-zip` builds the NSIS
+  `RustGIS-<v>-windows-x86_64-setup.exe` (per-user install, no admin
+  rights) and the portable `RustGIS-<v>-windows-x86_64-portable.zip`
+  (unzip anywhere and run, no installer) on a `windows-latest` runner.
 - **Kylin V10 SP1 (glibc 2.31) aarch64**: the reusable workflow
   `.github/workflows/kylin-arm64-build.yml` (referencing himaps/ZCode's aarch64 pipeline
   setup) builds the self-contained offline `.deb`: the aarch64 Rust binaries are compiled in a
@@ -23,6 +25,7 @@ root, which builds the web app into an image to host yourself (see
 and `cli.Dockerfile`, the command line's image.
 
 `package.sh` also packages the other shapes a host can build - the Linux
-tarball, .deb, .rpm and AppImage, the macOS .dmg, and the Windows portable
-zip, .msi and .msix (they are not part of the Release pipeline any more, but
-the script remains the one packaging tool).
+tarball, .deb, .rpm and AppImage, the macOS .dmg, and the Windows .msi and
+.msix (the portable zip and the NSIS installer are the Release pipeline's
+Windows shapes, the rest is `PKG_ONLY=all` territory; the script remains the
+one packaging tool).
