@@ -10,8 +10,13 @@ is the reference pipeline; 规范见该仓库 docs/kylin-v10-sp1-offline-deb.md)
   runner availability;
 - **only the Rust compile needs a GitHub-hosted ARM64 runner** (free for public repos;
   `ubuntu-24.04-arm` by default, overridable with the `RUSTGIS_ARM64_RUNNER` repository
-  variable). The build happens in a focal arm64 container so the binary's glibc
-  requirement is pinned to 2.31, the target's;
+  variable). The build happens in a focal arm64 container started with `docker run` from
+  the bare host (the shape ZCode's pipeline proved), so the binary's glibc requirement is
+  pinned to 2.31, the target's;
+- **failure diagnostics without logs**: the job logs API is unreadable anonymously, so
+  every step that can fail tees its output to a file and, on failure, re-emits the key
+  lines (apt/dpkg errors, the log tail) as `::error::` annotations with unique titles —
+  they show up in the run's check annotations without authentication.
 - **verify runs native on an ARM runner, or under QEMU on x64** (a simulated smoke failure
   is reported, not fatal: an emulator crash is not a verdict on the real machine).
 
@@ -44,7 +49,8 @@ version (the zero-upgrade assertion in `verify-offline-deb.sh`).
 
 | File | Runs where | Job |
 | --- | --- | --- |
-| `v10-sp1/collect-offline-closure.sh` | x64, inside `ubuntu:20.04` | BFS-expands `depends-seeds.txt` to the full closure; per-package `apt-get download pkg:arm64` (blacklist-aware, virtual-package-tolerant); writes the .debs + `closure-manifest.txt` and hard-fails on missing seeds or key transitive deps |
+| `v10-sp1/build-focal.sh` | inside the focal arm64 container (ARM runner host, `docker run`) | apt prep (`archive.ubuntu.com` still serves focal; `old-releases` does not) + rustup + `cargo build --release` of the two binaries |
+| `v10-sp1/collect-offline-closure.sh` | x64 host, `docker run ubuntu:20.04` | BFS-expands `depends-seeds.txt` to the full closure; per-package `apt-get download pkg:arm64` (blacklist-aware, virtual-package-tolerant); writes the .debs + `closure-manifest.txt` and hard-fails on missing seeds or key transitive deps |
 | `v10-sp1/build-offline-deb.sh` | x64 host | Assembles payload + closure into the deb; gates the whole payload's `GLIBC_*` symbols at 2.31; post-build payload self-check (`dpkg-deb -c` assertions — the closure-only-deb accident is caught here); writes the deliverable + its `.sha256` |
 | `v10-sp1/verify-offline-deb.sh` | inside a bare `ubuntu:20.04` arm64 container | `dpkg --unpack` → `install-deps.sh` → `dpkg --configure -a` → zero-upgrade assertion → `ldd` gate (zero `not found`) → headless smoke (`rustgis-cli logo`); the smoke is a hard gate only when `RUSTGIS_VERIFY_NATIVE=1` |
 | `v10-sp1/install-deps.sh`, `postinst`, `postrm` | shipped in the deb | target-side fill / deferred scheduling / uninstall housekeeping |
