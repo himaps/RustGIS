@@ -1,0 +1,26 @@
+# 离线闭包的 Depends 种子（focal / 银河麒麟 V10 SP1 aarch64 包名，与目标同源）。
+# 口径：RustGIS 桌面端（winit/egui/wgpu）在运行时 dlopen 的窗口与 GPU 运行库。
+# 这些不在 deb 的硬 Depends（那是 glibc/libgcc 的真实 ELF 依赖），而由离线闭包
+# 携带、install-deps.sh 在裸机上补齐；覆盖是否齐全由 verify job 的 ldd 门禁
+# （零 not found）仲裁。
+# 闭包按这些种子做 BFS 递归展开（collect-offline-closure.sh）。
+libx11-6
+libx11-xcb1
+libxcb1
+libxext6
+libxfixes3
+libxrender1
+libxi6
+libxcursor1
+libxrandr2
+libxtst6
+libxkbcommon0
+libxkbcommon-x11-0
+libwayland-client0
+libwayland-cursor0
+libdrm2
+libgbm1
+libgl1
+libegl1
+libgles2
+libvulkan1

@@ -277,12 +277,18 @@ SPEC
     ;;
 
   windows)
+    # PKG_ONLY=setup ships just the NSIS installer (the Release pipeline's choice): the
+    # portable zip, the .msi and the .msix are skipped, and so are the tools that build
+    # them.
+    only="${PKG_ONLY:-all}"
+    if [ "$only" = all ]; then
     # Portable zip: unzip anywhere and run, no installer or admin rights.
     d="$work/$name"
     mkdir -p "$d"
     cp "$bin/rustgis.exe" "$bin/rustgis-cli.exe" "$root/LICENSE" "$notices" "$root/README.md" "$d/"
     sed "s/@VERSION@/$version/g" "$root/packaging/windows/README-portable.txt" > "$d/README.txt"
     (cd "$work" && 7z a -tzip -bso0 "$dist/$name-portable.zip" "$name")
+    fi
 
     # Installers, as GeoLibre ships: setup.exe (NSIS) installs for the current user without admin
     # rights, the .msi (WiX) for all users. Both add a Start menu shortcut, put rustgis-cli on the
@@ -315,6 +321,7 @@ SPEC
       missing makensis setup.exe
     fi
 
+    if [ "$only" = all ]; then
     wix="$(command -v wix.exe || command -v wix || true)"
     if [ -n "$wix" ]; then
       # The license dialog shows RTF: LICENSE with RTF's special characters escaped.
@@ -358,6 +365,7 @@ SPEC
     fi
     [ -n "$makeappx" ] || { echo "makeappx.exe not found: install the Windows SDK" >&2; exit 1; }
     MSYS2_ARG_CONV_EXCL='*' "$makeappx" pack /d "$(cygpath -w "$m")" /p "$(cygpath -w "$dist/$name.msix")" /o
+    fi
     ;;
 esac
 

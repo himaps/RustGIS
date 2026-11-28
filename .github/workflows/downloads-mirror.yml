@@ -8,11 +8,10 @@
 name: Sync downloads.rustgis.app
 
 on:
-  # The app's packages (Release), the Python wheels (Python package) and the phone apps (Mobile
-  # release) are attached by separate workflows; whichever finishes last brings the mirror up to
-  # date.
+  # The app's packages (Release) are attached by that workflow; its completion brings the
+  # mirror up to date.
   workflow_run:
-    workflows: [Release, Python package, Mobile release]
+    workflows: [Release]
     types: [completed]
   workflow_dispatch:
     inputs:
@@ -20,9 +19,6 @@ on:
         description: Release tag to mirror (defaults to the latest release)
         required: false
         type: string
-  schedule:
-    # Safety net for release assets added or replaced outside the release workflow.
-    - cron: "23 7 * * *"
 
 permissions:
   contents: read
@@ -30,11 +26,14 @@ permissions:
 jobs:
   sync:
     name: Publish the latest release
-    # A workflow_run fires for trial runs too; only a published release's build counts.
+    # A workflow_run fires for trial runs too; only a tag's release build counts. The Release
+    # build now runs on a tag's push, so that event's ref is a v-tag.
     if: >-
       github.repository == 'opengeos/RustGIS' &&
       (github.event_name != 'workflow_run' ||
-       (github.event.workflow_run.event == 'release' &&
+       ((github.event.workflow_run.event == 'release' ||
+         (github.event.workflow_run.event == 'push' &&
+          startsWith(github.event.workflow_run.ref, 'refs/tags/v'))) &&
         github.event.workflow_run.conclusion == 'success'))
     # On the job, not the workflow: a run whose job the `if` skips (a pull request's Python
     # package build, say) must not join the group, or it cancels the release's own sync in
@@ -57,8 +56,8 @@ jobs:
         id: release
         env:
           REQUESTED_TAG: ${{ inputs.tag }}
-        # Only a manual run names its tag. A release's build or the schedule mirrors the latest
-        # release, read now that the job holds the concurrency slot: a late event from an older
+        # Only a manual run names its tag. A release's build mirrors the latest release,
+        # read now that the job holds the concurrency slot: a late event from an older
         # release can replace a newer one's pending run, and must not publish its own tag.
         run: |
           tag="${REQUESTED_TAG:-}"
