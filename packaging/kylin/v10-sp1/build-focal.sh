@@ -8,12 +8,12 @@
 set -euo pipefail
 export DEBIAN_FRONTEND=noninteractive
 
-# ---- focal 仍在 archive.ubuntu.com 服务（old-releases.ubuntu.com 不收 focal：
-# 该主机的 dists/focal 为 404，实测 2026-11）；Release 的 Valid-Until 已过期，
-# 必须显式关闭校验，云网络限时。 ----
+# ---- apt 源：arm64 包在 ports.ubuntu.com/ubuntu-ports（archive.ubuntu.com 是
+# amd64/i386 归档，不收 binary-arm64 索引——实测 404）；focal 仍在原地服务
+# （未迁 old-releases）。Release 的 Valid-Until 已过期，必须显式关闭校验，云网络限时。 ----
 apt_log=/tmp/apt-prep.log
 : > "$apt_log"
-printf 'deb http://archive.ubuntu.com/ubuntu focal main universe\n' > /etc/apt/sources.list
+printf 'deb http://ports.ubuntu.com/ubuntu-ports focal main universe\n' > /etc/apt/sources.list
 printf 'Acquire::http::Timeout "30";\nAcquire::https::Timeout "30";\nAcquire::Check-Valid-Until "false";\n' > /etc/apt/apt.conf.d/99-timeouts
 if ! timeout 1200 apt-get update -qq >>"$apt_log" 2>&1; then
   echo "[build-focal] E: apt-get update 失败：" >&2
