@@ -9,6 +9,10 @@ name: Kylin V10 SP1 aarch64 build
 #
 # 手动验证（不发布）：gh workflow run kylin-arm64-build.yml -R <repo> --ref main
 #   可选输入 version（默认用 Cargo.toml 的 workspace 版本）。
+#
+# 排障约定（参照 ZCode 流水线）：本机的 logs API 匿名不可读（401），所以每个可能失败
+# 的步骤都把日志 tee 到文件，失败时把关键行（apt/dpkg 错误、日志尾部）重发成
+# ::error:: 注解（title 唯一化、每步上限 10 条）——失败原因直接显现在 check-runs 里。
 
 on:
   workflow_call:
@@ -40,27 +44,15 @@ env:
   CARGO_TERM_COLOR: always
 
 jobs:
-  # aarch64 的原生编译：GitHub 提供的 ARM64 runner 上跑 focal (glibc 2.31) 容器，
-  # 二进制的 glibc 需求被固化到 2.31，正好满足目标机。
+  # aarch64 的原生编译：裸 ARM 宿主的 focal (glibc 2.31) 容器里 cargo build（ZCode
+  # 验证过的 docker run 形态；GHA 的 container job 形态把 apt/dpkg 的失败原因藏进
+  # 裸退出码里），二进制的 glibc 需求被固化到 2.31，正好满足目标机。
   build:
     name: Build Rust for aarch64 (ARM runner, focal container)
     runs-on: ${{ vars.RUSTGIS_ARM64_RUNNER || 'ubuntu-24.04-arm' }}
-    container: ubuntu:20.04
     timeout-minutes: 180
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-
-      # focal 已过标准支持期，apt 指向它的归档并限时（云 runner 上 apt 无超时会挂死几十分钟）。
-      - name: Prepare the build environment
-        run: |
-          set -euo pipefail
-          printf 'deb http://old-releases.ubuntu.com/ubuntu focal main universe\n' > /etc/apt/sources.list
-          printf 'Acquire::http::Timeout "30";\nAcquire::https::Timeout "30";\nAcquire::Check-Valid-Until "false";\n' > /etc/apt/apt.conf.d/99-timeouts
-          export DEBIAN_FRONTEND=noninteractive
-          timeout 1200 apt-get update -qq
-          timeout 1200 apt-get install -y -qq --no-install-recommends build-essential pkg-config curl ca-certificates
-
-      - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
 
       - name: Version
         id: version
@@ -74,15 +66,35 @@ jobs:
           version="${version#v}"
           echo "version=$version" >> "$GITHUB_OUTPUT"
 
-      - name: Build
-        run: cargo build --release --locked -p rustgis -p rustgis-cli
+      - name: Build in a focal arm64 container
+        run: |
+          set -euo pipefail
+          log=/tmp/build-focal.log
+          : > "$log"
+          if docker run --rm \
+            -v "$PWD:/repo" -w /repo \
+            ubuntu:20.04 \
+            bash packaging/kylin/v10-sp1/build-focal.sh >> "$log" 2>&1; then
+            echo "== tail of build-focal.log =="
+            tail -5 "$log"
+          else
+            {
+              echo "== tail of build-focal.log =="
+              tail -20 "$log" | tr -d '\r'
+            } > /tmp/build-diag.txt
+            head -10 /tmp/build-diag.txt | awk '{ i++; gsub(/%/, "%25"); print "::error title=build-focal-" i " ::" substr($0, 1, 400) }'
+            exit 1
+          fi
 
       # 二进制的 GLIBC 符号版本在链接期固化；目标机 2.31 是上限，先在这里快速失败。
+      # （宿主跑 objdump 检查容器内链接的产物；target/ 经挂载对宿主可见。）
       - name: The binary fits glibc 2.31
         run: |
           set -euo pipefail
+          command -v objdump > /dev/null || sudo apt-get install -y -qq binutils
           for b in rustgis rustgis-cli; do
             f="target/release/$b"
+            [ -x "$f" ] || { echo "::error::$f is missing (the container build did not produce it)"; exit 1; }
             max="$(objdump -T "$f" | grep -oE 'GLIBC_[0-9]+\.[0-9]+' | sort -uV | tail -n1 || true)"
             if [ -n "$max" ] && [ "$(printf '%s\nGLIBC_2.31\n' "$max" | sort -uV | tail -n1)" != "GLIBC_2.31" ]; then
               echo "::error::$f requires $max, which Kylin V10 SP1's glibc 2.31 cannot provide"
@@ -110,20 +122,39 @@ jobs:
 
   # 离线依赖闭包：x64 的 focal 容器 + dpkg 跨架构（add-architecture arm64 +
   # ports.ubuntu.com 的 [arch=arm64] 源），不需要 ARM 环境。
+  # ZCode 验证过的形态：从裸宿主 docker run focal 容器（不用 GHA 的 container job 形态——
+  # 它把 apt/dpkg 的失败原因藏进十几秒的 job 里，注解只有裸退出码），失败时注解诊断。
   closure:
     name: Collect the aarch64 offline closure (x64, focal container)
     runs-on: ubuntu-latest
-    container: ubuntu:20.04
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
 
       - name: Collect the closure
+        shell: bash
         run: |
           set -euo pipefail
           mkdir -p dist/closure
-          bash packaging/kylin/v10-sp1/collect-offline-closure.sh \
-            dist/closure packaging/kylin/v10-sp1/depends-seeds.txt
+          log=dist/closure/closure.log
+          : > "$log"
+          if docker run --rm \
+            -v "$PWD:/repo" -w /repo \
+            ubuntu:20.04 \
+            bash packaging/kylin/v10-sp1/collect-offline-closure.sh \
+              dist/closure packaging/kylin/v10-sp1/depends-seeds.txt >> "$log" 2>&1; then
+            echo "== tail of closure.log =="
+            tail -5 "$log"
+          else
+            {
+              echo "== tail of closure.log =="
+              tail -15 "$log" | tr -d '\r'
+              echo "== apt/dpkg error lines =="
+              grep -aE '^E: |^W: |dpkg:|apt:|No such file|No package|Unable' "$log" | head -8 || true
+            } > /tmp/closure-diag.txt
+            head -10 /tmp/closure-diag.txt | awk '{ i++; gsub(/%/, "%25"); print "::error title=closure-diag-" i " ::" substr($0, 1, 400) }'
+            exit 1
+          fi
 
       - name: Upload workflow artifact
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
@@ -217,10 +248,24 @@ jobs:
           RUSTGIS_VERIFY_NATIVE: ${{ steps.host.outputs.arch == 'aarch64' && '1' || '0' }}
         run: |
           set -euo pipefail
-          docker run --rm \
+          log=dist/kylin/verify.log
+          : > "$log"
+          if docker run --rm \
             --platform linux/arm64 \
             -v "$PWD:/repo" -w /repo \
             -e RUSTGIS_VERIFY_NATIVE \
             ubuntu:20.04 \
             bash packaging/kylin/v10-sp1/verify-offline-deb.sh \
-              dist/kylin/RustGIS-*-kylin-v10-sp1-aarch64-glibc2.31-offline.deb
+              dist/kylin/RustGIS-*-kylin-v10-sp1-aarch64-glibc2.31-offline.deb >> "$log" 2>&1; then
+            echo "== tail of verify.log =="
+            tail -5 "$log"
+          else
+            {
+              echo "== tail of verify.log =="
+              tail -15 "$log" | tr -d '\r'
+              echo "== error lines =="
+              grep -aE '^E: |dpkg:|not found|ERROR' "$log" | head -8 || true
+            } > /tmp/verify-diag.txt
+            head -10 /tmp/verify-diag.txt | awk '{ i++; gsub(/%/, "%25"); print "::error title=verify-diag-" i " ::" substr($0, 1, 400) }'
+            exit 1
+          fi
