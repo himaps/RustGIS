@@ -46,7 +46,9 @@ env:
 
 jobs:
   # aarch64 的原生编译：ARM runner 上跑 GHA 提供的 focal (glibc 2.31) 容器（container
-  # job，不依赖 runner 上的 docker），二进制的 glibc 需求被固化到 2.31，正好满足目标机。
+  # job，不依赖宿主 docker），二进制的 glibc 需求被固化到 2.31，正好满足目标机。
+  # 注意：container job 的默认 shell 是 sh（dash）而非 bash——`set -o pipefail` 在
+  # dash 下是 "Illegal option"（exit 2），所以每个 run 步骤都显式 shell: bash。
   build:
     name: Build Rust for aarch64 (ARM runner, focal container)
     runs-on: ${{ vars.RUSTGIS_ARM64_RUNNER || 'ubuntu-24.04-arm' }}
@@ -57,6 +59,7 @@ jobs:
 
       - name: Version
         id: version
+        shell: bash
         run: |
           set -euo pipefail
           version="${{ inputs.version }}"
@@ -68,6 +71,7 @@ jobs:
           echo "version=$version" >> "$GITHUB_OUTPUT"
 
       - name: Build in a focal arm64 container
+        shell: bash
         run: |
           set -euo pipefail
           if bash packaging/kylin/v10-sp1/build-focal.sh > build.log 2>&1; then
@@ -92,6 +96,7 @@ jobs:
 
       # 二进制的 GLIBC 符号版本在链接期固化；目标机 2.31 是上限，先在这里快速失败。
       - name: The binary fits glibc 2.31
+        shell: bash
         run: |
           set -euo pipefail
           for b in rustgis rustgis-cli; do
@@ -107,6 +112,7 @@ jobs:
 
       # 图标与二进制一起走（图标由 aarch64 的 rustgis-cli 生成，内容跨架构通用）。
       - name: Prepare the payload
+        shell: bash
         run: |
           set -euo pipefail
           mkdir -p payload
