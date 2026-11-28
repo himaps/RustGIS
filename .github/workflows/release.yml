@@ -75,7 +75,7 @@ jobs:
         shell: bash
         env:
           VERSION: ${{ needs.version.outputs.version }}
-          PKG_ONLY: setup
+          PKG_ONLY: setup-zip
         run: |
           packaging/package.sh "$VERSION"
           # Grep a captured listing, not a pipe: `ls | grep -q` SIGPIPEs the producer under
@@ -84,6 +84,10 @@ jobs:
           case "$files" in
             *"-setup.exe"*) ;;
             *) echo "$files"; echo "::error::No setup.exe in dist/"; exit 1 ;;
+          esac
+          case "$files" in
+            *"-portable.zip"*) ;;
+            *) echo "$files"; echo "::error::No portable zip in dist/"; exit 1 ;;
           esac
 
       # Silent install: the CLI runs from the install folder and is on the PATH; uninstalling
@@ -122,7 +126,9 @@ jobs:
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: rustgis-windows-x86_64
-          path: dist/RustGIS-*-setup.exe
+          path: |
+            dist/RustGIS-*-setup.exe
+            dist/RustGIS-*-portable.zip
           if-no-files-found: error
 
   # 银河麒麟 V10 SP1 (glibc 2.31) aarch64 离线 deb：复用 kylin-arm64-build.yml
@@ -170,9 +176,9 @@ jobs:
       - name: Write SHA256SUMS
         run: |
           set -euo pipefail
-          # The user-facing assets only: the two installers, not the build reports.
+          # The user-facing assets only: the three installers, not the build reports.
           mkdir -p assets
-          cp windows/RustGIS-*-setup.exe assets/
+          cp windows/RustGIS-*-setup.exe windows/RustGIS-*-portable.zip assets/
           cp kylin/RustGIS-*-kylin-v10-sp1-aarch64-glibc2.31-offline.deb assets/
           (cd assets && sha256sum -- * | tee SHA256SUMS)
 
@@ -210,10 +216,11 @@ jobs:
           TAG: ${{ github.ref_name }}
         run: |
           set -euo pipefail
-          # The release page carries the two installers and their checksums; the build reports
+          # The release page carries the three installers and their checksums; the build reports
           # (glibc scan, closure manifest, per-deb .sha256) stay with the workflow artifacts.
           mkdir -p upload
-          cp assets/RustGIS-*-setup.exe assets/RustGIS-*-kylin-v10-sp1-aarch64-glibc2.31-offline.deb assets/SHA256SUMS upload/
+          cp assets/RustGIS-*-setup.exe assets/RustGIS-*-portable.zip \
+             assets/RustGIS-*-kylin-v10-sp1-aarch64-glibc2.31-offline.deb assets/SHA256SUMS upload/
           # The release object may already exist (created by hand or by a re-pushed tag);
           # the assets attach to it.
           if ! gh release view "$TAG" --repo "$GITHUB_REPOSITORY" > /dev/null 2>&1; then
