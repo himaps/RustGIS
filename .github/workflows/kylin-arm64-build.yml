@@ -10,9 +10,10 @@ name: Kylin V10 SP1 aarch64 build
 # 手动验证（不发布）：gh workflow run kylin-arm64-build.yml -R <repo> --ref main
 #   可选输入 version（默认用 Cargo.toml 的 workspace 版本）。
 #
-# 排障约定（参照 ZCode 流水线）：本机的 logs API 匿名不可读（401），所以每个可能失败
-# 的步骤都把日志 tee 到文件，失败时把关键行（apt/dpkg 错误、日志尾部）重发成
-# ::error:: 注解（title 唯一化、每步上限 10 条）——失败原因直接显现在 check-runs 里。
+# 排障约定（参照 ZCode 流水线并修正）：本机的 logs API 匿名不可读（401），所以每个
+# 可能失败的步骤都把日志写到工作区文件，失败时 ① 把关键行重发成裸 ::error:: 注解
+# （Linux runner 不支持 ::error 的 title 参数——带 title 的注解不会出现在 check-runs），
+# ② if: failure() 上传日志工件（工件 API 匿名可读，是确定性的兜底通道）。
 
 on:
   workflow_call:
@@ -44,12 +45,12 @@ env:
   CARGO_TERM_COLOR: always
 
 jobs:
-  # aarch64 的原生编译：裸 ARM 宿主的 focal (glibc 2.31) 容器里 cargo build（ZCode
-  # 验证过的 docker run 形态；GHA 的 container job 形态把 apt/dpkg 的失败原因藏进
-  # 裸退出码里），二进制的 glibc 需求被固化到 2.31，正好满足目标机。
+  # aarch64 的原生编译：ARM runner 上跑 GHA 提供的 focal (glibc 2.31) 容器（container
+  # job，不依赖 runner 上的 docker），二进制的 glibc 需求被固化到 2.31，正好满足目标机。
   build:
     name: Build Rust for aarch64 (ARM runner, focal container)
     runs-on: ${{ vars.RUSTGIS_ARM64_RUNNER || 'ubuntu-24.04-arm' }}
+    container: ubuntu:20.04
     timeout-minutes: 180
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
@@ -69,29 +70,30 @@ jobs:
       - name: Build in a focal arm64 container
         run: |
           set -euo pipefail
-          log=/tmp/build-focal.log
-          : > "$log"
-          if docker run --rm \
-            -v "$PWD:/repo" -w /repo \
-            ubuntu:20.04 \
-            bash packaging/kylin/v10-sp1/build-focal.sh >> "$log" 2>&1; then
-            echo "== tail of build-focal.log =="
-            tail -5 "$log"
+          if bash packaging/kylin/v10-sp1/build-focal.sh > build.log 2>&1; then
+            echo "== tail of build.log =="
+            tail -5 build.log
           else
-            {
-              echo "== tail of build-focal.log =="
-              tail -20 "$log" | tr -d '\r'
-            } > /tmp/build-diag.txt
-            head -10 /tmp/build-diag.txt | awk '{ i++; gsub(/%/, "%25"); print "::error title=build-focal-" i " ::" substr($0, 1, 400) }'
+            # Linux runner 不支持 ::error 的 title 参数，用裸 ::error::（% 转义为 %%）；日志另存工件兜底
+            grep -aE '^E: |error\[|error:|FAILED|cannot|fatal' build.log | sed -n '1,8p' | while IFS= read -r l; do
+              e="${l//\%/%%}"
+              printf '::error ::%s\n' "${e:0:400}"
+            done || true
             exit 1
           fi
 
+      - name: Upload build log
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: rustgis-kylin-build-log
+          path: build.log
+          if-no-files-found: warn
+
       # 二进制的 GLIBC 符号版本在链接期固化；目标机 2.31 是上限，先在这里快速失败。
-      # （宿主跑 objdump 检查容器内链接的产物；target/ 经挂载对宿主可见。）
       - name: The binary fits glibc 2.31
         run: |
           set -euo pipefail
-          command -v objdump > /dev/null || sudo apt-get install -y -qq binutils
           for b in rustgis rustgis-cli; do
             f="target/release/$b"
             [ -x "$f" ] || { echo "::error::$f is missing (the container build did not produce it)"; exit 1; }
@@ -150,11 +152,23 @@ jobs:
               echo "== tail of closure.log =="
               tail -15 "$log" | tr -d '\r'
               echo "== apt/dpkg error lines =="
-              grep -aE '^E: |^W: |dpkg:|apt:|No such file|No package|Unable' "$log" | head -8 || true
+              grep -aE '^E: |^W: |dpkg:|apt:|No such file|No package|Unable' "$log" | sed -n '1,8p' || true
             } > /tmp/closure-diag.txt
-            head -10 /tmp/closure-diag.txt | awk '{ i++; gsub(/%/, "%25"); print "::error title=closure-diag-" i " ::" substr($0, 1, 400) }'
+            # Linux runner 不支持 ::error 的 title 参数；日志另存工件兜底
+            grep -av '^$' /tmp/closure-diag.txt | sed -n '1,8p' | while IFS= read -r l; do
+              e="${l//\%/%%}"
+              printf '::error ::%s\n' "${e:0:400}"
+            done || true
             exit 1
           fi
+
+      - name: Upload closure log
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: rustgis-kylin-closure-log
+          path: dist/closure/closure.log
+          if-no-files-found: warn
 
       - name: Upload workflow artifact
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
@@ -264,8 +278,20 @@ jobs:
               echo "== tail of verify.log =="
               tail -15 "$log" | tr -d '\r'
               echo "== error lines =="
-              grep -aE '^E: |dpkg:|not found|ERROR' "$log" | head -8 || true
+              grep -aE '^E: |dpkg:|not found|ERROR' "$log" | sed -n '1,8p' || true
             } > /tmp/verify-diag.txt
-            head -10 /tmp/verify-diag.txt | awk '{ i++; gsub(/%/, "%25"); print "::error title=verify-diag-" i " ::" substr($0, 1, 400) }'
+            # Linux runner 不支持 ::error 的 title 参数；日志另存工件兜底
+            grep -av '^$' /tmp/verify-diag.txt | sed -n '1,8p' | while IFS= read -r l; do
+              e="${l//\%/%%}"
+              printf '::error ::%s\n' "${e:0:400}"
+            done || true
             exit 1
           fi
+
+      - name: Upload verify log
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: rustgis-kylin-verify-log
+          path: dist/kylin/verify.log
+          if-no-files-found: warn
