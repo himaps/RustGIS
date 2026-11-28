@@ -10,20 +10,37 @@ export DEBIAN_FRONTEND=noninteractive
 
 # ---- apt 源：arm64 包在 ports.ubuntu.com/ubuntu-ports（archive.ubuntu.com 是
 # amd64/i386 归档，不收 binary-arm64 索引——实测 404）；focal 仍在原地服务
-# （未迁 old-releases）。Release 的 Valid-Until 已过期，必须显式关闭校验，云网络限时。 ----
+# （未迁 old-releases）。Release 的 Valid-Until 已过期，必须显式关闭校验，云网络限时。
+# 三套 suite 全要（closure job 已证明该组合可取）：只开 main 时版本连续性会断，
+# apt 报 "held broken packages"。 ----
 apt_log=/tmp/apt-prep.log
 : > "$apt_log"
-printf 'deb http://ports.ubuntu.com/ubuntu-ports focal main universe\n' > /etc/apt/sources.list
+cat > /etc/apt/sources.list <<'EOF'
+deb http://ports.ubuntu.com/ubuntu-ports focal main universe
+deb http://ports.ubuntu.com/ubuntu-ports focal-updates main universe
+deb http://ports.ubuntu.com/ubuntu-ports focal-security main universe
+EOF
 printf 'Acquire::http::Timeout "30";\nAcquire::https::Timeout "30";\nAcquire::Check-Valid-Until "false";\n' > /etc/apt/apt.conf.d/99-timeouts
-if ! timeout 1200 apt-get update -qq >>"$apt_log" 2>&1; then
+if ! timeout 1200 apt-get update >>"$apt_log" 2>&1; then
   echo "[build-focal] E: apt-get update 失败：" >&2
-  tail -20 "$apt_log" >&2
+  tail -30 "$apt_log" >&2
   exit 1
 fi
-if ! timeout 1200 apt-get install -y -qq --no-install-recommends \
+if ! timeout 1200 apt-get install -y --no-install-recommends \
     build-essential pkg-config curl ca-certificates >>"$apt_log" 2>&1; then
-  echo "[build-focal] E: apt-get install 失败：" >&2
-  tail -20 "$apt_log" >&2
+  # 二次机会：让 apt 自修破损状态（held broken packages），冗长输出全留日志
+  echo "[build-focal] apt-get install 未成功，--fix-broken 重试" >&2
+  timeout 1200 apt-get -f install -y >>"$apt_log" 2>&1 || true
+fi
+
+# 硬门禁：工具链是否真齐（cargo 的实际前置）；缺了就响亮失败并 dump apt 输出。
+missing=""
+for c in cc gcc ar ld objdump pkg-config curl; do
+  command -v "$c" > /dev/null || missing="$missing $c"
+done
+if [ -n "$missing" ]; then
+  echo "[build-focal] E: 工具链不齐，缺:$missing —— apt 输出末 40 行：" >&2
+  tail -40 "$apt_log" >&2
   exit 1
 fi
 
