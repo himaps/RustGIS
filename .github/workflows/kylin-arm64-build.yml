@@ -1,0 +1,226 @@
+name: Kylin V10 SP1 aarch64 build
+
+# 银河麒麟 V10 SP1 (glibc 2.31) aarch64 离线 deb 构建流水线（可复用 + 可手动验证）。
+# 参照 himaps/ZCode 的 .github/workflows/kylin-v10-sp1-arm64.yml 设置：
+# - 闭包收集与 deb 组装都在 x64 上做（focal 容器 + dpkg 跨架构），与 ARM runner 解耦；
+# - 只有 Rust 的 aarch64 编译需要 GitHub 提供的 ARM64 runner（公开仓库免费），
+#   可用仓库变量 RUSTGIS_ARM64_RUNNER 覆盖；
+# - 验证在 ARM runner 上原生跑（硬门禁），或 x64 + QEMU 模拟跑（冒烟失败仅告警）。
+#
+# 手动验证（不发布）：gh workflow run kylin-arm64-build.yml -R <repo> --ref main
+#   可选输入 version（默认用 Cargo.toml 的 workspace 版本）。
+
+on:
+  workflow_call:
+    inputs:
+      version:
+        description: Version to package (without the leading v), e.g. 0.8.0
+        required: true
+        type: string
+    outputs:
+      version:
+        description: Version of the built packages
+        value: ${{ jobs.assemble.outputs.version }}
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Version to build (defaults to the workspace version in Cargo.toml)
+        required: false
+        type: string
+        default: ''
+
+permissions:
+  contents: read
+
+concurrency:
+  group: kylin-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  # aarch64 的原生编译：GitHub 提供的 ARM64 runner 上跑 focal (glibc 2.31) 容器，
+  # 二进制的 glibc 需求被固化到 2.31，正好满足目标机。
+  build:
+    name: Build Rust for aarch64 (ARM runner, focal container)
+    runs-on: ${{ vars.RUSTGIS_ARM64_RUNNER || 'ubuntu-24.04-arm' }}
+    container: ubuntu:20.04
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+
+      # focal 已过标准支持期，apt 指向它的归档并限时（云 runner 上 apt 无超时会挂死几十分钟）。
+      - name: Prepare the build environment
+        run: |
+          set -euo pipefail
+          printf 'deb http://old-releases.ubuntu.com/ubuntu focal main universe\n' > /etc/apt/sources.list
+          printf 'Acquire::http::Timeout "30";\nAcquire::https::Timeout "30";\nAcquire::Check-Valid-Until "false";\n' > /etc/apt/apt.conf.d/99-timeouts
+          export DEBIAN_FRONTEND=noninteractive
+          timeout 1200 apt-get update -qq
+          timeout 1200 apt-get install -y -qq --no-install-recommends build-essential pkg-config curl ca-certificates
+
+      - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
+
+      - name: Version
+        id: version
+        run: |
+          set -euo pipefail
+          version="${{ inputs.version }}"
+          if [ -z "$version" ]; then
+            # 手动运行：回落到 Cargo.toml 的 [workspace.package] 版本
+            version="$(awk '/^\[/ { s = ($0 == "[workspace.package]") } s && /^version *=/ { gsub(/.*= *"|".*/, ""); print; exit }' Cargo.toml)"
+          fi
+          version="${version#v}"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+
+      - name: Build
+        run: cargo build --release --locked -p rustgis -p rustgis-cli
+
+      # 二进制的 GLIBC 符号版本在链接期固化；目标机 2.31 是上限，先在这里快速失败。
+      - name: The binary fits glibc 2.31
+        run: |
+          set -euo pipefail
+          for b in rustgis rustgis-cli; do
+            f="target/release/$b"
+            max="$(objdump -T "$f" | grep -oE 'GLIBC_[0-9]+\.[0-9]+' | sort -uV | tail -n1 || true)"
+            if [ -n "$max" ] && [ "$(printf '%s\nGLIBC_2.31\n' "$max" | sort -uV | tail -n1)" != "GLIBC_2.31" ]; then
+              echo "::error::$f requires $max, which Kylin V10 SP1's glibc 2.31 cannot provide"
+              exit 1
+            fi
+            echo "$b: $( [ -n "$max" ] && echo "max $max" || echo "no dynamic glibc symbols" )"
+          done
+
+      # 图标与二进制一起走（图标由 aarch64 的 rustgis-cli 生成，内容跨架构通用）。
+      - name: Prepare the payload
+        run: |
+          set -euo pipefail
+          mkdir -p payload
+          cp target/release/rustgis target/release/rustgis-cli payload/
+          for s in 32 64 128 256 512; do
+            target/release/rustgis-cli logo "payload/rustgis-$s.png" --size "$s"
+          done
+
+      - name: Upload workflow artifact
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: rustgis-kylin-payload
+          path: payload/*
+          if-no-files-found: error
+
+  # 离线依赖闭包：x64 的 focal 容器 + dpkg 跨架构（add-architecture arm64 +
+  # ports.ubuntu.com 的 [arch=arm64] 源），不需要 ARM 环境。
+  closure:
+    name: Collect the aarch64 offline closure (x64, focal container)
+    runs-on: ubuntu-latest
+    container: ubuntu:20.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+
+      - name: Collect the closure
+        run: |
+          set -euo pipefail
+          mkdir -p dist/closure
+          bash packaging/kylin/v10-sp1/collect-offline-closure.sh \
+            dist/closure packaging/kylin/v10-sp1/depends-seeds.txt
+
+      - name: Upload workflow artifact
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: rustgis-kylin-closure
+          path: |
+            dist/closure/*.deb
+            dist/closure/closure-manifest.txt
+            dist/closure/closure-packages.txt
+          if-no-files-found: error
+
+  # 组装：x64 上把 aarch64 载荷与闭包装进 deb，跑 GLIBC 全量门禁与载荷自检。
+  assemble:
+    name: Assemble the offline deb (x64)
+    needs: [build, closure]
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+
+      - name: Version
+        id: version
+        run: |
+          set -euo pipefail
+          version="${{ inputs.version }}"
+          if [ -z "$version" ]; then
+            version="$(awk '/^\[/ { s = ($0 == "[workspace.package]") } s && /^version *=/ { gsub(/.*= *"|".*/, ""); print; exit }' Cargo.toml)"
+          fi
+          version="${version#v}"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: rustgis-kylin-payload
+          path: payload
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: rustgis-kylin-closure
+          path: closure
+
+      - name: Build the deb
+        run: |
+          set -euo pipefail
+          mkdir -p dist/kylin
+          bash packaging/kylin/v10-sp1/build-offline-deb.sh \
+            payload closure "${{ steps.version.outputs.version }}" dist/kylin
+
+      - name: Upload workflow artifact
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: rustgis-kylin-aarch64
+          path: |
+            dist/kylin/*.deb
+            dist/kylin/*.sha256
+            dist/kylin/glibc-scan-report.txt
+            dist/kylin/closure-manifest.txt
+          if-no-files-found: error
+
+  # 验证：裸的同源系统（无 GUI 库、无 systemd）里安装 deb 并断言零升级。
+  # GitHub 提供的 ARM runner（公开仓库免费）上原生跑；x64 宿主走 QEMU 模拟，
+  # 模拟器的冒烟失败只告警——模拟器崩溃不构成对真机的判负。
+  verify:
+    name: Verify the offline install (ARM runner, or x64 + QEMU)
+    needs: [assemble]
+    runs-on: ${{ vars.RUSTGIS_ARM64_RUNNER || 'ubuntu-latest' }}
+    timeout-minutes: 120
+    steps:
+      - name: Detect host architecture
+        id: host
+        run: echo "arch=$(uname -m)" >> "$GITHUB_OUTPUT"
+
+      # x64 宿主需要 QEMU binfmt 才能运行 arm64 容器；原生 arm64 跳过模拟直接运行。
+      - if: steps.host.outputs.arch != 'aarch64'
+        uses: docker/setup-qemu-action@v3
+        with:
+          platforms: arm64
+
+      # checkout 必须在 download-artifact 之前：checkout 默认 clean 会把先下载的文件清掉。
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: rustgis-kylin-aarch64
+          path: dist/kylin
+
+      - name: Verify in a bare same-origin system
+        env:
+          # 原生 arm64：运行时冒烟是硬门禁；QEMU：冒烟失败仅告警（模拟器不判真机死刑）
+          RUSTGIS_VERIFY_NATIVE: ${{ steps.host.outputs.arch == 'aarch64' && '1' || '0' }}
+        run: |
+          set -euo pipefail
+          docker run --rm \
+            --platform linux/arm64 \
+            -v "$PWD:/repo" -w /repo \
+            -e RUSTGIS_VERIFY_NATIVE \
+            ubuntu:20.04 \
+            bash packaging/kylin/v10-sp1/verify-offline-deb.sh \
+              dist/kylin/RustGIS-*-kylin-v10-sp1-aarch64-glibc2.31-offline.deb

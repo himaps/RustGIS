@@ -433,7 +433,7 @@ jobs:
     with:
       os: ${{ needs.plan.outputs.os }}
       packages: ${{ needs.select.outputs.packages }}
-      # The release build runs nightly; `ci:full` asks for it before merging.
+      # `ci:full` asks for the release build before merging.
       release-build: ${{ contains(github.event.pull_request.labels.*.name, 'ci:full') }}
 
   # The tests that run GDAL or DuckDB, with both installed (#2644). Elsewhere they skip without the
@@ -539,8 +539,8 @@ jobs:
 
   # A test that failed and then passed on a retry (.config/nextest.toml) on a push to main gets an
   # issue, or a comment on its open one: a retry hides a flaky test from the run, not from us. A
-  # pull request only lists them in the test jobs' summaries. Like nightly.yml's report, it writes
-  # issues and runs none of the repository's code.
+  # pull request only lists them in the test jobs' summaries. It writes issues and runs none of
+  # the repository's code.
   flaky:
     name: Flaky tests
     needs: [test, programs]
