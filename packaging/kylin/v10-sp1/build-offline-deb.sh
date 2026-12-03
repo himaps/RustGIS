@@ -76,7 +76,8 @@ cp "$CLOSURE_DIR/closure-manifest.txt" "$STAGING/usr/share/rustgis/deps/closure-
 
 # ---- control ----
 # Debian 排序上预发布版本要用 ~ 才排在正式版前（0.2.0~rc.1）；资产文件名保留原 dash 形式。
-pkgver="${VERSION//-/~}"
+# sed 做替换：bash 的 ${VAR//-/~} 的替换串 ~ 会经历波浪号展开（变成 $HOME），deb 版本就毁了。
+pkgver="$(printf '%s' "$VERSION" | sed 's/-/~/g')"
 installed_size=$(du -sk --apparent-size "$STAGING/usr" | awk '{s+=$1} END {print s}')
 cat > "$STAGING/DEBIAN/control" <<EOF
 Package: ${PACKAGE_NAME}
