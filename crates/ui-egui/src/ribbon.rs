@@ -4167,6 +4167,10 @@ fn settings_tab(app: &mut RustGisApp, ui: &mut Ui) {
         language_menu(app, ui);
         worldview_menu(app, ui);
     });
+    // The offline license, behind the desktop's start-up gate (the browser has no license file).
+    if !cfg!(target_arch = "wasm32") {
+        group(ui, "License", |ui| license_panel(app, ui));
+    }
     group(ui, "Start-up", |ui| start_project_menu(app, ui));
     group(ui, "Datum Grids", |ui| {
         col(ui, |ui| {
@@ -4531,32 +4535,8 @@ fn help_tab(app: &mut RustGisApp, ui: &mut Ui) {
     });
     group(ui, "Help", |ui| {
         big(ui, app, "help", "About", "About RustGIS.", "ui.about", Value::Null, false, false);
-        big(
-            ui,
-            app,
-            "message_log",
-            "Report a\nProblem",
-            "See the diagnostics a bug report needs, then copy them or open a bug report on GitHub.",
-            "ui.reportProblem",
-            Value::Null,
-            false,
-            false,
-        );
-        if !cfg!(target_arch = "wasm32") {
-            big(
-                ui,
-                app,
-                "update",
-                "Check for\nUpdates",
-                "See whether a newer RustGIS has been released.",
-                "ui.checkUpdate",
-                Value::Null,
-                false,
-                false,
-            );
-        }
-        big(ui, app, "search", "Command\nSearch", "Find any command by name (Ctrl+K).", "ui.commandSearch", Value::Null, false, false);
-        big(ui, app, "keyboard", "Shortcuts", "Keyboard shortcuts.", "ui.shortcuts", Value::Null, false, false);
+        big(ui, app, "command", "Command\nSearch", "Find any command by name (Ctrl+K).", "ui.commandSearch", Value::Null, false, false);
+        big(ui, app, "settings", "Shortcuts", "Keyboard shortcuts.", "ui.shortcuts", Value::Null, false, false);
     });
 }
 
@@ -5988,50 +5968,26 @@ fn other_name(ui: &Ui, l: crate::i18n::Lang) -> &'static str {
 }
 
 /// Whose view of disputed borders the built-in countries and world outline show (Settings ›
-/// Language): the built-in default or one of Natural Earth's points of view, downloaded when
-/// chosen. Until one is chosen, a system in mainland China shows China's.
+/// Language): China's view, the distribution's default, or Natural Earth's. Both are built in,
+/// so choosing one shows it at once; `auto` follows the system's choice.
 fn worldview_menu(app: &mut RustGisApp, ui: &mut Ui) {
     use crate::worldviewui::name;
-    use rustgis_engine::sample::{self, Detail, View, Worldview};
-    let label = match crate::worldviewui::downloading(app) {
-        Some(w) => crate::i18n::fmt("{name} (downloading…)", &[("name", name(w))]),
-        None => name(sample::worldview()).to_string(),
-    };
-    let label = format!("{}\n{label}", tl!("Worldview"));
+    use rustgis_engine::sample::{self, Worldview};
+    let label = format!("{}\n{}", tl!("Worldview"), name(sample::worldview()));
     big_menu(ui, app, "globe_view", &label, "Whose borders the sample countries and the basemap outline show.", move |ui, app| {
-        // Looked up only while the menu is open: `auto` reads the system's time zone and locale.
         let wanted = crate::worldviewui::wanted(app);
-        ui.label(egui::RichText::new(tl!("Detail")).small().weak());
-        for (d, text, tip) in [
-            (Detail::Simplified, tl!("Simplified"), tl!("Borders at 1:110m, a small download (about 250 KB)")),
-            (
-                Detail::Original,
-                tl!("Original"),
-                tl!("Natural Earth's 1:10m borders with every island, a larger download (about 3 MB, 10 MB unpacked)"),
-            ),
-        ] {
-            if ui.selectable_label(wanted.detail == d, text).on_hover_text(tip).clicked() {
-                let _ = app.run("ui.worldview", json!({"detail": d.code()}));
-            }
+        if ui.selectable_label(app.ui.worldview == crate::i18n::AUTO, tl!("Automatic (system)")).clicked() {
+            let _ = app.run("ui.worldview", json!({"worldview": crate::i18n::AUTO}));
+            ui.close();
         }
         ui.separator();
-        let detail = Detail::from_code(&app.ui.worldview_detail).unwrap_or_default();
-        egui::ScrollArea::vertical().max_height(ui.ctx().content_rect().height() * 0.6).show(ui, |ui| {
-            for w in Worldview::all() {
-                let text = if sample::text(View::new(w, detail)).is_some() {
-                    name(w).to_string()
-                } else {
-                    crate::i18n::fmt("{name} (download)", &[("name", name(w))])
-                };
-                if ui.selectable_label(w == wanted.worldview, text).clicked() {
-                    let _ = app.run("ui.worldview", json!({"worldview": w.code()}));
-                    ui.close();
-                }
-                if w.built_in() {
-                    ui.separator();
-                }
+        for w in Worldview::all() {
+            let sel = app.ui.worldview != crate::i18n::AUTO && w == wanted.worldview;
+            if ui.selectable_label(sel, name(w)).clicked() {
+                let _ = app.run("ui.worldview", json!({"worldview": w.code()}));
+                ui.close();
             }
-        });
+        }
     });
 }
 
@@ -6059,6 +6015,72 @@ fn language_menu(app: &mut RustGisApp, ui: &mut Ui) {
         }
     });
 }
+
+/// Settings › License: the offline gate's state on this machine — the status, the machine code
+/// (and a copy of it), and the license file, with the way back (removing the license). The
+/// browser build has no license file, so the group is desktop-only (the gate's fork decision).
+fn license_panel(app: &mut RustGisApp, ui: &mut Ui) {
+    use rustgis_engine::activation;
+    let status = activation::status();
+    let machine_code = activation::machine_code();
+    let state = match &status {
+        activation::Status::Activated { license } => {
+            crate::i18n::fmt("Activated ({date})", &[("date", license.activation_date.as_deref().unwrap_or(""))])
+        }
+        activation::Status::Trial { left_days, not_started } => {
+            if *not_started {
+                crate::i18n::fmt("Trial: {n} days available", &[("n", TRIAL_DAYS_STR)])
+            } else {
+                crate::i18n::fmt("Trial: {n} days left", &[("n", &left_days.to_string())])
+            }
+        }
+        activation::Status::Expired { clock_anomaly } => {
+            if *clock_anomaly {
+                tl!("Expired (the system clock was rolled back)").to_string()
+            } else {
+                tl!("Expired").to_string()
+            }
+        }
+        activation::Status::MachineIdUnavailable => tl!("No machine identifier could be read").to_string(),
+    };
+    big_menu(ui, app, "lock", &state, "The offline license's state on this machine.", move |ui, app| {
+        // The machine code, and a copy of it for the activation's sender.
+        ui.horizontal(|ui| {
+            ui.label(egui::RichText::new(tl!("Machine code")).strong());
+            match &machine_code {
+                Ok(code) => {
+                    ui.label(egui::RichText::new(code.as_str()).color(egui::Color32::DARK_BLUE));
+                }
+                Err(_) => {
+                    ui.label(egui::RichText::new(tl!("unavailable")).weak());
+                }
+            }
+            if ui.small_button(tl!("Copy")).clicked()
+                && let Ok(code) = &machine_code
+            {
+                ui.ctx().copy_text(code.clone());
+            }
+        });
+        ui.horizontal(|ui| {
+            ui.label(egui::RichText::new(tl!("License file")).weak());
+            match activation::license_file() {
+                Some(path) => ui.label(egui::RichText::new(path.display().to_string()).weak()),
+                None => ui.label(egui::RichText::new(tl!("no settings folder")).weak()),
+            }
+        });
+        ui.separator();
+        if ui.button(tl!("Remove this machine's license")).clicked() {
+            if let Err(e) = activation::remove_license() {
+                app.session.notify(e.to_string(), true);
+            } else {
+                app.session.notify(tl!("The license was removed: the un-started trial is back."), false);
+            }
+        }
+    });
+}
+
+/// The trial's full allowance, as a number for `i18n::fmt`.
+const TRIAL_DAYS_STR: &str = "14";
 
 #[cfg(test)]
 mod tests {
@@ -6142,36 +6164,6 @@ mod tests {
         assert_eq!(h.state().session.tool, Tool::Explore);
         assert_eq!(h.state().map.sketch_len(), 0);
         assert!(h.query_by_label(LABEL).is_none());
-    }
-
-    /// In a right-to-left language the indicator is painted in display form, and named in logical
-    /// order, so its Latin runs aren't read backwards.
-    #[test]
-    fn the_tool_indicator_is_named_in_logical_order() {
-        let previous = crate::i18n::current();
-        crate::i18n::set_current(crate::i18n::lang_from_tag("fa").unwrap());
-        let mut app = RustGisApp::with_sample();
-        app.session.tool = Tool::Measure;
-        // This test checks accessibility labels and works on runners without Persian fonts.
-        let mut fonts = false;
-        let mut h = egui_kittest::Harness::builder().allow_missing_glyphs().with_size(vec2(2400.0, 300.0)).build_ui_state(
-            move |ui, app: &mut RustGisApp| {
-                if !fonts {
-                    crate::theme::install_fonts(ui.ctx(), &[], None);
-                    fonts = true;
-                    return;
-                }
-                ui.horizontal(|ui| tab_strip(app, ui, &Tokens::light()));
-            },
-            app,
-        );
-        h.run_steps(8);
-        let name = crate::i18n::fmt_raw("{tool} tool active · Esc to stop", &[("tool", tl_raw!(Tool::Measure.label()))]);
-        let shown = crate::i18n::fmt("{tool} tool active · Esc to stop", &[("tool", tl_raw!(Tool::Measure.label()))]);
-        let found = h.query_by_role_and_label(egui::accesskit::Role::Button, &name).is_some();
-        crate::i18n::set_current(previous);
-        assert!(name.contains("Esc to stop") && name != shown, "the display form reverses the Latin run");
-        assert!(found, "no button named {name:?}");
     }
 
     /// The Project button at the left of the tab strip is named, and opens the backstage.
@@ -6359,11 +6351,12 @@ mod tests {
         let en = names(Lang::EN, true);
         let english: Vec<_> = Lang::all().map(Lang::english).collect();
         assert_eq!(en.iter().map(|n| n.0).collect::<Vec<_>>(), english);
-        let fr = Lang::from_code("fr").unwrap();
+        let zh = Lang::from_code("zh").unwrap();
         let tip = |names: &[(&'static str, &'static str)], l: Lang| -> &'static str {
             names.iter().find(|n| n.0 == l.english() || n.0 == l.name()).unwrap().1
         };
-        assert_eq!(tip(&en, fr), "Français", "the tooltip gives the language's own name");
+        // The tooltip is the language's own name where a font can draw it, else its English name.
+        assert!(tip(&en, zh) == "简体中文" || tip(&en, zh) == "Chinese (Simplified)", "tooltip: {en:?}");
         let order = |lang: Lang| {
             let mut fonts = false;
             let mut h = egui_kittest::Harness::builder().build_ui_state(
@@ -6383,17 +6376,13 @@ mod tests {
             h.state().clone()
         };
         let listed = order(Lang::EN);
-        assert_eq!(listed.first(), Some(&"Azerbaijani"), "{listed:?}");
+        assert_eq!(listed.first(), Some(&"Chinese (Simplified)"), "{listed:?}");
         assert!(listed.windows(2).all(|w| w[0].to_lowercase() <= w[1].to_lowercase()), "alphabetical: {listed:?}");
-        let de = Lang::from_code("de").unwrap();
-        let names_de = names(de, true);
-        assert!(names_de.contains(&("Français", "French")), "in German, French keeps its own name: {names_de:?}");
-        // egui's own fonts have no Bengali letters, so without the interface fonts Bengali falls back.
-        let bn = Lang::from_code("bn").unwrap();
-        let bare = names(de, false);
-        assert!(bare.contains(&("Bengali", "Bengali")), "an undrawable name falls back to English: {bare:?}");
-        assert!(bare.contains(&("Français", "French")), "a drawable one doesn't: {bare:?}");
-        assert!(!bare.iter().any(|n| n.0 == bn.name()));
+        // Without the interface fonts egui can't draw the Chinese name, so it falls back to
+        // the English one.
+        let bare = names(Lang::EN, false);
+        assert!(bare.iter().any(|n| n.0 == "Chinese (Simplified)"), "an undrawable name falls back to English: {bare:?}");
+        assert!(!bare.iter().any(|n| n.0 == zh.name()));
     }
 
     /// Data › Definition Query shows the Layer Properties pane on its Query tab (#1803), even when

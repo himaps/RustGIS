@@ -1432,14 +1432,7 @@ fn renames_view(app: &RustGisApp, pane: Pane) -> Option<&'static str> {
 pub(crate) fn command_available(id: &str, web: bool) -> bool {
     !web || !matches!(
         id,
-        "ui.checkUpdate"
-            | "ui.mcpRelay"
-            | "ui.themeLoad"
-            | "ui.themeReload"
-            | "ui.reloadData"
-            | "layer.reloadData"
-            | "map.reloadTiles"
-            | "map.repairTiles"
+        "ui.mcpRelay" | "ui.themeLoad" | "ui.themeReload" | "ui.reloadData" | "layer.reloadData" | "map.reloadTiles" | "map.repairTiles"
     )
 }
 
@@ -1489,8 +1482,6 @@ pub(crate) const UI_COMMANDS: &[(&str, &str, &str)] = &[
     ("ui.moveSharedVertices", "Shared Vertices", "Edit › Features"),
     ("ui.traceEdges", "Trace", "Edit › Features"),
     ("ui.exportMap", "Export Map…", "Publish › Output"),
-    ("ui.checkUpdate", "Check for Updates…", "Help › Help"),
-    ("ui.reportProblem", "Report a Problem", "Help › Help"),
     ("ui.touchInterface", "Use the Touch Interface", "View › Interface"),
 ];
 
@@ -2397,20 +2388,6 @@ mod tests {
         crate::i18n::set_current(previous);
         assert_eq!(labels, [true; 3]);
         assert!(location, "the Zoom In command is searchable by its translated ribbon location");
-    }
-
-    #[test]
-    fn command_search_matches_mixed_direction_labels_in_logical_order() {
-        let app = RustGisApp::with_sample();
-        let add_postgis = app.session.registry.get("pg.addLayer").unwrap();
-        let previous = crate::i18n::current();
-        crate::i18n::set_current(crate::i18n::lang_from_tag("fa").unwrap());
-        let query = "افزودن لایه postgis";
-        let matches = command_matches(add_postgis.id, add_postgis.label, add_postgis.location, query);
-        let display_matches = tl!(add_postgis.label).to_lowercase().contains(query);
-        crate::i18n::set_current(previous);
-        assert!(!display_matches, "the display label reverses the Latin run");
-        assert!(matches, "the typed label matches in logical order");
     }
 
     #[test]

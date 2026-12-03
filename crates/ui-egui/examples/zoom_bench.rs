@@ -1,31 +1,19 @@
-//! Times the UI thread's frames while the wheel zooms a detailed worldview in and out (#1750).
+//! Times the UI thread's frames while the wheel zooms a built-in worldview in and out (#1750).
 //!
-//! `cargo run --release -p rustgis-ui-egui --example zoom_bench -- countries_default.geojson`
+//! `cargo run --release -p rustgis-ui-egui --example zoom_bench [chn|default]`
 //!
-//! The file is a worldview's countries (see `worldview_bench` in `rustgis-render`). Each gesture
-//! is a run of wheel steps at 60 frames a second; a frame over 33 ms is one the user sees stall.
+//! Both views' countries are built in. Each gesture is a run of wheel steps at 60 frames a
+//! second; a frame over 33 ms is one the user sees stall.
 //! `GPU=1` draws the map with the GPU backend, `INLINE=1` every frame on the UI thread (as the
 //! browser does), `PPP=2` at two device pixels a point.
-use rustgis_engine::sample::{self, Detail, View, Worldview};
+use rustgis_engine::sample::{self, View};
 use rustgis_ui_egui::RustGisApp;
 
 fn main() {
-    let Some(path) = std::env::args().nth(1) else {
-        eprintln!("usage: zoom_bench countries.geojson");
-        return;
+    let wv = match std::env::args().nth(1).as_deref() {
+        Some("default") | Some("world") => View::WORLD,
+        _ => View::CHINA,
     };
-    let text = match std::fs::read_to_string(&path) {
-        Ok(t) => t,
-        Err(e) => {
-            eprintln!("{path}: {e}");
-            return;
-        }
-    };
-    let wv = View::new(Worldview::DEFAULT, Detail::Original);
-    if let Err(e) = sample::install(wv, text) {
-        eprintln!("{e}");
-        return;
-    }
     rustgis_engine::render::prepare_world(wv);
     sample::set_view(wv);
     let mut app = RustGisApp::with_sample();

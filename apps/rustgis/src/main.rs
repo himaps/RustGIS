@@ -10,6 +10,7 @@ use rustgis_engine::{Project, Session};
 use rustgis_ui_egui::RustGisApp;
 use serde_json::json;
 
+mod gate;
 #[cfg(target_os = "macos")]
 mod macos;
 #[cfg(target_os = "macos")]
@@ -292,8 +293,6 @@ mod running {
     #[derive(Debug)]
     pub struct NoMarker {
         pub why: String,
-        /// Another copy holds it, as opposed to a settings folder that can't be written.
-        pub other_copy: bool,
     }
 
     /// The command the last run was running when it ended without closing, as its marker held it.
@@ -608,10 +607,6 @@ impl eframe::App for App {
         self.0.end_autosave();
         // Session plugins' programs end with the app, with what they started.
         rustgis_engine::plugins::session::stop_all();
-        // The installer starts before the marker goes, so a RustGIS started meanwhile finds this
-        // one still running.
-        #[cfg(windows)]
-        run_installer(&self.0);
         running::close(&self.1);
     }
 }
@@ -714,23 +709,6 @@ fn backends(flag: Option<&str>, env: Option<&str>, windows: bool) -> wgpu::Backe
     chosen.unwrap_or(if windows { wgpu::Backends::DX12 | wgpu::Backends::GL } else { wgpu::Backends::PRIMARY | wgpu::Backends::GL })
 }
 
-/// Help › Check for Updates › Install and Restart: the downloaded, checked installer runs as
-/// RustGIS closes, silently, and opens RustGIS again when done (#1290). It waits for this
-/// process to end before replacing its files (`packaging/windows/rustgis.nsi`).
-///
-/// Nothing can be shown here, as RustGIS closes: the next start says whether the update arrived
-/// (`UpdateState::last_install_notice`), a failure to run the installer included.
-#[cfg(windows)]
-fn run_installer(app: &RustGisApp) {
-    use std::os::windows::process::CommandExt;
-    let Some(i) = app.update.installer_at_exit() else { return };
-    // NSIS reads `/D=` last and unquoted, spaces and all: raw, not quoted as an argument.
-    match std::process::Command::new(&i.installer).args(&i.args).raw_arg(&i.folder).spawn() {
-        Ok(_) => log::info!("running {} to update RustGIS", i.installer.display()),
-        Err(e) => log::warn!("could not run the installer {} ({e}): RustGIS stays as it is", i.installer.display()),
-    }
-}
-
 /// Run the desktop event loop, retaining native document callbacks and the crash marker until exit.
 fn main() -> eframe::Result {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -738,6 +716,10 @@ fn main() -> eframe::Result {
         println!("rustgis {}", env!("CARGO_PKG_VERSION"));
         return Ok(());
     }
+    // The offline gate, before anything a window could load (the spec's §9): an open trial or
+    // an activation lets on; otherwise the gate window waits for 先试用 or the code, and a
+    // closed gate quits the app.
+    gate::enforce();
     // Datum grids: RustGIS's own folder, then those PROJ uses on this computer (#2032 A4).
     rustgis_engine::data::raster::crs::use_grid_folders();
     // What an earlier session left, before this one can write a new log.
@@ -835,19 +817,6 @@ fn main() -> eframe::Result {
     for e in plugin_errors {
         log::warn!("{e}");
         app.session.notify(e, true);
-    }
-    // Help › Check for Updates' Install and Restart, last time: did the update arrive? Not asked
-    // by a second copy, started while the first is still open: it would take the note of an
-    // update that hasn't run yet. A settings folder that can't lock, or can't be written, can't
-    // tell a second copy apart, and is asked anyway: a note the installer may still be at work on
-    // is left alone, and asked about again once it can't be, and the notice isn't put off for good.
-    if !other_copy
-        && let Some((text, error)) = {
-            rustgis_ui_egui::i18n::set_current(app.chosen_lang());
-            app.update.last_install_notice()
-        }
-    {
-        app.session.notify(text, error);
     }
     for e in open_files(&mut app, &files) {
         eprintln!("rustgis: {e}");
@@ -1057,9 +1026,9 @@ mod tests {
         // Another copy running alongside can't take it, and doesn't count as a crash.
         let (second, unclean, _) = running::start(Some(&dir));
         // It says why, which the app shows as it starts without autosave.
-        assert!(second.as_ref().err().is_some_and(|no| no.other_copy && no.why.contains("another copy")) && !unclean);
+        assert!(second.as_ref().err().is_some_and(|no| no.why.contains("another copy")) && !unclean);
         // A folder that can't be written isn't another copy.
-        assert!(running::start(None).0.err().is_some_and(|no| !no.other_copy));
+        assert!(running::start(None).0.err().is_some_and(|no| no.why.contains("no settings folder")));
         // This run ends without closing (a crash): the next one notices, once it closes cleanly.
         drop(first);
         let (after_crash, unclean, _) = running::start(Some(&dir));

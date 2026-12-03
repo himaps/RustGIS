@@ -25,6 +25,7 @@
 //! rustgis-cli mcp-register [--client claude] [--name N] [--port P]   # register the open app's MCP over HTTP
 //! rustgis-cli plugins [install <file|folder> | uninstall <id> | enable <id> | disable <id>
 //!                      | browse | get <id> | prepare <id>] [--registry URL]
+//! rustgis-cli license status | machine-code | activate <code>   # the offline gate's state, this machine's code, activation
 //! ```
 //!
 //! Installed plugins are loaded first (`--no-plugins` skips them); `--plugin <file|folder>`
@@ -51,7 +52,7 @@ use serde_json::{Map, Value, json};
 
 fn usage() -> ExitCode {
     eprintln!(
-        "usage:\n  rustgis-cli commands | tools\n  rustgis-cli explain [CODE]\n  rustgis-cli plugins [install <file|folder> | uninstall <id> | enable <id> | disable <id> | browse | get <id> | prepare <id>] [--registry URL]\n  rustgis-cli skills [add <SKILL.md|folder|.zip> | remove <name> | enable <name> | disable <name>]\n  rustgis-cli info <data>\n  rustgis-cli logo <out.png|out.ico|out.bmp> [--size N] [--canvas WxH --at X,Y (.bmp only)]\n  rustgis-cli render <data|project> <out.png> [--basemap NAME] [--tiles URL] [--width N] [--height N] [--dpi N] [--worldview auto|default|CODE] [--worldview-detail simplified|original]\n  rustgis-cli run [--sample] [--project P] [--data F]… --cmd 'id={{json}}'… [--save P] [--strict [--allow KIND|CODE]…] [--worldview auto|default|CODE] [--worldview-detail simplified|original]\n  rustgis-cli ask [--sample] [--project P] [--data F]… \"request\" [--image PICTURE]… [--provider P] [--model M] [--base-url URL] [--yes] [--save P]\n  rustgis-cli ask --models [--provider P]\n  rustgis-cli ask --login [--another-account] [--account CLIENT_ID] | --logout\n  rustgis-cli ask --accounts | --account CLIENT_ID | --remove-account CLIENT_ID\n  common options: --use-saved-secrets (use the connections, passwords, keys, ChatGPT sign-in and Earthdata Login token the RustGIS app saved; reads the system keychain), --threads N (the most threads one piece of work uses, 1-1024; default: the cores, up to 16)\n  rustgis-cli mcp [--sample] [--project P] [--data F]… [--yes | --access ask|project|full] [--attach [PORT] [--token-file FILE] [--timeout SECONDS (5-600)]]\n  rustgis-cli mcp-register [--client claude] [--name NAME] [--port PORT]"
+        "usage:\n  rustgis-cli commands | tools\n  rustgis-cli explain [CODE]\n  rustgis-cli plugins [install <file|folder> | uninstall <id> | enable <id> | disable <id> | browse | get <id> | prepare <id>] [--registry URL]\n  rustgis-cli skills [add <SKILL.md|folder|.zip> | remove <name> | enable <name> | disable <name>]\n  rustgis-cli info <data>\n  rustgis-cli logo <out.png|out.ico|out.bmp> [--size N] [--canvas WxH --at X,Y (.bmp only)]\n  rustgis-cli render <data|project> <out.png> [--basemap NAME] [--tiles URL] [--width N] [--height N] [--dpi N] [--worldview auto|chn|default] [--worldview-detail simplified|original]\n  rustgis-cli run [--sample] [--project P] [--data F]… --cmd 'id={{json}}'… [--save P] [--strict [--allow KIND|CODE]…] [--worldview auto|chn|default] [--worldview-detail simplified|original]\n  rustgis-cli ask [--sample] [--project P] [--data F]… \"request\" [--image PICTURE]… [--provider P] [--model M] [--base-url URL] [--yes] [--save P]\n  rustgis-cli ask --models [--provider P]\n  rustgis-cli ask --login [--another-account] [--account CLIENT_ID] | --logout\n  rustgis-cli ask --accounts | --account CLIENT_ID | --remove-account CLIENT_ID\n  common options: --use-saved-secrets (use the connections, passwords, keys, ChatGPT sign-in and Earthdata Login token the RustGIS app saved; reads the system keychain), --threads N (the most threads one piece of work uses, 1-1024; default: the cores, up to 16)\n  rustgis-cli mcp [--sample] [--project P] [--data F]… [--yes | --access ask|project|full] [--attach [PORT] [--token-file FILE] [--timeout SECONDS (5-600)]]\n  rustgis-cli mcp-register [--client claude] [--name NAME] [--port PORT]\n  rustgis-cli license status | machine-code | activate <code>"
     );
     ExitCode::from(2)
 }
@@ -267,7 +268,6 @@ const VALUE_FLAGS: &[&str] = &[
     "--plugin",
     "--registry",
     "--worldview",
-    "--worldview-detail",
     "--basemap",
     "--tiles",
     "--width",
@@ -362,6 +362,46 @@ fn open_inputs(s: &mut Session, strict: Option<&Strict>, args: &[String]) -> Res
         if a == "--data" {
             load(s, strict, p)?;
         }
+    }
+    Ok(())
+}
+
+/// `license status | machine-code | activate <code>`: the offline gate's state, this machine's
+/// code, and activation, straight from the engine's license file (the spec's §9: the CLI asks
+/// the engine and never reads the file itself).
+fn license(args: &[String]) -> Result<(), String> {
+    use rustgis_engine::activation;
+    match args.get(1).map(String::as_str) {
+        None | Some("status") => match activation::status() {
+            activation::Status::Activated { license } => out!(
+                "activated{}{}",
+                license.activation_date.as_deref().map(|d| format!(" on {d}")).unwrap_or_default(),
+                license.version.as_deref().map(|v| format!(" (version {v})")).unwrap_or_default()
+            ),
+            activation::Status::Trial { left_days, not_started } => {
+                if not_started {
+                    out!("trial: not started — {left_days} days available (start it from the app's gate, or activate)")
+                } else {
+                    out!("trial: {left_days} day(s) left");
+                }
+            }
+            activation::Status::Expired { clock_anomaly } => {
+                let why = if clock_anomaly {
+                    "the system clock sits more than an hour behind the license file's last-seen time; set the correct time"
+                } else {
+                    "the 14-day trial is over"
+                };
+                out!("expired: {why}");
+            }
+            activation::Status::MachineIdUnavailable => out!("machine-id-unavailable: no machine identifier could be read on this machine"),
+        },
+        Some("machine-code") => out!("{}", activation::machine_code().map_err(|e| e.to_string())?),
+        Some("activate") => {
+            let code = args.get(2).ok_or("activate needs the code: rustgis-cli license activate <code>")?;
+            activation::verify(code).map_err(|e| e.to_string())?;
+            out!("activated");
+        }
+        Some(other) => return Err(format!("unknown license subcommand '{other}' (status | machine-code | activate <code>)")),
     }
     Ok(())
 }
@@ -487,7 +527,6 @@ fn ask_request(args: &[String]) -> Option<String> {
         "--plugin",
         "--registry",
         "--worldview",
-        "--worldview-detail",
         "--threads",
         "--account",
         "--remove-account",
@@ -1118,6 +1157,16 @@ fn cli() -> ExitCode {
         eprintln!("rustgis-cli: {e}");
         return ExitCode::from(2);
     }
+    // The license subcommand touches only the license file, through the engine: no session, no
+    // plugins, no downloads. This distribution does not gate the CLI's data commands; the gate
+    // is the desktop app's.
+    if cmd == "license" {
+        if let Err(e) = license(&args) {
+            eprintln!("rustgis-cli: {e}");
+            return ExitCode::FAILURE;
+        }
+        return ExitCode::SUCCESS;
+    }
     if !args.iter().any(|a| a == "--no-plugins") {
         for e in rustgis_engine::cmd::plugins::load_installed() {
             eprintln!("rustgis-cli: warning: {e}");
@@ -1133,47 +1182,15 @@ fn cli() -> ExitCode {
             }
         }
     }
-    // Whose borders the built-in countries and world outline show: the system's by default, at
-    // the simplified detail unless `--worldview-detail original`. A view other than the built-in
-    // one is downloaded (once: it is kept in the cache folder) by the subcommands that draw or
-    // open maps.
+    // Whose borders the built-in countries and world outline show: China's by default (the
+    // distribution's view), or Natural Earth's for `default`. Both views are built in; nothing
+    // is downloaded. `mcp --attach` relays to the running app, which shows its own worldview.
     let worldview = opt(&args, "--worldview").unwrap_or("auto");
     if worldview != "auto" && rustgis_engine::sample::Worldview::from_code(worldview).is_none() {
-        eprintln!("rustgis-cli: --worldview {worldview}: expected auto, default or a worldview's code (such as chn, ind or usa)");
+        eprintln!("rustgis-cli: --worldview {worldview}: expected auto, chn or default");
         return ExitCode::from(2);
     }
-    let detail = opt(&args, "--worldview-detail").unwrap_or("simplified");
-    if rustgis_engine::sample::Detail::from_code(detail).is_none() {
-        eprintln!("rustgis-cli: --worldview-detail {detail}: expected simplified or original");
-        return ExitCode::from(2);
-    }
-    let wanted = rustgis_engine::sample::wanted_view(worldview, detail);
-    // `mcp --attach` relays to the running app, which shows its own worldview; `ask`'s model,
-    // sign-in and account options draw nothing.
-    let attaching = cmd == "mcp" && args.iter().any(|a| a == "--attach");
-    let ask_setup = cmd == "ask"
-        && (args.iter().any(|a| ["--models", "--login", "--logout", "--accounts", "--remove-account"].contains(&a.as_str()))
-            // Without a request, nothing is drawn by `--account`, nor unless a project is read or saved.
-            || (ask_request(&args).is_none()
-                && (args.iter().any(|a| a == "--account")
-                    || !args.iter().any(|a| ["--sample", "--project", "--data", "--save"].contains(&a.as_str())))));
-    if matches!(cmd, "render" | "run" | "ask" | "mcp")
-        && !attaching
-        && !ask_setup
-        && let Err(e) = rustgis_engine::sample::download_blocking(wanted)
-    {
-        // Asked for by name, it is needed; the system's choice falls back to the built-in borders.
-        if worldview != "auto" {
-            eprintln!("rustgis-cli: --worldview {worldview}: {e}");
-            return ExitCode::FAILURE;
-        }
-        if opt(&args, "--worldview-detail").is_some() {
-            eprintln!("rustgis-cli: --worldview-detail {detail}: {e}");
-            return ExitCode::FAILURE;
-        }
-        eprintln!("rustgis-cli: warning: {e}; the map shows the default borders");
-    }
-    rustgis_engine::sample::apply_view(worldview, detail);
+    rustgis_engine::sample::apply_view(worldview);
     // `--threads N` (or `--threads=N`): the most threads one piece of work uses (#1562), as
     // `gp.threads` sets it.
     let joined = args.iter().find_map(|a| a.strip_prefix("--threads="));

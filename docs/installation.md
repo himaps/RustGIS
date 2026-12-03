@@ -68,16 +68,11 @@ deployment (`msiexec /i RustGIS-<version>-windows-<arch>.msi /qn`, where `<arch>
 entry, open `.rgis` projects, list RustGIS under **Open with** for `.geojson`, and
 uninstall from **Settings › Apps**.
 
-RustGIS installed with `setup.exe` (by hand or by winget, which runs it) updates itself: **Help ›
-Check for Updates** shows a newer release's version and notes, and **Download and Install**
-downloads that release's `setup.exe` for your computer and checks it against the release's
-`SHA256SUMS` before it may run. That catches a damaged or incomplete download; it can't tell a
-replaced release, whose checksums would be replaced too, until Windows builds are signed.
-**Install and Restart** then closes RustGIS (asking to save unsaved changes first), installs the
-update over it and opens it again; settings, plugins and data stay where they are. Chosen and
-then cancelled at the save question, the update installs the next time RustGIS closes. The next
-start says whether the new version arrived. The `.msi`, the Store and the portable zip update
-their own way.
+RustGIS installed with `setup.exe` (by hand or by winget, which runs it) is updated by
+downloading the new release from the [release page](https://github.com/opengeos/RustGIS/releases)
+and running its `setup.exe` over the existing install: settings, plugins and data stay where they
+are. Check the installer against the release's `SHA256SUMS` before running it; that catches a
+damaged or incomplete download. The `.msi`, the Store and the portable zip update their own way.
 
 The `.msix` is the package submitted to the Microsoft Store, which signs it. It is unsigned
 on the release page, so Windows only installs it from the
@@ -104,9 +99,7 @@ RustGIS is also published to these package managers, which keep it up to date:
 winget installs for your account with the setup.exe; add `--scope machine` for the `.msi`. Close
 RustGIS and `rustgis-cli` before `winget upgrade`: the setup.exe, run silently, waits 30 seconds
 for each to close and otherwise stops without installing (exit code 2), rather than replace only
-part of it. The same goes for Help › Check for Updates › Install and Restart: close any other
-RustGIS window first, or the update waits for it and then isn't installed (RustGIS says so).
-The `rustgis` cask is in Homebrew's own repository, so it needs no tap. The `rustgis-cli`
+part of it. The `rustgis` cask is in Homebrew's own repository, so it needs no tap. The `rustgis-cli`
 formula comes from the opengeos/rustgis tap; installing it by that full name trusts just that
 formula, with no separate `brew trust` step. If you installed the app from that tap
 before (`opengeos/rustgis/rustgis`), it keeps updating from there; to move to Homebrew's cask,
@@ -323,6 +316,14 @@ yours; elsewhere, add `--user "$(id -u):$(id -g)" -e HOME=/tmp`. The optional GD
 GeoLibre programs aren't in the image. To build it yourself:
 `docker build -f packaging/docker/cli.Dockerfile -t rustgis-cli .`
 
+## User guide, offline
+
+The installer ships the [user guide](user-guide/index.md) as local pages (`user-guide/index.html`
+next to the executable on Windows, `Contents/Resources/user-guide` in the macOS bundle,
+`/usr/share/rustgis/user-guide` in the Linux package). **Help › Learning Resources** opens that
+`index.html` in your browser, so an offline computer can still read the guide; with no copy at
+hand it opens the guide on the site instead. `ui.learn` with a `url` still opens any web page.
+
 ## Fonts
 
 RustGIS uses an installed sans-serif when it finds one (Segoe UI, San Francisco, Arial, Inter,
@@ -330,6 +331,21 @@ Noto Sans, Open Sans or DejaVu Sans) and falls back to a built-in face. Set
 `RUSTGIS_BUILTIN_FONTS=1` to use the built-in face and skip installed script, CJK and symbol
 fallbacks too; interactive apps can still download fallback fonts, while headless callers
 with this override cannot use installed or cached script fallbacks.
+
+## Activation, offline
+
+The distribution's offline gate keeps its license in the settings folder
+(`.license.md`, 0600): a 14-day trial starts when you choose 先试用, and an activation code
+— four words of a fixed table, derived from this machine's identifier — opens the app
+permanently. The command line shows the state without the gate
+(`rustgis-cli license status | machine-code | activate <code>`); the Settings tab's
+**License** group shows the machine code and removes the license.
+
+The installer also ships the maintainer's offline page, `rustgis-activation-tool.html`
+(`activation/` next to the executable on Windows, `Contents/Resources/activation` in the
+macOS bundle, `/usr/share/rustgis/activation` in the Linux package): it derives the activation
+code from a machine code, byte-identical to the client, and re-checks every golden vector on
+load. Regenerate it after the vector set changes: `python scripts/build-activation-tool.py`.
 
 ## Settings, data and cache folders
 

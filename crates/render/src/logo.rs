@@ -1,13 +1,66 @@
-//! The RustGIS logo, drawn in code: a rust-coloured cog framing a globe split into four
-//! segments by white gaps, with a tilted orbit. The same design is published as SVG in
-//! rustgis-assets; this keeps the app free of image files.
+//! RustGIS's icon: the distribution's panda (the bundled PNG in `assets/`, the original design
+//! in ATTRIBUTION.md), scaled to whatever size is asked; Rust's cog-and-globe, drawn in code, is
+//! the fallback when the icon can't be read. The same drawings become the window icon, the
+//! installers' icons and wizard images, the phone's icons and the in-app logo.
 
 use tiny_skia::{
     BlendMode, Color, FillRule, GradientStop, LineCap, LinearGradient, Mask, Paint, PathBuilder, Pixmap, Point, SpreadMode, Stroke,
     Transform,
 };
 
-const C: f32 = 256.0;
+/// The distribution's icon, embedded at compile time (the app otherwise carries no images).
+const ICON: &[u8] = include_bytes!("../assets/icon_512.png");
+
+/// The icon decoded once: its size and its raw RGBA pixels.
+fn icon_rgba() -> Option<(u32, Vec<u8>)> {
+    static ONCE: std::sync::OnceLock<Option<(u32, Vec<u8>)>> = std::sync::OnceLock::new();
+    ONCE.get_or_init(|| {
+        let rgba = image::ImageReader::new(std::io::Cursor::new(ICON)).with_guessed_format().ok()?.decode().ok()?.to_rgba8();
+        Some((rgba.width(), rgba.into_raw()))
+    })
+    .clone()
+}
+
+/// The icon as a premultiplied RGBA pixmap of `size`×`size` pixels (16..=1024): the bundled
+/// icon resized, or a white silhouette of it where `mono` (the phone's tinted icons), or
+/// `None` on a decode failure (the caller then draws the cog instead).
+fn icon_pixmap(size: u32, mono: bool) -> Option<Pixmap> {
+    use image::imageops::{FilterType, resize};
+    let size = size.clamp(16, 1024);
+    let (w, raw) = icon_rgba()?;
+    let img = image::DynamicImage::ImageRgba8(image::RgbaImage::from_raw(w, w, raw)?);
+    let data = resize(&img, size, size, FilterType::Lanczos3).into_raw();
+    // tiny-skia's pixmaps are premultiplied: straight to premultiplied, or a white silhouette.
+    // `resize`'s result is a whole number of RGBA quads, so the tail is empty.
+    let chunks = data.as_chunks::<4>().0;
+    let premul: Vec<u8> = chunks
+        .iter()
+        .flat_map(|p| {
+            if mono {
+                [p[3], p[3], p[3], p[3]]
+            } else {
+                let a = u32::from(p[3]);
+                [(u32::from(p[0]) * a / 255) as u8, (u32::from(p[1]) * a / 255) as u8, (u32::from(p[2]) * a / 255) as u8, p[3]]
+            }
+        })
+        .collect();
+    let mut pm = Pixmap::new(size, size)?;
+    pm.data_mut().copy_from_slice(&premul);
+    Some(pm)
+}
+
+/// The icon as a premultiplied RGBA pixmap of `size`×`size` pixels (16..=1024): the
+/// distribution's panda, or the cog-and-globe where the icon can't be read.
+pub fn pixmap(size: u32) -> Option<Pixmap> {
+    icon_pixmap(size, false).or_else(|| draw(size, false))
+}
+
+/// The icon as one opaque white shape on a transparent background, `size`×`size` pixels
+/// (16..=1024): its silhouette, where the phone tints it (Android's adaptive monochrome
+/// layer, iOS's tinted app icons).
+pub fn monochrome(size: u32) -> Option<Pixmap> {
+    icon_pixmap(size, true).or_else(|| draw(size, true))
+}
 
 fn gradient(a: (u8, u8, u8), b: (u8, u8, u8), x0: f32, y0: f32, x1: f32, y1: f32) -> Paint<'static> {
     let mut p = Paint { anti_alias: true, ..Paint::default() };
@@ -28,18 +81,7 @@ fn solid(r: u8, g: u8, b: u8, a: u8) -> Paint<'static> {
 
 const RUST: ((u8, u8, u8), (u8, u8, u8)) = ((0xE4, 0x78, 0x3D), (0xA8, 0x3F, 0x24));
 
-/// The logo as a premultiplied RGBA pixmap of `size`×`size` pixels (16..=1024).
-pub fn pixmap(size: u32) -> Option<Pixmap> {
-    draw(size, false)
-}
-
-/// The logo as one opaque white shape on a transparent background, `size`×`size` pixels
-/// (16..=1024): its white parts (the globe's gaps, the ring around it, the orbit's outline) are
-/// cut out, so it still reads as the logo in one colour. For the icons a phone tints itself:
-/// Android's themed icons (the adaptive icon's monochrome layer) and iOS's tinted app icons.
-pub fn monochrome(size: u32) -> Option<Pixmap> {
-    draw(size, true)
-}
+const C: f32 = 256.0;
 
 fn draw(size: u32, mono: bool) -> Option<Pixmap> {
     let size = size.clamp(16, 1024);
@@ -252,18 +294,21 @@ mod tests {
     }
 
     #[test]
-    fn monochrome_is_white_with_the_white_parts_cut_out() {
+    fn the_icon_is_the_bundled_panda() {
+        // The icon's green bamboo reads green, the cog fallback's teeth read rust-coloured.
+        let c = super::pixmap(512).unwrap().pixel(256, 10).unwrap().demultiply();
+        assert!(c.green() >= c.red(), "not the cog: {c:?}");
+    }
+
+    #[test]
+    fn monochrome_is_the_icons_silhouette() {
         let pm = super::monochrome(512).unwrap();
         let at = |x: u32, y: u32| pm.pixel(x, y).unwrap();
-        // Every pixel is white or clear (premultiplied: each channel equals the alpha).
+        // One colour: premultiplied white where the icon is, clear where it isn't.
         assert!(pm.pixels().iter().all(|p| p.red() == p.alpha() && p.green() == p.alpha() && p.blue() == p.alpha()));
-        // A cog tooth is solid, the corner and the ring between cog and globe are clear.
-        assert_eq!(at(256, 14).alpha(), 255);
+        // The corners are clear, the icon's centre solid.
         assert_eq!(at(2, 2).alpha(), 0);
-        assert_eq!(at(256, 256 + 175).alpha(), 0);
-        // A globe segment is solid, and the gap between two segments is clear.
-        assert_eq!(at(180, 180).alpha(), 255);
-        assert_eq!(at(214, 262).alpha(), 0);
+        assert_eq!(at(256, 256).alpha(), 255);
     }
 
     #[test]

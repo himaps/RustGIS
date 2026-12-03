@@ -302,8 +302,8 @@ mod tests {
     fn parses_the_page_messages_and_ignores_others() {
         assert_eq!(parse(&json!({"rustgis": "project", "text": "{}"})), Some(Msg::Project("{}".into())));
         assert_eq!(
-            parse(&json!({"rustgis": "run", "id": 3, "command": "ui.language", "params": {"code": "de"}})),
-            Some(Msg::Run { id: json!(3), command: "ui.language".into(), params: json!({"code": "de"}) })
+            parse(&json!({"rustgis": "run", "id": 3, "command": "ui.language", "params": {"code": "zh"}})),
+            Some(Msg::Run { id: json!(3), command: "ui.language".into(), params: json!({"code": "zh"}) })
         );
         assert_eq!(
             parse(&json!({"rustgis": "run", "command": "edit.undo", "params": null})),
@@ -510,7 +510,7 @@ mod tests {
         for (cmd, params) in [
             ("ui.theme", json!({"dark": true})),
             ("ui.themeFile", json!({})),
-            ("ui.language", json!({"code": "de"})),
+            ("ui.language", json!({"code": "zh"})),
             ("ui.scale", json!({"factor": 1.25})),
             ("ui.ribbon", json!({"minimized": true})),
             ("ui.measurementUnits", json!({"units": "imperial"})),
@@ -521,7 +521,7 @@ mod tests {
             app.run(cmd, params).unwrap_or_else(|e| panic!("{cmd} failed: {e}"));
         }
 
-        assert_eq!(app.ui.language, "de");
+        assert_eq!(app.ui.language, "zh");
         assert!(app.ui.ribbon_minimized);
         assert!(app.ui.measurement_imperial);
         assert!(reads.lock().unwrap().is_empty(), "embedded mode must not read saved storage preferences");

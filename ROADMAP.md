@@ -134,8 +134,7 @@ Big layers work, or say plainly where they stop
   leaves open, such as a warning in debug builds when the UI thread is held too long.
 
 ### Platform, docs and security
-- Signed Windows builds (no SmartScreen warning), then a signature check, by publisher name, in
-  Check for Updates' Download and Install; in-place updates for the macOS app; settings an
+- Signed Windows builds (no SmartScreen warning); in-place updates for the macOS app; settings an
   administrator can fix for a managed install (no AI Assistant, plugins or web services).
 - Autosave and crash recovery in the browser, as the desktop app has since
   [#873](https://github.com/opengeos/RustGIS/issues/873) (`apps/rustgis-web/src/web.rs`; the

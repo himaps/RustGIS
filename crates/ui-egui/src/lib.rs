@@ -147,7 +147,6 @@ mod tilelegend;
 mod tilt_drape;
 mod tilt_settle;
 mod timebar;
-mod update;
 mod vertexedit;
 mod webdataui;
 mod widgets;
@@ -656,6 +655,44 @@ pub fn parse_extent(text: &str) -> Option<[f64; 4]> {
     Some([e.min_x, e.min_y, e.max_x, e.max_y])
 }
 
+/// The user guide that ships with the install (next to the executable, as the installers lay it
+/// out), as a file URL the system's browser opens; `None` where it isn't at hand (the web app
+/// and runs that carry no copy fall back to the guide on the site).
+#[cfg(not(target_arch = "wasm32"))]
+pub fn local_user_guide() -> Option<String> {
+    let exe = std::env::current_exe().ok()?;
+    let exe_dir = exe.parent()?;
+    for dir in [exe_dir.to_path_buf(), exe_dir.join("share")] {
+        let p = dir.join("user-guide").join("index.html");
+        if p.is_file() {
+            return Some(file_url(&p));
+        }
+    }
+    // The Linux package's layout: the executable in /usr/bin, the guide in /usr/share/rustgis.
+    if cfg!(target_os = "linux") {
+        let p = std::path::Path::new("/usr/share/rustgis/user-guide/index.html");
+        if p.is_file() {
+            return Some(file_url(p));
+        }
+    }
+    // The macOS bundle: the executable in Contents/MacOS, the guide in Contents/Resources.
+    if cfg!(target_os = "macos") {
+        let p = exe_dir.join("../Resources/user-guide/index.html");
+        if p.is_file() {
+            return Some(file_url(&p));
+        }
+    }
+    None
+}
+
+/// A path as the `file://` address a browser takes it (Windows drive letters included).
+#[cfg(not(target_arch = "wasm32"))]
+fn file_url(path: &std::path::Path) -> String {
+    let s = path.to_string_lossy().replace('\\', "/");
+    let s = s.strip_prefix('/').unwrap_or(&s);
+    format!("file:///{s}")
+}
+
 /// Platform hooks. The desktop app leaves them empty and uses native file dialogs; the web app
 /// supplies an asynchronous file picker (results arrive in `inbox`) and browser downloads.
 #[derive(Default)]
@@ -1133,14 +1170,9 @@ pub struct UiState {
     pub dark_follows_system: bool,
     /// Interface language preference: a language code or `auto`.
     pub language: String,
-    /// Worldview preference for the built-in countries and world outline: a worldview's code
-    /// (such as `default`, `chn` or `ind`), or `auto` until one is chosen (China's on a system in
-    /// mainland China, else the default).
+    /// Worldview preference for the built-in countries and world outline: a view's code
+    /// (`chn` or `default`), or `auto` until one is chosen.
     pub worldview: String,
-    /// How detailed a downloaded worldview is: `simplified` (the default) or `original`.
-    pub worldview_detail: String,
-    /// The worldview being downloaded.
-    pub worldview_fetch: Option<worldviewui::Fetch>,
     /// Start-up preference: what RustGIS opens with.
     pub start_with: StartWith,
     /// Whether a file holding several layers asks which to add (#934), or adds them all.
@@ -1462,10 +1494,10 @@ impl Default for UiState {
             interface_scale: 1.0,
             measurement_imperial: false,
             dark_follows_system: true,
-            language: i18n::AUTO.into(),
-            worldview: i18n::AUTO.into(),
-            worldview_detail: rustgis_engine::sample::Detail::default().code().into(),
-            worldview_fetch: None,
+            // The product ships in Simplified Chinese; tests stay in English so their label
+            // queries never depend on this machine's interface language.
+            language: if cfg!(test) { "en".into() } else { "zh".into() },
+            worldview: "chn".into(),
             start_with: StartWith::Sample,
             ask_layers: true,
             download_grids: false,
@@ -1765,8 +1797,6 @@ pub struct RustGisApp {
     pub plugins: pluginsui::PluginsState,
     /// The Extensions window and the saved extension choices (#1752).
     pub extensions: extensionsui::ExtensionsState,
-    /// Help › Check for Updates.
-    pub update: update::UpdateState,
     pub reports: reportpane::ReportState,
     pub docs: docpanes::DocState,
     /// The AI Assistant's conversation and settings.
@@ -2131,7 +2161,6 @@ impl RustGisApp {
             time: timebar::TimeBarState::default(),
             plugins: pluginsui::PluginsState::default(),
             extensions: extensionsui::ExtensionsState::default(),
-            update: update::UpdateState::default(),
             reports: reportpane::ReportState::default(),
             docs: docpanes::DocState::default(),
             assistant: assistant::AssistantState::default(),
@@ -2209,29 +2238,16 @@ impl RustGisApp {
         shortcutui::load(&mut self);
         // After the language, so a notice about the saved value is in it.
         threadsui::load(&mut self);
-        // A stored value that is neither `auto` nor a known worldview means `auto`; `china`, as
-        // earlier versions saved it, is China's view. One this version doesn't know (from a newer
-        // RustGIS) is said, and stays saved until another is chosen.
+        // A stored value that is neither `auto` nor a known view means the default; `china` and
+        // `cn`, as earlier versions saved them, are China's view. One this version doesn't know
+        // (from another RustGIS) is said, and the default stays until another is chosen.
         let load = |key: &str| self.services.load_pref.as_ref().and_then(|load| load(key)).map(|v| v.trim().to_ascii_lowercase());
-        let (stored, stored_detail) = (load("worldview"), load("worldview_detail"));
-        if let Some(code) = stored.filter(|c| c != i18n::AUTO) {
+        if let Some(code) = load("worldview").filter(|c| c != i18n::AUTO) {
             match rustgis_engine::sample::Worldview::from_code(&code) {
                 Some(w) => self.ui.worldview = w.code().to_string(),
                 None => self.session.notify(
                     i18n::fmt(
                         "The saved worldview '{code}' isn't one this version knows, so it is ignored until you choose one",
-                        &[("code", &code)],
-                    ),
-                    false,
-                ),
-            }
-        }
-        if let Some(code) = stored_detail {
-            match rustgis_engine::sample::Detail::from_code(&code) {
-                Some(d) => self.ui.worldview_detail = d.code().to_string(),
-                None => self.session.notify(
-                    i18n::fmt(
-                        "The saved worldview detail '{code}' isn't one this version knows; simplified borders are used",
                         &[("code", &code)],
                     ),
                     false,
@@ -3342,8 +3358,9 @@ impl RustGisApp {
 
     /// The sample "World Atlas" project.
     pub fn with_sample() -> Self {
-        // Tests don't depend on the machine's time zone and locale.
-        rustgis_engine::sample::apply_view(if cfg!(test) { "default" } else { i18n::AUTO }, "");
+        // Tests don't depend on the system's view choice; the system's applies otherwise (China's
+        // by default, or `RUSTGIS_WORLDVIEW`).
+        rustgis_engine::sample::apply_view(if cfg!(test) { "default" } else { i18n::AUTO });
         let mut s = Session::new(Project::default());
         let _ = s.run("project.sample", &Value::Null);
         s.mark_saved();
@@ -4786,40 +4803,21 @@ impl RustGisApp {
                 self.map.invalidate();
             }
             "ui.worldview" => {
-                // `detail` alone (a missing or null worldview) keeps the worldview; no parameters at
-                // all mean `auto`.
-                let detail_only = p.get("worldview").is_none_or(Value::is_null) && p.get("detail").is_some_and(|d| !d.is_null());
+                // No parameter at all means `auto`.
                 let code = match p.get("worldview") {
-                    _ if detail_only => None,
-                    None | Some(Value::Null) => Some(i18n::AUTO.to_string()),
-                    Some(Value::String(c)) => Some(c.trim().to_ascii_lowercase()),
+                    None | Some(Value::Null) => i18n::AUTO.to_string(),
+                    Some(Value::String(c)) => c.trim().to_ascii_lowercase(),
                     Some(other) => return Err(format!("worldview must be a worldview's code, not {other}")),
                 };
-                let detail = match p.get("detail") {
-                    None | Some(Value::Null) => None,
-                    Some(Value::String(d)) => Some(
-                        rustgis_engine::sample::Detail::from_code(d)
-                            .ok_or_else(|| format!("unknown worldview detail '{d}': original or simplified"))?,
-                    ),
-                    Some(other) => return Err(format!("detail must be original or simplified, not {other}")),
+                // Kept as the view's own code, so `China` and `chn` are saved alike.
+                self.ui.worldview = if code == i18n::AUTO {
+                    code
+                } else {
+                    let w = rustgis_engine::sample::Worldview::from_code(&code).ok_or_else(|| format!("unknown worldview '{code}'"))?;
+                    w.code().to_string()
                 };
-                if let Some(code) = code {
-                    // Kept as the worldview's own code, so `China` and `chn` are saved alike.
-                    self.ui.worldview = if code == i18n::AUTO {
-                        code
-                    } else {
-                        let w = rustgis_engine::sample::Worldview::from_code(&code).ok_or_else(|| format!("unknown worldview '{code}'"))?;
-                        w.code().to_string()
-                    };
-                    if let Some(save) = &self.services.save_pref {
-                        save("worldview", &self.ui.worldview);
-                    }
-                }
-                if let Some(d) = detail {
-                    self.ui.worldview_detail = d.code().to_string();
-                    if let Some(save) = &self.services.save_pref {
-                        save("worldview_detail", &self.ui.worldview_detail);
-                    }
+                if let Some(save) = &self.services.save_pref {
+                    save("worldview", &self.ui.worldview);
                 }
                 self.apply_worldview();
             }
@@ -5070,7 +5068,6 @@ impl RustGisApp {
                 (None, Some(touch)) => self.chrome = Some(touch),
                 (None, None) => return Err(tl!("There is no touch interface to go back to: it is on phones.").into()),
             },
-            "ui.checkUpdate" => self.update.check(),
             // The MCP relay for `rustgis-cli mcp --attach`: starts a loopback listener off until
             // asked. Running the command again reports its address; the app owns its lifetime.
             #[cfg(not(target_arch = "wasm32"))]
@@ -6093,11 +6090,22 @@ impl RustGisApp {
                 }
             }
             "ui.learn" => {
-                // Only web pages: the URL can come from a script or command search.
-                let url = p.get("url").and_then(Value::as_str).unwrap_or("https://rustgis.app/user-guide/").to_string();
-                if !(url.starts_with("https://") || url.starts_with("http://")) {
-                    return Err("ui.learn opens web pages (http or https) only".into());
-                }
+                // A given url opens the web page; with none, the user guide that ships with the
+                // install, read by the local browser (an offline environment can still learn).
+                let url = match p.get("url").and_then(Value::as_str) {
+                    Some(u) if u.starts_with("https://") || u.starts_with("http://") => u.to_string(),
+                    Some(other) => return Err(format!("ui.learn's url must be a web page (http or https), not {other}")),
+                    None => {
+                        #[cfg(not(target_arch = "wasm32"))]
+                        if let Some(guide) = crate::local_user_guide() {
+                            guide
+                        } else {
+                            "https://rustgis.app/user-guide/".into()
+                        }
+                        #[cfg(target_arch = "wasm32")]
+                        "https://rustgis.app/user-guide/".into()
+                    }
+                };
                 self.ui.open_url = Some(url);
             }
             "ui.customizeRibbon" => {
@@ -7965,7 +7973,6 @@ impl RustGisApp {
         connectionui::poll(self, ctx);
         connectiontree::poll(self, ctx);
         portalsui::poll(self, ctx);
-        worldviewui::poll(self, ctx);
         catalogsui::poll(self, ctx);
         opendataui::poll(self, ctx);
         embeddingsui::poll(self, ctx);
@@ -8400,7 +8407,6 @@ impl RustGisApp {
         pluginsui::show(self, &ctx);
         extensionsui::show(self, &ctx);
         plugindialog::show(self, &ctx);
-        update::show(self, &ctx);
         showme::tick(self, &ctx);
         chrome::command_search(self, &ctx);
         shortcutui::show(self, &ctx);
@@ -8618,7 +8624,7 @@ mod language_coverage_tests {
     fn a_saved_alphabetic_language_waits_for_deferred_font_families() {
         for defined_but_incomplete in [false, true] {
             let mut app = RustGisApp::with_sample();
-            app.run("ui.language", json!({"code": "de"})).unwrap();
+            app.run("ui.language", json!({"code": "en"})).unwrap();
             let ctx = egui::Context::default();
             if defined_but_incomplete {
                 let mut fonts = egui::FontDefinitions::default();
@@ -8639,13 +8645,14 @@ mod language_coverage_tests {
             assert!(app.language_coverage.is_none(), "deferred families are not a coverage failure");
             assert!(!app.session.notices_since(mark).iter().any(|n| n.text.contains("can't display")));
             frame(&mut app, &ctx);
-            assert_eq!(app.lang().code(), "de", "activate once the font families are defined");
+            assert_eq!(app.lang().code(), "en", "activate once the font families are defined");
         }
     }
 
     #[test]
     fn missing_fonts_keep_the_previous_language_and_say_why_once() {
-        for code in ["zh", "zh-tw", "ja", "ko", "fa", "bn", "lo", "vi", "az"] {
+        // The only interface language without the host's bundled faces: Simplified Chinese.
+        for code in ["zh"] {
             let (mut app, ctx) = without_script_font(code);
             let mark = app.session.notice_mark();
             frame(&mut app, &ctx);
@@ -8654,9 +8661,9 @@ mod language_coverage_tests {
             assert_eq!(app.chosen_lang().code(), code, "preserve the requested preference for retry");
             let notices = app.session.notices_since(mark);
             assert_eq!(notices.iter().filter(|n| n.text.contains("The available fonts can't display")).count(), 1, "{code}: {notices:?}");
-            app.run("ui.language", json!({"code": "de"})).unwrap();
+            app.run("ui.language", json!({"code": "en"})).unwrap();
             frame(&mut app, &ctx);
-            assert_eq!(app.lang().code(), "de", "a covered language still activates");
+            assert_eq!(app.lang().code(), "en", "a covered language still activates");
         }
     }
 
@@ -8727,23 +8734,22 @@ mod language_coverage_tests {
 
     #[test]
     fn data_download_retry_is_not_blocked_by_a_partial_installed_face() {
-        use rustgis_engine::render::fonts::{ScriptFont, script_font_url};
-        let (mut app, ctx) = without_script_font("en");
+        use rustgis_engine::render::fonts::{CjkRegion, ScriptFont, script_font_url};
+        let region = ScriptFont::Cjk(CjkRegion::SimplifiedChinese);
+        let (mut app, ctx) = without_script_font("zh");
         let asked = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
         let sink = asked.clone();
         app.services.fetch_font = Some(Box::new(move |url| sink.lock().unwrap().push(url.to_string())));
+        // A partial face: it draws the CJK probe but not the whole catalog.
         app.extra_fonts.push((
-            "installed-latin".into(),
+            "installed-SimplifiedChinese".into(),
             std::sync::Arc::new(egui::FontData::from_static(include_bytes!("../../render/testdata/test-fallback.otf"))),
-            Some(ScriptFont::Latin),
+            Some(region),
         ));
-        app.fonts_for_data.push(ScriptFont::Latin);
-        app.fonts_failed.push("script-Latin".into());
-        app.fonts_requested.push("download-Latin".into());
-        app.run("ui.language", json!({"code": "vi"})).unwrap();
-        assert_eq!(*asked.lock().unwrap(), vec![script_font_url(ScriptFont::Latin).unwrap().to_string()]);
+        app.fonts_for_data.push(region);
+        app.run("ui.language", json!({"code": "zh"})).unwrap();
+        assert_eq!(*asked.lock().unwrap(), vec![script_font_url(region).unwrap().to_string()]);
         assert!(app.fonts_failed.is_empty());
-        app.installed_region = Some(ScriptFont::Latin);
         let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
             assert!(!app.can_draw(ui.ctx(), app.chosen_lang()), "wait for the retried font");
         });
@@ -8754,20 +8760,23 @@ mod language_coverage_tests {
     /// Selecting a language while a data fallback is still in flight must reuse that request.
     #[test]
     fn choosing_a_language_keeps_a_partial_face_download_in_flight() {
-        use rustgis_engine::render::fonts::ScriptFont;
-        let (mut app, ctx) = without_script_font("en");
+        use rustgis_engine::render::fonts::{CjkRegion, ScriptFont};
+        let region = ScriptFont::Cjk(CjkRegion::SimplifiedChinese);
+        let (mut app, ctx) = without_script_font("zh");
         let asked = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
         let sink = asked.clone();
         app.services.fetch_font = Some(Box::new(move |url| sink.lock().unwrap().push(url.to_string())));
+        // The partial face holds the CJK probe; the download that would complete it is in
+        // flight, with no recorded failure: the request must not start again.
+        app.fonts_failed.clear();
         app.extra_fonts.push((
-            "installed-latin".into(),
+            "installed-SimplifiedChinese".into(),
             std::sync::Arc::new(egui::FontData::from_static(include_bytes!("../../render/testdata/test-fallback.otf"))),
-            Some(ScriptFont::Latin),
+            Some(region),
         ));
-        app.fonts_for_data.push(ScriptFont::Latin);
-        app.fonts_requested.push("download-Latin".into());
-        app.installed_region = Some(ScriptFont::Latin);
-        app.run("ui.language", json!({"code": "vi"})).unwrap();
+        app.fonts_for_data.push(region);
+        app.fonts_requested.push(format!("download-{region:?}"));
+        app.run("ui.language", json!({"code": "zh"})).unwrap();
         let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
             assert!(!app.can_draw(ui.ctx(), app.chosen_lang()));
         });
@@ -8882,30 +8891,30 @@ mod language_coverage_tests {
         if crate::isolate_account_test("language_coverage_tests::data_downloads_do_not_block_a_covered_interface_in_the_same_script") {
             return;
         }
-        use rustgis_engine::render::fonts::{ScriptFont, script_font_url};
-        let (mut app, ctx) = without_script_font("az");
+        use rustgis_engine::render::fonts::{CjkRegion, ScriptFont, script_font_url};
+        let region = ScriptFont::Cjk(CjkRegion::SimplifiedChinese);
+        let (mut app, ctx) = without_script_font("zh");
         app.fonts_frames = 2;
         app.fonts_failed.clear();
         app.extra_fonts.push((
-            "script-Latin".into(),
-            std::sync::Arc::new(egui::FontData::from_static(include_bytes!("../../render/testdata/test-latin-catalog.otf"))),
-            Some(ScriptFont::Latin),
+            "script-SimplifiedChinese".into(),
+            std::sync::Arc::new(egui::FontData::from_static(include_bytes!("../../render/testdata/test-cjk-catalog.otf"))),
+            Some(region),
         ));
-        theme::install_fonts(&ctx, &app.extra_fonts, Some(ScriptFont::Latin));
-        app.fonts_for_data.push(ScriptFont::Latin);
-        app.fonts_requested.push("download-Latin".into());
+        theme::install_fonts(&ctx, &app.extra_fonts, Some(region));
+        app.fonts_for_data.push(region);
+        app.fonts_requested.push(format!("download-{region:?}"));
         app.services.fetch_font = Some(Box::new(|_| {}));
         let inbox = Inbox::default();
         app.services.font_inbox = Some(inbox.clone());
         frame(&mut app, &ctx);
-        assert_eq!(app.lang().code(), "az", "data-only downloads must not delay a readable interface");
+        assert_eq!(app.lang().code(), "zh", "data-only downloads must not delay a readable interface");
         let mark = app.session.notice_mark();
-        inbox.lock().unwrap().push((script_font_url(ScriptFont::Latin).unwrap().into(), Vec::new()));
+        inbox.lock().unwrap().push((script_font_url(region).unwrap().into(), Vec::new()));
         frame(&mut app, &ctx);
         let notices = app.session.notices_since(mark);
-        assert!(notices.iter().any(|n| n.error && n.text.contains(fallback_script_name(ScriptFont::Latin))), "{notices:?}");
-        assert!(!notices.iter().any(|n| n.text.contains("Azerbaijani")), "{notices:?}");
-        assert_eq!(app.lang().code(), "az");
+        assert!(notices.iter().any(|n| n.error && n.text.contains(fallback_script_name(region))), "{notices:?}");
+        assert_eq!(app.lang().code(), "zh");
     }
 
     /// A complete font delivered through the real inbox must release the activation guard.
@@ -8916,73 +8925,85 @@ mod language_coverage_tests {
         if crate::isolate_account_test("language_coverage_tests::a_complete_download_activates_the_requested_language") {
             return;
         }
-        let (mut app, ctx) = without_script_font("vi");
+        use rustgis_engine::render::fonts::{CjkRegion, ScriptFont};
+        let region = ScriptFont::Cjk(CjkRegion::SimplifiedChinese);
+        let (mut app, ctx) = without_script_font("zh");
         let inbox = Inbox::default();
         app.services.font_inbox = Some(inbox.clone());
         frame(&mut app, &ctx);
         assert_eq!(app.lang(), i18n::Lang::EN, "missing letters must keep the readable language");
-        let bytes = include_bytes!("../../render/testdata/test-latin-catalog.otf");
-        let url = rustgis_engine::render::fonts::script_font_url(rustgis_engine::render::fonts::ScriptFont::Latin).unwrap();
+        // The catalog-complete CJK face: it covers the Simplified Chinese letters, so the
+        // activation guard releases.
+        let bytes = include_bytes!("../../render/testdata/test-cjk-catalog.otf");
+        let url = rustgis_engine::render::fonts::script_font_url(region).unwrap();
         inbox.lock().unwrap().push((url.into(), bytes.to_vec()));
         for _ in 0..3 {
             frame(&mut app, &ctx);
         }
-        assert_eq!(app.lang().code(), "vi", "the admitted font must activate Vietnamese");
-        app.run("ui.language", json!({"code": "az"})).unwrap();
-        for _ in 0..3 {
-            frame(&mut app, &ctx);
-        }
-        assert_eq!(app.lang().code(), "az", "the same complete fallback supports Azerbaijani");
+        assert_eq!(app.lang().code(), "zh", "the admitted font must activate the language");
     }
 
     #[test]
     fn a_download_must_cover_its_catalog_not_just_the_probe_character() {
+        use rustgis_engine::render::fonts::{CjkRegion, ScriptFont};
         let bytes = include_bytes!("../../render/testdata/test-fallback.otf");
-        for script in rustgis_engine::render::fonts::ScriptFont::ALL {
+        for script in ScriptFont::ALL {
             assert!(rustgis_engine::render::fonts::draws_script(bytes, 0, script), "fixture should draw the probe for {script:?}");
-            assert!(!super::valid_script_download(bytes, script), "{script:?}: a partial font must not fill the permanent slot/cache");
         }
+        // Of the shipped languages, only the Simplified Chinese catalog demands more than its
+        // probe: a partial face must not fill that permanent slot or cache.
+        let sc = ScriptFont::Cjk(CjkRegion::SimplifiedChinese);
+        assert!(!super::valid_script_download(bytes, sc), "a partial font must not fill the Simplified Chinese slot/cache");
     }
 
     #[test]
     fn wrong_script_downloads_are_rejected_and_the_language_can_be_retried() {
-        let (mut app, ctx) = without_script_font("bn");
+        use rustgis_engine::render::fonts::{CjkRegion, ScriptFont};
+        let region = ScriptFont::Cjk(CjkRegion::SimplifiedChinese);
+        let (mut app, ctx) = without_script_font("zh");
         let inbox = Inbox::default();
         app.services.font_inbox = Some(inbox.clone());
-        let url = rustgis_engine::render::fonts::script_font_url(rustgis_engine::render::fonts::ScriptFont::Bengali).unwrap();
+        let url = rustgis_engine::render::fonts::script_font_url(region).unwrap();
+        // A Latin face where the CJK one was asked for: it must be rejected.
         let face = egui::FontDefinitions::default().font_data.get("Ubuntu-Light").unwrap().font.as_ref().as_ref().to_vec();
         inbox.lock().unwrap().push((url.into(), face));
         frame(&mut app, &ctx);
         assert_eq!(app.lang(), i18n::Lang::EN);
         assert!(!app.extra_fonts.iter().any(|(name, _, _)| name.starts_with("web-")), "never install a wrong-script font");
-        assert!(app.fonts_failed.contains(&"script-Bengali".to_string()));
-        app.run("ui.language", json!({"code": "bn"})).unwrap();
+        let failed_name = format!("script-{region:?}");
+        assert!(app.fonts_failed.contains(&failed_name));
+        app.run("ui.language", json!({"code": "zh"})).unwrap();
         assert!(app.fonts_failed.is_empty(), "explicit retry clears the failure");
-        assert!(!app.fonts_requested.contains(&"script-Bengali".to_string()), "failed request must not suppress the retry");
+        assert!(!app.fonts_requested.contains(&failed_name), "failed request must not suppress the retry");
     }
 
     #[test]
     fn a_region_tag_is_not_proof_that_its_font_draws_the_catalog() {
-        let (mut app, ctx) = without_script_font("fa");
+        use rustgis_engine::render::fonts::{CjkRegion, ScriptFont};
+        let (mut app, ctx) = without_script_font("zh");
         app.extra_fonts.push((
             "wrong-face".into(),
             egui::FontDefinitions::default().font_data.get("Ubuntu-Light").unwrap().clone(),
-            Some(rustgis_engine::render::fonts::ScriptFont::Arabic),
+            Some(ScriptFont::Cjk(CjkRegion::SimplifiedChinese)),
         ));
         // Preserve the deterministic bundled stack rather than the host's system UI font.
         app.fonts_dirty = false;
         frame(&mut app, &ctx);
         frame(&mut app, &ctx);
-        assert_eq!(app.lang(), i18n::Lang::EN, "a valid font with no Persian must not activate Persian");
+        assert_eq!(app.lang(), i18n::Lang::EN, "a valid font with no Chinese glyphs must not activate Chinese");
     }
 
     #[test]
     fn cjk_scan_notice_waits_for_selected_language_before_emitting() {
         use rustgis_engine::render::fonts::CjkRootScanSummary;
 
-        let mut app = RustGisApp::with_sample();
+        // A pending Chinese interface with the CJK root scan still in flight: the summary is
+        // retained until the language settles, not emitted while shown_lang is behind it.
+        let (mut app, ctx) = without_script_font("zh");
         assert!(rustgis_engine::ui_owns_cjk_scan_notice(), "UI shell claims process-wide ownership of the CJK scan notice");
-        app.run("ui.language", json!({"code": "de"})).unwrap();
+        app.fonts_failed.clear();
+        app.cjk_roots_applied = false;
+        app.test_cjk_roots_state = Some((true, false));
         app.pending_cjk_scan_notice = Some(CjkRootScanSummary {
             truncated_dirs: 2,
             unreadable_dirs: 0,
@@ -8990,28 +9011,26 @@ mod language_coverage_tests {
             thread_spawn_failed: false,
             sample_path: Some(std::path::PathBuf::from("/run/host/fonts")),
         });
-        let ctx = egui::Context::default();
         let mark = app.session.notice_mark();
-        let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
-            ui.label("Host text before RustGIS");
-            app.logic(ui.ctx());
-        });
-        output.textures_delta.clear();
+        frame(&mut app, &ctx);
         assert_eq!(app.lang(), i18n::Lang::EN);
-        assert!(app.pending_cjk_scan_notice.is_some(), "retain summary until shown_lang switches");
+        assert!(app.pending_cjk_scan_notice.is_some(), "retain summary until the CJK root scan settles");
         assert!(
             !app.session.notices_since(mark).iter().any(|n| n.text.contains("/run/host/fonts")),
             "must not emit scan notice before shown_lang settles"
         );
 
+        // The scan finishes with no Chinese font found: coverage confirms the language is
+        // unavailable, the retained summary is emitted once, translated in the shown language.
+        app.test_cjk_roots_state = Some((false, true));
         frame(&mut app, &ctx);
-        assert_eq!(app.lang().code(), "de");
+        assert_eq!(app.lang(), i18n::Lang::EN);
         assert!(app.pending_cjk_scan_notice.is_none());
         let matching: Vec<_> = app.session.notices_since(mark).iter().filter(|n| n.text.contains("/run/host/fonts")).collect();
         assert_eq!(matching.len(), 1, "{matching:?}");
 
         // If the chosen language cannot be drawn, flush the pending notice once coverage fails.
-        let (mut missing_app, missing_ctx) = without_script_font("ja");
+        let (mut missing_app, missing_ctx) = without_script_font("zh");
         missing_app.pending_cjk_scan_notice = Some(CjkRootScanSummary {
             truncated_dirs: 0,
             unreadable_dirs: 1,
@@ -9036,7 +9055,7 @@ mod language_coverage_tests {
         if crate::isolate_account_test("language_coverage_tests::cjk_language_waits_for_async_cjk_root_scan_before_reporting_unavailable") {
             return;
         }
-        let (mut app, ctx) = without_script_font("ja");
+        let (mut app, ctx) = without_script_font("zh");
         // Keep `fonts_requested` populated so host macOS/Windows fonts are not pulled in, while
         // clearing `fonts_failed` so `can_draw` behaves as an in-flight Linux CJK scan.
         app.fonts_failed.clear();
@@ -9054,7 +9073,7 @@ mod language_coverage_tests {
             app.session.notices_since(mark)
         );
 
-        // Once the background scan finishes with no Japanese font found, coverage is evaluated
+        // Once the background scan finishes with no Chinese font found, coverage is evaluated
         // and the unavailability notice is emitted once.
         app.test_cjk_roots_state = Some((false, true));
         frame(&mut app, &ctx);
@@ -9143,18 +9162,22 @@ mod cjk_download_tests {
     use rustgis_engine::render::fonts::{CjkRegion, CjkScript};
 
     /// The map's ideographs take the interface's CJK region, else that of the first CJK language
-    /// the browser prefers (a Taiwanese browser under an English interface gets Traditional
-    /// Chinese, whatever other faces kana or Hangul bring), else Simplified Chinese.
+    /// the browser prefers, else Simplified Chinese. This fork ships Simplified Chinese only:
+    /// every zh-* browser locale (a Taiwanese one included) maps to it, and the languages of the
+    /// other regions (Japanese, Korean) are gone, so only a face already installed can carry
+    /// them.
     #[test]
     fn ideographs_follow_the_interface_then_the_browser() {
-        use CjkRegion::{Japanese as Jp, SimplifiedChinese as Sc, TraditionalChinese as Tc};
+        use CjkRegion::{Japanese as Jp, SimplifiedChinese as Sc};
         use rustgis_engine::render::fonts::ScriptFont;
         let tags = |t: &[&str]| t.iter().map(|s| (*s).to_string()).collect::<Vec<_>>();
-        assert_eq!(super::han_region_for(None, tags(&["en-US", "zh-TW", "ja-JP"])), Tc);
-        assert_eq!(super::han_region_for(None, tags(&["en-US", "ja-JP", "zh-TW"])), Jp);
+        assert_eq!(super::han_region_for(None, tags(&["en-US", "zh-TW", "ja-JP"])), Sc);
+        assert_eq!(super::han_region_for(None, tags(&["en-US", "ja-JP", "zh-TW"])), Sc);
         assert_eq!(super::han_region_for(None, tags(&["en-US", "de"])), Sc);
         assert_eq!(super::han_region_for(Some(ScriptFont::Cjk(Jp)), tags(&["zh-TW"])), Jp);
-        assert_eq!(super::han_region_for(Some(ScriptFont::Arabic), tags(&["zh-TW"])), Tc);
+        // The fork's last step: with no Korean or Traditional interface language, a non-CJK
+        // interface plus a zh-* browser preference asks for the Simplified face.
+        assert_eq!(super::han_region_for(Some(ScriptFont::Arabic), tags(&["zh-TW"])), Sc);
     }
 
     /// Each script missing asks for its region's face once; ideographs for the region given, and
@@ -9237,7 +9260,9 @@ mod cjk_download_tests {
         app.run("ui.language", serde_json::json!({"code": "en"})).unwrap();
         let urls = asked.lock().unwrap().clone();
         assert_eq!(urls.iter().filter(|u| **u == korean).count(), 2, "{urls:?}");
-        let retrying = app.session.notices_since(mark).iter().filter(|n| n.text.contains("Downloading the font for the Korean")).count();
+        let retrying = app.session.notices_since(mark).iter().filter(|n| n.text.contains("Downloading the font for the")).count();
+        // The fork ships no Korean interface language, so the face's notice falls back to the
+        // English name rather than "Korean".
         assert_eq!(retrying, 1, "the retry is said: {:?}", app.session.notices_since(mark));
     }
 
@@ -12613,6 +12638,22 @@ mod look_tests {
     }
 
     #[test]
+    fn ui_learn_opens_the_bundled_guide_or_a_given_page() {
+        let mut app = RustGisApp::with_sample();
+        // A given url opens that page.
+        app.run("ui.learn", serde_json::json!({"url": "https://example.com/x"})).unwrap();
+        assert_eq!(app.ui.open_url.take().as_deref(), Some("https://example.com/x"));
+        // Only web pages, not arbitrary schemes.
+        for bad in ["file:///etc/passwd", "ftp://x", "C:\\x.html"] {
+            assert!(app.run("ui.learn", serde_json::json!({"url": bad})).is_err(), "{bad}");
+        }
+        // No url: the bundled guide where it ships (a file URL), else the guide on the site.
+        app.run("ui.learn", serde_json::json!({})).unwrap();
+        let url = app.ui.open_url.take().unwrap();
+        assert!(url.starts_with("file://") || url == "https://rustgis.app/user-guide/", "unexpected learn url: {url}");
+    }
+
+    #[test]
     fn theme_startup_reads_after_the_saved_language_is_selected() {
         struct RestoreLanguage(crate::i18n::Lang);
         impl Drop for RestoreLanguage {
@@ -12629,10 +12670,10 @@ mod look_tests {
         let services = super::Services {
             load_pref: Some(Box::new(|key| {
                 if key == "language" {
-                    return Some("de".to_string());
+                    return Some("zh".to_string());
                 }
                 if key == "theme" {
-                    assert_eq!(crate::i18n::current().code(), "de", "the theme folder was read in the chosen language");
+                    assert_eq!(crate::i18n::current().code(), "zh", "the theme folder was read in the chosen language");
                 }
                 None
             })),
@@ -12640,7 +12681,7 @@ mod look_tests {
         };
         let app = app.with_services(services);
         assert_eq!(app.themes_revision, 1, "the folder is read once during preference restoration");
-        assert_eq!(crate::i18n::current().code(), "de");
+        assert_eq!(crate::i18n::current().code(), "zh");
     }
 
     #[test]

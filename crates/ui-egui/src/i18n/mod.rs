@@ -3,19 +3,13 @@
 //! files, the CLI and data never see translated text, so scripts are unaffected. A string with no
 //! translation shows in English, so coverage can grow one entry at a time.
 //!
-//! The `language` preference is `auto` by default: the UI follows the system's languages
-//! (`RUSTGIS_LANGUAGE`, then the OS or browser preferences) when there is a catalog, else English.
-//! Settings › Language picks one by hand.
+//! The `language` preference defaults to Simplified Chinese (`zh`); the "Automatic" entry follows
+//! the system's languages (`RUSTGIS_LANGUAGE`, then the OS or browser preferences) when there is a
+//! catalog, else English. Settings › Language picks one by hand.
 //!
-//! The language set follows GeoLibre's, minus scripts egui can't yet shape or lay out
-//! (Hebrew, Hindi, Thai). Persian is included: egui shapes its script and lays out a
-//! line whose first strong character is of it back to front, which pure Persian
-//! survives; [`rtl`] fixes the Latin runs and brackets inside such lines, and the
-//! Persian catalog starts its lines with Persian text, for a line that starts with a
-//! Latin letter is laid out front to back. [`paragraph`] shows long text: the
-//! toolkit's own wrapping fills rows from the end of a back-to-front line, so its
-//! rows are broken ahead of time. Laying out the widgets themselves right to left
-//! is future work.
+//! This fork ships two languages only — English (the source language, no catalog) and
+//! Simplified Chinese (`zh.tsv`) — for its fully offline delivery. A locale that resolves to
+//! Chinese uses the Simplified catalog; everything else falls back to English.
 //!
 //! # Catalog format
 //! UTF-8, one `English<TAB>Translation` pair or `Context<TAB>English<TAB>Translation` per line; `#` starts a comment line; `\n` and `\t`
@@ -93,8 +87,9 @@ macro_rules! lang {
     };
 }
 
-/// The registry. English first: it is the source language and the fallback.
-pub static LANGUAGES: [LangInfo; 22] = [
+/// The registry. English first: it is the source language and the fallback. This fork ships two
+/// languages only — English and Simplified Chinese — for fully offline delivery.
+pub static LANGUAGES: [LangInfo; 2] = [
     LangInfo {
         code: "en",
         name: "English",
@@ -105,30 +100,7 @@ pub static LANGUAGES: [LangInfo; 22] = [
         letters: OnceLock::new(),
         visual: OnceLock::new(),
     },
-    lang!("de", "Deutsch", "German", Script::Alphabetic, "de.tsv"),
-    lang!("es", "Español", "Spanish", Script::Alphabetic, "es.tsv"),
-    lang!("fr", "Français", "French", Script::Alphabetic, "fr.tsv"),
-    lang!("it", "Italiano", "Italian", Script::Alphabetic, "it.tsv"),
-    lang!("nl", "Nederlands", "Dutch", Script::Alphabetic, "nl.tsv"),
-    lang!("pl", "Polski", "Polish", Script::Alphabetic, "pl.tsv"),
-    lang!("pt", "Português", "Portuguese", Script::Alphabetic, "pt.tsv"),
-    lang!("ru", "Русский", "Russian", Script::Alphabetic, "ru.tsv"),
-    lang!("tr", "Türkçe", "Turkish", Script::Alphabetic, "tr.tsv"),
-    lang!("az", "Azərbaycanca", "Azerbaijani", Script::LatinExtended, "az.tsv"),
-    lang!("id", "Bahasa Indonesia", "Indonesian", Script::Alphabetic, "id.tsv"),
-    lang!("vi", "Tiếng Việt", "Vietnamese", Script::LatinExtended, "vi.tsv"),
-    lang!("fa", "فارسی", "Persian (Farsi)", Script::Arabic, "fa.tsv"),
     lang!("zh", "简体中文", "Chinese (Simplified)", Script::Cjk(CjkFont::SimplifiedChinese), "zh.tsv"),
-    // Taiwan's wording (GIS terms after the National Academy for Educational Research's
-    // glossary), drawn in a Traditional Chinese face with Taiwan's glyph forms where one is
-    // installed (Microsoft JhengHei, PingFang TC, Noto Sans CJK TC) or on the web.
-    lang!("zh-tw", "繁體中文（臺灣）", "Chinese (Traditional, Taiwan)", Script::Cjk(CjkFont::TraditionalChinese), "zh-tw.tsv"),
-    lang!("ja", "日本語", "Japanese", Script::Cjk(CjkFont::Japanese), "ja.tsv"),
-    lang!("ko", "한국어", "Korean", Script::Cjk(CjkFont::Korean), "ko.tsv"),
-    lang!("ka", "ქართული", "Georgian", Script::Alphabetic, "ka.tsv"),
-    lang!("lo", "ພາສາລາວ", "Lao", Script::Lao, "lo.tsv"),
-    lang!("bn", "বাংলা", "Bengali", Script::Bengali, "bn.tsv"),
-    lang!("el", "Ελληνικά", "Greek", Script::Alphabetic, "el.tsv"),
 ];
 
 fn unescape(s: &str) -> String {
@@ -319,17 +291,10 @@ pub fn lang_from_tag(tag: &str) -> Option<Lang> {
     }
     let mut parts = base.split('-');
     let primary = parts.next().unwrap_or("");
-    // Taiwan (`zh-TW`) and `zh-Hant` get the Traditional (Taiwan) catalog, unless an explicit
-    // `Hans` script asks for Simplified (`zh-Hans-TW`). Hong Kong and Macau have no catalog of
-    // their own: they fall back to English whatever the script (`zh-Hans-HK` too), as before.
+    // Every Chinese locale (Simplified, Traditional, HK, MO, TW…) uses the Simplified catalog:
+    // this fork ships Simplified Chinese only.
     if primary == "zh" {
-        let rest: Vec<&str> = parts.collect();
-        if rest.iter().any(|p| matches!(*p, "hk" | "mo")) {
-            return None;
-        }
-        if !rest.contains(&"hans") && rest.iter().any(|p| matches!(*p, "hant" | "tw")) {
-            return Lang::from_code("zh-tw");
-        }
+        return Lang::from_code("zh");
     }
     Lang::from_code(primary)
 }

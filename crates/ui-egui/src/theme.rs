@@ -1795,9 +1795,9 @@ mod tests {
 
     #[test]
     fn a_built_in_name_is_shown_in_the_language() {
-        crate::i18n::set_current(crate::i18n::Lang::from_code("de").expect("a German catalog"));
-        assert_eq!(label("Light"), "Hell");
-        assert_eq!(label("Dark"), "Dunkel");
+        crate::i18n::set_current(crate::i18n::Lang::from_code("zh").expect("a Chinese catalog"));
+        assert_eq!(label("Light"), "浅色");
+        assert_eq!(label("Dark"), "深色");
         assert_eq!(label("Cobalt"), "Cobalt", "a user name is shown as written");
         crate::i18n::set_current(crate::i18n::Lang::EN);
     }

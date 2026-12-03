@@ -1,0 +1,216 @@
+{
+  "spec": "RustGIS offline activation — golden vectors v1",
+  "word_count": 64,
+  "words": [
+    "山川",
+    "河流",
+    "湖泊",
+    "海洋",
+    "高原",
+    "丘陵",
+    "平原",
+    "盆地",
+    "峡谷",
+    "戈壁",
+    "沙漠",
+    "绿洲",
+    "冰川",
+    "雪山",
+    "草原",
+    "森林",
+    "湿地",
+    "沼泽",
+    "滩涂",
+    "海岸",
+    "岛屿",
+    "礁盘",
+    "海峡",
+    "海湾",
+    "河口",
+    "沙洲",
+    "山脉",
+    "山脊",
+    "山谷",
+    "山坡",
+    "峰顶",
+    "鞍部",
+    "陡崖",
+    "台地",
+    "阶地",
+    "山麓",
+    "溶洞",
+    "天坑",
+    "断崖",
+    "裂谷",
+    "经线",
+    "纬线",
+    "赤道",
+    "极圈",
+    "子午",
+    "方位",
+    "海拔",
+    "坡度",
+    "坡向",
+    "等高",
+    "流域",
+    "分水",
+    "河曲",
+    "湖心",
+    "暗礁",
+    "灯塔",
+    "图幅",
+    "图廓",
+    "图例",
+    "比例",
+    "投影",
+    "坐标",
+    "边界",
+    "潮汐"
+  ],
+  "app_id": "rustgis",
+  "domain": "\nrustgis-activation-v1",
+  "key": "RustGIS offline activation ledger key 1 (a marker, not a secret)",
+  "separator": "-",
+  "hash": "SHA-256",
+  "vectors": [
+    {
+      "name": "典型 Ubuntu 机器",
+      "machine_id": "test-machine-001",
+      "machine_code": "森林-坐标-沙漠-平原",
+      "activation_code": "流域-海岸-森林-湖泊",
+      "note": "最终对拍基线；任何实现必须逐词一致"
+    },
+    {
+      "name": "麒麟 V20 桌面",
+      "machine_id": "kylin-v20-desktop",
+      "machine_code": "山谷-坡度-分水-坡向",
+      "activation_code": "沙漠-纬线-子午-礁盘",
+      "note": "国产化桌面发行版命名，含连字符"
+    },
+    {
+      "name": "麒麟 V10 SP1 ARM64",
+      "machine_id": "kylin-v10-sp1-aarch64-0001",
+      "machine_code": "纬线-边界-森林-坐标",
+      "activation_code": "比例-分水-湖心-溶洞",
+      "note": "原型演示值；aarch64 目标机"
+    },
+    {
+      "name": "统信 UOS ARM64",
+      "machine_id": "uos-arm64-0002-7f3a",
+      "machine_code": "断崖-裂谷-河口-坡向",
+      "activation_code": "天坑-图幅-台地-草原",
+      "note": "字母数字混合，验证 16 进制段"
+    },
+    {
+      "name": "大写输入",
+      "machine_id": "KYLIN-V10-SP1-AARCH64-0001",
+      "machine_code": "纬线-边界-森林-坐标",
+      "activation_code": "比例-分水-湖心-溶洞",
+      "note": "应归一到小写，结果必须等于上面第 3 条"
+    },
+    {
+      "name": "前后空白",
+      "machine_id": "  kylin-v10-sp1-aarch64-0001\t",
+      "machine_code": "纬线-边界-森林-坐标",
+      "activation_code": "比例-分水-湖心-溶洞",
+      "note": "trim 后必须等于第 3 条"
+    },
+    {
+      "name": "容器 machine-id",
+      "machine_id": "0123456789abcdef0123456789abcdef",
+      "machine_code": "潮汐-海湾-灯塔-溶洞",
+      "activation_code": "纬线-峡谷-等高-图例",
+      "note": "32 位 hex，容器内典型值"
+    },
+    {
+      "name": "UUID 形式",
+      "machine_id": "3f2504e0-4f89-11d3-9a0c-0305e82c3301",
+      "machine_code": "图廓-流域-断崖-湖心",
+      "activation_code": "森林-山脊-沙漠-投影",
+      "note": "product_uuid 原始带连字符形式"
+    },
+    {
+      "name": "board serial",
+      "machine_id": "To be filled by O.E.M.",
+      "machine_code": "鞍部-海岸-赤道-比例",
+      "activation_code": "河流-灯塔-等高-湖泊",
+      "note": "主板序列号占位串，含空格与句点"
+    },
+    {
+      "name": "纯数字",
+      "machine_id": "12345678901234567890",
+      "machine_code": "森林-峰顶-天坑-草原",
+      "activation_code": "图幅-海湾-高原-岛屿",
+      "note": "边界：全数字，检验按字符串而非整数处理"
+    },
+    {
+      "name": "中文标识",
+      "machine_id": "测试机器-麒麟-001",
+      "machine_code": "山谷-台地-比例-潮汐",
+      "activation_code": "礁盘-陡崖-溶洞-暗礁",
+      "note": "边界：非 ASCII，UTF-8 编码参与哈希"
+    },
+    {
+      "name": "短串",
+      "machine_id": "a",
+      "machine_code": "山坡-潮汐-沼泽-湖心",
+      "activation_code": "绿洲-高原-草原-山谷",
+      "note": "边界：单字符，验证不是空串"
+    },
+    {
+      "name": "填充边界 55 字节",
+      "machine_id": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+      "machine_code": "山脉-山谷-森林-礁盘",
+      "activation_code": "礁盘-分水-山川-溶洞",
+      "note": "输入长度 mod 64 == 55：SHA-256 需要补 2 块，实现最容易在这里写错"
+    },
+    {
+      "name": "填充边界 119 字节",
+      "machine_id": "yyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy",
+      "machine_code": "子午-阶地-平原-峡谷",
+      "activation_code": "方位-海拔-等高-峡谷",
+      "note": "同上，另一处边界（119 mod 64 == 55）"
+    }
+  ],
+  "cross_product_isolation": {
+    "machine_id": "test-machine-001",
+    "app_id": "rustgis",
+    "activation_code": "流域-海岸-森林-湖泊",
+    "foreign_app_id": "zcode",
+    "foreign_activation_code": "方位-潮汐-图幅-图例",
+    "rule": "激活码必须随 APP_ID 变化；相等说明实现里漏拼了 APP_ID"
+  },
+  "negative_tests": [
+    {
+      "name": "词序颠倒",
+      "machine_code": "坐标-森林-沙漠-平原",
+      "activation_code": "流域-海岸-森林-湖泊",
+      "expect": "reject: code-mismatch"
+    },
+    {
+      "name": "三词",
+      "machine_code": "森林-坐标-沙漠-平原",
+      "activation_code": "比例-分水-湖心",
+      "expect": "reject: wrong-length"
+    },
+    {
+      "name": "非词表词",
+      "machine_code": "森林-坐标-沙漠-平原",
+      "activation_code": "比例-分水-湖心-火山",
+      "expect": "reject: bad-word"
+    },
+    {
+      "name": "分隔符用全角连字符",
+      "machine_code": "森林-坐标-沙漠-平原",
+      "activation_code": "比例－分水－湖心－溶洞",
+      "expect": "reject: bad-word"
+    },
+    {
+      "name": "空激活码",
+      "machine_code": "森林-坐标-沙漠-平原",
+      "activation_code": "",
+      "expect": "reject: empty"
+    }
+  ],
+  "padding_note": "SHA-256 填充必须满足 (len+9) 向上取整到 64 的倍数；(len mod 64)==55 时需两块填充，易错。"
+}

@@ -1,0 +1,279 @@
+<!DOCTYPE html>
+<html xmlns="http://www.w3.org/1999/xhtml">
+<head>
+  <meta charset="utf-8" />
+  <meta name="generator" content="pandoc 3.13" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=yes" />
+  <title>Shapefile DBF language drivers</title>
+  <style>
+    /* Default styles provided by pandoc.
+    ** See https://pandoc.org/MANUAL.html#variables-for-html for config info.
+    */
+    span.smallcaps{font-variant: small-caps;}
+    div.columns{display: flex; gap: 1.5em;}
+    div.column{flex: auto;}
+    @media screen {
+    div.columns{gap: min(4vw, 1.5em);}
+    div.column{overflow-x: auto;}
+    }
+    div.hanging-indent{margin-left: 1.5em; text-indent: -1.5em;}
+    /* The extra [class] is a hack that increases specificity enough to
+       override a similar rule in reveal.js */
+    ul.task-list[class]{list-style: none;}
+    ul.task-list li input[type="checkbox"] {
+      font-size: inherit;
+      width: 0.8em;
+      margin: 0 0.8em 0.2em -1.6em;
+      vertical-align: middle;
+    }
+  </style>
+  <link rel="stylesheet" href="style.css" />
+</head>
+<body>
+<header id="title-block-header">
+<h1 class="title">Shapefile DBF language drivers</h1>
+</header>
+<nav id="TOC" role="doc-toc">
+<h2 id="toc-title">Contents</h2>
+<ul>
+<li><a href="#shapefile-dbf-language-drivers"
+id="toc-shapefile-dbf-language-drivers">Shapefile DBF language
+drivers</a>
+<ul>
+<li><a href="#decoded-markers" id="toc-decoded-markers">Decoded
+markers</a></li>
+<li><a href="#recognized-but-not-decoded"
+id="toc-recognized-but-not-decoded">Recognized but not decoded</a></li>
+<li><a href="#references-and-regression-coverage"
+id="toc-references-and-regression-coverage">References and regression
+coverage</a></li>
+</ul></li>
+</ul>
+</nav>
+<h1 id="shapefile-dbf-language-drivers">Shapefile DBF language
+drivers</h1>
+<p>A valid <code>.cpg</code> takes precedence over the language driver
+ID (LDID, byte 29 of the <code>.dbf</code> header). Without a usable
+<code>.cpg</code>, the following inventory describes RustGIS's LDID
+decoding. All numbers in the marker column are hexadecimal. These are
+language-driver identifiers, not the numeric code-page labels accepted
+in a <code>.cpg</code>.</p>
+<h2 id="decoded-markers">Decoded markers</h2>
+<table>
+<thead>
+<tr>
+<th>Code page</th>
+<th>LDID markers</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>DOS CP437</td>
+<td><code>01</code>, <code>09</code>, <code>0B</code>, <code>0D</code>,
+<code>0F</code>, <code>11</code>, <code>15</code>, <code>18</code>,
+<code>19</code>, <code>1B</code></td>
+</tr>
+<tr>
+<td>DOS CP850</td>
+<td><code>02</code>, <code>0A</code>, <code>0E</code>, <code>10</code>,
+<code>12</code>, <code>14</code>, <code>16</code>, <code>1A</code>,
+<code>1D</code>, <code>25</code>, <code>37</code></td>
+</tr>
+<tr>
+<td>DOS CP852</td>
+<td><code>1F</code>, <code>22</code>, <code>23</code>, <code>40</code>,
+<code>64</code>, <code>87</code></td>
+</tr>
+<tr>
+<td>DOS CP861</td>
+<td><code>67</code></td>
+</tr>
+<tr>
+<td>DOS CP865</td>
+<td><code>08</code>, <code>17</code>, <code>66</code></td>
+</tr>
+<tr>
+<td>DOS CP866</td>
+<td><code>26</code>, <code>65</code></td>
+</tr>
+<tr>
+<td>Windows-874 (Thai)</td>
+<td><code>50</code>, <code>7C</code></td>
+</tr>
+<tr>
+<td>CP932 (Shift JIS)</td>
+<td><code>13</code>, <code>7B</code></td>
+</tr>
+<tr>
+<td>CP936 (GBK)</td>
+<td><code>4D</code>, <code>7A</code></td>
+</tr>
+<tr>
+<td>CP949 (Korean)</td>
+<td><code>4E</code>, <code>79</code></td>
+</tr>
+<tr>
+<td>CP950 (Big5)</td>
+<td><code>4F</code>, <code>78</code></td>
+</tr>
+<tr>
+<td>Windows-1250</td>
+<td><code>C8</code></td>
+</tr>
+<tr>
+<td>Windows-1251</td>
+<td><code>C9</code></td>
+</tr>
+<tr>
+<td>Windows-1252</td>
+<td><code>03</code>, <code>57</code>, <code>58</code>,
+<code>59</code></td>
+</tr>
+<tr>
+<td>Windows-1253</td>
+<td><code>CB</code></td>
+</tr>
+<tr>
+<td>Windows-1254</td>
+<td><code>CA</code></td>
+</tr>
+<tr>
+<td>Windows-1255</td>
+<td><code>7D</code></td>
+</tr>
+<tr>
+<td>Windows-1256</td>
+<td><code>7E</code></td>
+</tr>
+<tr>
+<td>Windows-1257</td>
+<td><code>CC</code></td>
+</tr>
+<tr>
+<td>Mac Roman (10000)</td>
+<td><code>04</code></td>
+</tr>
+<tr>
+<td>Mac Cyrillic (10007; see below)</td>
+<td><code>96</code></td>
+</tr>
+<tr>
+<td>UTF-8 (65001)</td>
+<td><code>F0</code></td>
+</tr>
+<tr>
+<td>No encoding metadata: UTF-8 default</td>
+<td><code>00</code></td>
+</tr>
+</tbody>
+</table>
+<p><code>57</code> deliberately means Windows-1252 in RustGIS. GDAL
+interprets it as ISO-8859-1; changing to that interpretation would
+change bytes <code>80</code>–<code>9F</code>, such as the euro sign and
+an en dash, into control characters. The regression test uses
+<code>80 96 9F</code> → <code>€–Ÿ</code>.</p>
+<p>Mac Cyrillic is decoded with <code>encoding_rs</code>'s
+<code>x-mac-cyrillic</code> (Mac Ukrainian) decoder. The shared Cyrillic
+letters are supported; this is not an exact mapping of every Mac
+Cyrillic character. The test uses <code>8A E8 E5 E2</code> →
+<code>Киев</code>, which both mappings share.</p>
+<h2 id="recognized-but-not-decoded">Recognized but not decoded</h2>
+<table>
+<thead>
+<tr>
+<th>Code page</th>
+<th>LDID markers</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>DOS CP863 (French Canadian)</td>
+<td><code>1C</code>, <code>6C</code></td>
+</tr>
+<tr>
+<td>DOS CP860 (Portuguese)</td>
+<td><code>24</code></td>
+</tr>
+<tr>
+<td>DOS CP895 (Czech, Kamenický)</td>
+<td><code>68</code></td>
+</tr>
+<tr>
+<td>DOS CP620 (Polish, Mazovia)</td>
+<td><code>69</code></td>
+</tr>
+<tr>
+<td>DOS CP737 (Greek)</td>
+<td><code>6A</code>, <code>86</code></td>
+</tr>
+<tr>
+<td>DOS CP857 (Turkish)</td>
+<td><code>6B</code>, <code>88</code></td>
+</tr>
+<tr>
+<td>Mac Central European (10029)</td>
+<td><code>97</code></td>
+</tr>
+</tbody>
+</table>
+<p>These markers emit a diagnostic naming the marker and code page, then
+use lossy UTF-8. Unknown markers also emit a diagnostic and use lossy
+UTF-8. Valid UTF-8 survives, malformed bytes become replacement
+characters, and the records remain available. An unusable
+<code>.cpg</code> adds its own diagnostic before falling back to the
+LDID. Supplying a valid <code>.cpg</code> bypasses the LDID and its
+unsupported-code-page diagnostic.</p>
+<p>Whenever text is read as UTF-8 (the markers in this section, unknown
+markers, <code>00</code>, <code>F0</code> or a UTF-8 <code>.cpg</code>),
+a notice counts the text values whose bytes aren't valid UTF-8 and names
+their fields, and another counts such field names. A file whose text is
+all valid UTF-8 gives neither.</p>
+<p>Text read in a code page that is decoded here (932 Shift_JIS, 936
+GBK, 949 EUC-KR, 950 Big5, the Windows pages and the rest) is counted
+the same way when its bytes aren't valid in that page: the notices say
+how many values and field names, in which fields, and that the
+<code>.cpg</code> or the <code>.dbf</code>'s language driver declares
+it. The DOS pages (437, 850, 852, 861, 865) give every byte a character,
+so nothing in them is replaced.</p>
+<p>The existing transitive <code>yore</code> 1.4.0 package has CP737,
+CP857, CP860 and CP863 decoders, but RustGIS's current
+<code>dbase</code> adapter does not expose them. Making these available
+would require decoder integration and a coordinated direct dependency
+declaration; their presence in the lockfile does not make the
+corresponding LDIDs supported today. No local conversion tables or
+system programs are needed for the supported decoders above.</p>
+<h2 id="references-and-regression-coverage">References and regression
+coverage</h2>
+<ul>
+<li>Marker inventory: GDAL 3.11.4's <a
+href="https://github.com/OSGeo/gdal/blob/v3.11.4/ogr/ogrsf_frmts/shape/ogrshapelayer.cpp#L300"><code>GetEncodingFromLDIDNumber</code></a>,
+plus <code>09</code>, <code>7D</code>, <code>7E</code> and
+<code>F0</code> from <a
+href="https://docs.rs/dbase/0.8.0/dbase/enum.CodePageMark.html"><code>dbase</code>
+0.8.0's <code>CodePageMark</code></a>.</li>
+<li><a
+href="https://gdal.org/en/stable/drivers/vector/shapefile.html#encoding">GDAL's
+Shapefile encoding documentation</a> describes <code>.cpg</code>
+precedence and its different <code>57</code> interpretation.</li>
+<li>Character mapping references: Unicode's <a
+href="https://www.unicode.org/Public/MAPPINGS/VENDORS/MICSFT/">Microsoft
+code-page mappings</a> and <a
+href="https://www.unicode.org/Public/MAPPINGS/VENDORS/APPLE/">Apple
+mappings</a>.</li>
+<li><a
+href="https://docs.rs/yore/1.4.0/yore/trait.CodePage.html#implementors"><code>yore</code>'s
+<code>CodePage</code> implementations</a> list the available legacy
+decoders and lossy decoding API.</li>
+</ul>
+<p><code>crates/data/tests/integration/shapefile_encoding.rs</code>
+specifies fixed bytes and Unicode expectations independently of
+RustGIS's mapping. Its matrix covers every marker above, names and
+values, ZIP and loose-file imports, a genuinely sampled streamed read, a
+complete read, and ordered chunk traversal. It also checks
+<code>.cpg</code> precedence, fallback diagnostics, the notices for text
+that isn't valid UTF-8, and malformed multibyte text (counted and said,
+in names and values, with the declared code page named) without
+discarding records. Test files are generated locally; the tests do not
+download data or call external converters.</p>
+</body>
+</html>

@@ -28,32 +28,28 @@ fn every_catalog_parses_cleanly_and_keeps_placeholders() {
 fn lookup_fallback_and_tags() {
     assert_eq!(tr(Lang::EN, "Explore"), "Explore");
     assert_eq!(tr(Lang::EN, "no such string"), "no such string");
-    assert_eq!(lang_from_tag("de_DE.UTF-8").map(Lang::code), Some("de"));
-    assert_eq!(lang_from_tag("pt-BR").map(Lang::code), Some("pt"));
-    assert_eq!(lang_from_tag("bn-BD").map(Lang::code), Some("bn"));
-    assert_eq!(lang_from_tag("pl_PL.UTF-8").map(Lang::code), Some("pl"));
-    assert_eq!(lang_from_tag("el_GR.UTF-8").map(Lang::code), Some("el"));
-    assert_eq!(lang_from_tag("el-CY").map(Lang::code), Some("el"));
+    // Every Chinese locale uses the Simplified catalog: this fork ships Simplified Chinese only.
     assert_eq!(lang_from_tag("zh-Hans-CN").map(Lang::code), Some("zh"));
     assert_eq!(lang_from_tag("zh_CN.UTF-8").map(Lang::code), Some("zh"));
-    assert_eq!(lang_from_tag("zh-TW").map(Lang::code), Some("zh-tw"));
-    assert_eq!(lang_from_tag("zh_TW.UTF-8").map(Lang::code), Some("zh-tw"));
-    assert_eq!(lang_from_tag("zh-Hant").map(Lang::code), Some("zh-tw"));
-    assert_eq!(lang_from_tag("zh-Hant-TW").map(Lang::code), Some("zh-tw"));
+    assert_eq!(lang_from_tag("zh-TW").map(Lang::code), Some("zh"));
+    assert_eq!(lang_from_tag("zh_TW.UTF-8").map(Lang::code), Some("zh"));
+    assert_eq!(lang_from_tag("zh-Hant").map(Lang::code), Some("zh"));
+    assert_eq!(lang_from_tag("zh-Hant-TW").map(Lang::code), Some("zh"));
     assert_eq!(lang_from_tag("zh-Hans-TW").map(Lang::code), Some("zh"));
-    assert_eq!(first_supported(["zh-TW", "de-DE"]).map(Lang::code), Some("zh-tw"));
-    // Hong Kong and Macau keep falling back, whatever the script: no catalog of their own.
-    assert_eq!(lang_from_tag("zh-HK"), None);
-    assert_eq!(lang_from_tag("zh-Hant-HK"), None);
-    assert_eq!(lang_from_tag("zh-Hans-HK"), None);
-    assert_eq!(lang_from_tag("zh-MO"), None);
-    assert_eq!(lang_from_tag("zh-Hans-MO"), None);
-    assert_eq!(lang_from_tag("C").map(Lang::code), Some("en"));
+    assert_eq!(lang_from_tag("zh-HK").map(Lang::code), Some("zh"));
+    assert_eq!(lang_from_tag("zh-MO").map(Lang::code), Some("zh"));
+    // Languages the fork doesn't ship have no catalog, so the tag resolves to nothing:
+    // `from_pref` and `system_lang` then fall back to English.
+    assert_eq!(lang_from_tag("de_DE.UTF-8"), None);
+    assert_eq!(lang_from_tag("pt-BR"), None);
     assert_eq!(lang_from_tag("xx-YY"), None);
-    assert_eq!(first_supported(["xx", "fr-CA", "de"]).map(Lang::code), Some("fr"));
+    // "C" and "POSIX" are the source (English) locale.
+    assert_eq!(lang_from_tag("C").map(Lang::code), Some("en"));
+    assert_eq!(lang_from_tag("POSIX").map(Lang::code), Some("en"));
+    // The first supported language in a preference list: Chinese, or nothing.
+    assert_eq!(first_supported(["zh-TW", "de-DE"]).map(Lang::code), Some("zh"));
+    assert_eq!(first_supported(["xx", "fr-CA", "de"]), None);
     assert_eq!(fmt("{n} of {total} selected", &[("n", "3"), ("total", "{n}")]), "3 of {n} selected");
-    assert_eq!(lang_from_tag("lo_LA.UTF-8").map(Lang::code), Some("lo"));
-    assert_eq!(lang_from_tag("lo-LA").map(Lang::code), Some("lo"));
 }
 
 /// `fmt_raw` fills a message in logical order, for `paragraph` to fit; `fmt` is the same
@@ -68,82 +64,18 @@ fn fmt_raw_keeps_logical_order() {
 }
 
 #[test]
-fn bengali_registration_and_fallback() {
-    let bn = Lang::from_code("bn").unwrap_or(Lang::EN);
-    assert_eq!(bn.name(), "বাংলা");
-    assert_eq!(bn.english(), "Bengali");
-    assert_eq!(bn.script(), Script::Bengali);
-    assert_eq!(tr(bn, "Open"), "খুলুন");
-    assert_eq!(tr(bn, "A string not in the Bengali catalog"), "A string not in the Bengali catalog");
-}
-
-#[test]
-fn polish_registration_and_fallback() {
-    let pl = Lang::from_code("pl").unwrap_or(Lang::EN);
-    assert_eq!(pl.name(), "Polski");
-    assert_eq!(pl.english(), "Polish");
-    assert_eq!(pl.script(), Script::Alphabetic);
-    assert_eq!(tr(pl, "Open"), "Otwórz");
-    assert_eq!(tr(pl, "A string not in the Polish catalog"), "A string not in the Polish catalog");
-}
-
-#[test]
-fn greek_registration_and_fallback() {
-    let el = Lang::from_code("el").unwrap_or(Lang::EN);
-    assert_eq!(el.name(), "Ελληνικά");
-    assert_eq!(el.english(), "Greek");
-    assert_eq!(el.script(), Script::Alphabetic);
-    assert_eq!(tr(el, "Open"), "Άνοιγμα");
-    assert_eq!(tr(el, "A string not in the Greek catalog"), "A string not in the Greek catalog");
-}
-
-#[test]
 fn simplified_chinese_menu_and_settings_labels() {
     let zh = Lang::from_code("zh").unwrap();
     // The AppKit menu uses logical text; the ribbon looks up the complete formatted message.
     assert_eq!(tr_raw(zh, "Settings…"), "设置…");
     assert_eq!(tr_raw(zh, "Close Window"), "关闭窗口");
-    assert_eq!(fill_placeholders(tr(zh, "{name} (download)"), &[("name", "阿根廷")]), "阿根廷（需下载）");
+    // This fork's views are built in, so the "(download)" worldview notice is gone; a
+    // parenthetical message stands in for the full-width-parenthesis check.
+    assert_eq!(
+        fill_placeholders(tr(zh, "Last agent call: {call} ({secs} s ago)"), &[("call", "查询"), ("secs", "3")]),
+        "上次智能体调用：查询（3 秒前）"
+    );
     assert_eq!(fill_placeholders(tr(zh, "Automatic ({kind})"), &[("kind", zh.name())]), "自动（简体中文）");
-}
-
-#[test]
-fn traditional_chinese_registration_and_fallback() {
-    let tw = Lang::from_code("zh-tw").unwrap_or(Lang::EN);
-    assert_eq!(Lang::from_code("zh-TW"), Some(tw));
-    assert_eq!(tw.name(), "繁體中文（臺灣）");
-    assert_eq!(tw.english(), "Chinese (Traditional, Taiwan)");
-    assert_eq!(tw.script(), Script::Cjk(CjkFont::TraditionalChinese));
-    assert_eq!(tr(tw, "Open"), "開啟");
-    // Taiwan's GIS terms, not the Simplified catalog's words in Traditional characters.
-    assert_eq!(tr(tw, "Buffer"), "環域");
-    assert_eq!(tr(tw, "Raster"), "網格");
-    assert_eq!(tr(tw, "Feature"), "圖徵");
-    // Taiwan's table words: 欄 is a column, 列 a row.
-    assert_eq!(tr(tw, "Columns"), "欄");
-    assert_eq!(tr(tw, "Rows"), "列");
-    // Selecting features is 選取 and "by" is 依; choosing from options stays 選擇.
-    assert_eq!(tr(tw, "Select By Attributes"), "依屬性選取");
-    assert_eq!(tr(tw, "Clear Selection"), "清除選取");
-    assert_eq!(tr(tw, "Choose a field"), "選擇欄位");
-    assert_eq!(tr(tw, "A string not in the Traditional Chinese catalog"), "A string not in the Traditional Chinese catalog");
-    let zh = Lang::from_code("zh").unwrap_or(Lang::EN);
-    assert_ne!(tr(tw, "Open"), tr(zh, "Open"));
-}
-
-#[test]
-fn plugin_strings_use_the_plugins_translations() {
-    use rustgis_engine::plugins;
-    let pkg = plugins::Package::from_zip(&plugins::testing::package("i18n-fallback", &[])).unwrap();
-    plugins::load(pkg, "test").unwrap();
-    let de = Lang::from_code("de").unwrap();
-    // Not in RustGIS's catalog: the plugin's `i18n` has it.
-    assert_eq!(tr(de, "Hello"), "Hallo");
-    assert_eq!(tr(Lang::EN, "Hello"), "Hello");
-    assert_eq!(tr(Lang::from_code("fr").unwrap(), "Hello"), "Hello");
-    // RustGIS's own catalog comes first.
-    assert_eq!(tr(de, "Open"), de.0.lookup("", "Open", false).unwrap_or("Open"));
-    plugins::unload("i18n-fallback");
 }
 
 #[test]
@@ -338,27 +270,6 @@ fn registry_process_plugin_notes_are_in_every_catalog() {
 }
 
 #[test]
-fn vn2000_translations_in_vietnamese_catalog() {
-    let vi = Lang::from_code("vi").unwrap();
-    assert_eq!(tr(vi, "Provinces:"), "Tỉnh thành:");
-    assert_eq!(
-        tr(
-            vi,
-            "Vietnam national coordinate system (VN-2000) using 3-degree Transverse Mercator with a 7-parameter Helmert shift to WGS 84."
-        ),
-        "Hệ tọa độ quốc gia Việt Nam (VN-2000) dùng phép chiếu Transverse Mercator 3 độ với phép chuyển đổi 7 tham số Helmert sang WGS 84."
-    );
-    assert_eq!(
-        tr(vi, "Vietnam national coordinate system (VN-2000) UTM zone 48N (102°E–108°E, central meridian 105°E)."),
-        "Hệ tọa độ quốc gia Việt Nam (VN-2000) múi chiếu UTM 48N (102°Đ–108°Đ, kinh tuyến trục 105°Đ)."
-    );
-    assert_eq!(
-        tr(vi, "Vietnam national coordinate system (VN-2000) UTM zone 49N (108°E–114°E, central meridian 111°E)."),
-        "Hệ tọa độ quốc gia Việt Nam (VN-2000) múi chiếu UTM 49N (108°Đ–114°Đ, kinh tuyến trục 111°Đ)."
-    );
-}
-
-#[test]
 fn contexts_keep_homographs_separate_and_report_duplicate_lines() {
     let (catalog, errors) = parse_catalog(
         "Open\tDefault\nverb\tOpen\tÖffnen\nstate\tOpen\tOffen\n\tOpen\tDuplicate\nverb\tOpen\tDuplicate\nx\tKey\tValue\textra\n",
@@ -403,14 +314,13 @@ fn context_lookup_fallback_macros_and_formatted_values() {
     result.unwrap();
 }
 
-/// Script marks, punctuation and numerals are required even when they are not alphabetic.
+/// CJK ideographs, punctuation and numerals are required even where the ideographs are
+/// alphabetic: the punctuation is picked up through the CJK script, not `is_alphabetic`.
 #[test]
-fn catalog_coverage_keeps_script_marks_punctuation_and_numerals() {
-    for (code, marks) in [("bn", "়্।০"), ("lo", "່້໊໋໌ໍ"), ("fa", "ًِٔ،؛؟۰")] {
-        let lang = Lang::from_code(code).unwrap();
-        for mark in marks.chars() {
-            assert!(lang.0.source.contains(mark), "{code}: fixture mark is not in this catalog");
-            assert!(lang.letters().contains(&mark), "{code}: omitted U+{:04X}", u32::from(mark));
-        }
+fn catalog_coverage_keeps_cjk_punctuation_and_numerals() {
+    let zh = Lang::from_code("zh").unwrap();
+    for mark in ['设', '。', '，', '？'] {
+        assert!(zh.0.source.contains(mark), "{mark}: fixture mark is not in this catalog");
+        assert!(zh.letters().contains(&mark), "{mark}: omitted U+{:04X}", u32::from(mark));
     }
 }

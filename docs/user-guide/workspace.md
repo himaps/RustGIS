@@ -785,9 +785,9 @@ duplication and nudging have their own [layout shortcuts](layouts.md#layouts).
   **Diagnostic Monitor** (frame rate, draw time, data size).
 - **Plugins**: **Plugins › Plugin Manager** installs, updates and removes [plugins](../plugins.md)
   from the registry at [plugins.rustgis.app](https://plugins.rustgis.app) or from a file.
-- **Language**: **Settings › Language** switches the interface among
-  [22 languages](../i18n.md) and chooses the [worldview](maps.md#worldview) of the built-in
-  borders.
+- **Language**: **Settings › Language** switches the interface between
+  [English and Simplified Chinese](../i18n.md) and chooses the [worldview](maps.md#worldview) of
+  the built-in borders.
 - **Theme**: **Settings › Theme** picks the interface colours, spacing and text sizes, from the
   built-in Light and Dark themes, a theme [file](../themes.md) in the desktop app’s themes folder, or
   **Follow the System** where the platform reports its own theme. **Interface Scale** beside it

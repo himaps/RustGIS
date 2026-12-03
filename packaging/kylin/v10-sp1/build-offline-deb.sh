@@ -56,6 +56,13 @@ done
 install -m 0644 "$REPO_ROOT/LICENSE" "$STAGING/usr/share/doc/rustgis/copyright"
 install -m 0644 "$REPO_ROOT/THIRD-PARTY-LICENSES.txt" "$STAGING/usr/share/doc/rustgis/THIRD-PARTY-LICENSES.txt"
 install -m 0755 "$SCRIPT_DIR/install-deps.sh" "$STAGING/usr/share/rustgis/deps/install-deps.sh"
+# 离线用户指南（帮助 › 学习资源 在本地浏览器打开）：随包分发的静态 HTML。
+[ -d "$REPO_ROOT/share/user-guide" ] || { echo "E: 缺少 $REPO_ROOT/share/user-guide（先跑 scripts/build-user-guide-html.sh）" >&2; exit 1; }
+[ -d "$REPO_ROOT/share/activation" ] || { echo "E: 缺少 $REPO_ROOT/share/activation（先跑 scripts/build-activation-tool.py）" >&2; exit 1; }
+install -d -m 0755 "$STAGING/usr/share/rustgis/user-guide" "$STAGING/usr/share/rustgis/activation"
+cp -R "$REPO_ROOT/share/user-guide/." "$STAGING/usr/share/rustgis/user-guide/"
+cp -R "$REPO_ROOT/share/activation/." "$STAGING/usr/share/rustgis/activation/"
+chmod -R a+r "$STAGING/usr/share/rustgis/user-guide" "$STAGING/usr/share/rustgis/activation"
 
 # ---- 离线依赖闭包 ----
 deb_count=0

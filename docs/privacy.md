@@ -125,11 +125,9 @@ still identify private data, so review copied diagnostics before sharing them.
   `data:image/…` value) needs no request. A fetched picture is kept in memory for the session, or
   until a sign-out or a login that ends clears the cached web tiles; the web app also uses the
   browser's own cache. Links in the pop-up open only when you click them.
-- Choosing a worldview other than the default, or the original detail, in **Settings ›
-  Language › Worldview** downloads its borders from source.coop (`data.source.coop`, the `opengeos/data` repository),
-  once on the desktop (they are kept in the cache folder) and once a session in the web app.
-  Until you choose one, a system whose time zone or language is mainland China's downloads
-  China's view the same way.
+- Choosing a worldview in **Settings › Language › Worldview** downloads nothing: both views'
+  borders (China's and Natural Earth's) are built in, and your choice is kept only in the app's
+  own settings.
 - **Settings › Datum Grids › Download Datum Grids** (off unless you turn it on) downloads the
   datum grids a coordinate system you use needs from PROJ's grid server (`cdn.proj.org`): the
   request names the grid (such as `us_noaa_conus.tif`), which tells the server roughly which
@@ -176,10 +174,9 @@ plugins folder, or the browser's localStorage in the web app. They are not sent 
 RustGIS, and uninstalling a plugin erases them (for a development folder, see
 [Plugins](plugins.md)).
 
-On the desktop, **Help › Check for Updates** contacts GitHub's latest-release API only when
-you ask. It does not upload your project. On Windows, **Download and Install** then downloads
-the release's installer and its `SHA256SUMS` from GitHub's release downloads, only when you
-choose it. The web app checks its own site for service-worker
+On the desktop, nothing contacts GitHub on its own: updating means downloading the new release
+from the release page by hand and checking its `SHA256SUMS` before you run the installer.
+The web app checks its own site for service-worker
 updates when it loads and returns to view, and fetches app icons from `assets.rustgis.app`.
 The desktop, phone and web apps automatically download fallback fonts from `assets.rustgis.app`
 when text needs glyphs that the current fonts lack; native apps keep them in the font cache

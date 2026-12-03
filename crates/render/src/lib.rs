@@ -71,308 +71,118 @@ pub fn release_memory() {
     tile_mesh::release();
 }
 
-/// Natural Earth 1:110m sample data (public domain), fetched by `build.rs` from rustgis-assets.
-/// The countries in another worldview are downloaded when one is chosen, never built in.
+/// Natural Earth 1:110m sample data (public domain), fetched by `build.rs` from rustgis-assets,
+/// plus China's view of the borders, kept in the repo for fully offline delivery. Both views'
+/// countries are built in; nothing is ever downloaded.
 pub mod sample_data {
     use std::sync::OnceLock;
     use std::sync::atomic::{AtomicU8, Ordering};
 
     pub const COUNTRIES: &str = include_str!(concat!(env!("OUT_DIR"), "/countries.geojson"));
+    /// China's view of the borders (Natural Earth's, simplified to the built-in countries' 1:110m
+    /// size), kept in the repo: the distribution's default needs no download.
+    pub const COUNTRIES_CHN: &str = include_str!("../data/countries_chn.geojson");
     pub const CITIES: &str = include_str!(concat!(env!("OUT_DIR"), "/cities.geojson"));
     pub const RIVERS: &str = include_str!(concat!(env!("OUT_DIR"), "/rivers.geojson"));
     pub const LAKES: &str = include_str!(concat!(env!("OUT_DIR"), "/lakes.geojson"));
 
-    /// Where the worldviews' countries are downloaded from (source.coop): `original/countries_<code>.geojson`
-    /// and `countries_<code>.geojson`, made from Natural Earth's points of view by rustgis-assets'
-    /// `scripts/worldviews.py`.
-    pub const WORLDVIEWS_URL: &str = "https://data.source.coop/opengeos/data/rustgis/worldviews";
-
-    /// How detailed a downloaded worldview's borders are.
-    #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
-    pub enum Detail {
-        /// Natural Earth's 1:10m shapes, every island kept (about 10 MB, a 3 MB gzip download).
-        Original,
-        /// Simplified to the built-in countries' 1:110m size (about 250 KB), the default.
-        #[default]
-        Simplified,
-    }
-
-    impl Detail {
-        /// The code settings and `--worldview-detail` use.
-        pub fn code(self) -> &'static str {
-            match self {
-                Detail::Original => "original",
-                Detail::Simplified => "simplified",
-            }
-        }
-
-        pub fn from_code(code: &str) -> Option<Detail> {
-            match code.trim().to_ascii_lowercase().as_str() {
-                "original" => Some(Detail::Original),
-                "simplified" => Some(Detail::Simplified),
-                _ => None,
-            }
-        }
-
-        /// The most bytes a worldview's file may be at this detail.
-        pub fn max_bytes(self) -> usize {
-            match self {
-                Detail::Original => 64 << 20,
-                Detail::Simplified => 8 << 20,
-            }
-        }
-    }
-
-    /// A worldview at a detail. The default worldview at the simplified detail is built in; every
-    /// other view is downloaded, the default's original one included.
-    #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-    pub struct View {
-        pub worldview: Worldview,
-        pub detail: Detail,
-    }
-
-    impl Default for View {
-        fn default() -> Self {
-            View::DEFAULT
-        }
-    }
-
-    impl View {
-        /// The built-in countries.
-        pub const DEFAULT: View = View { worldview: Worldview::DEFAULT, detail: Detail::Simplified };
-
-        pub fn new(worldview: Worldview, detail: Detail) -> View {
-            View { worldview, detail }
-        }
-
-        /// Whether it is built in (the default worldview, simplified).
-        pub fn built_in(self) -> bool {
-            self == View::DEFAULT
-        }
-
-        /// Its place among the views' slots.
-        pub const fn index(self) -> usize {
-            self.worldview.0 as usize * 2 + matches!(self.detail, Detail::Simplified) as usize
-        }
-
-        /// Its file's path in the cache folder (the GeoJSON itself).
-        pub fn file(self) -> String {
-            match self.detail {
-                Detail::Original => format!("original/countries_{}.geojson", self.worldview.code()),
-                Detail::Simplified => format!("countries_{}.geojson", self.worldview.code()),
-            }
-        }
-
-        /// The address its countries are downloaded from (none for the built-in one): below
-        /// [`WORLDVIEWS_URL`], gzipped for the original detail.
-        pub fn url(self) -> Option<String> {
-            let gz = if self.detail == Detail::Original { ".gz" } else { "" };
-            (!self.built_in()).then(|| format!("{WORLDVIEWS_URL}/{}{gz}", self.file()))
-        }
-
-        /// The most bytes its GeoJSON may be (once inflated).
-        pub fn max_bytes(self) -> usize {
-            self.detail.max_bytes()
-        }
-    }
-
     /// How many worldviews there are.
     pub const WORLDVIEW_COUNT: usize = VIEWS.len();
 
-    /// Each worldview's code (Natural Earth's) and English name; the first is the built-in one.
-    const VIEWS: [(&str, &str); 32] = [
-        ("default", "Default"),
-        ("arg", "Argentina"),
-        ("bdg", "Bangladesh"),
-        ("bra", "Brazil"),
-        ("chn", "China"),
-        ("egy", "Egypt"),
-        ("fra", "France"),
-        ("deu", "Germany"),
-        ("grc", "Greece"),
-        ("ind", "India"),
-        ("idn", "Indonesia"),
-        ("isr", "Israel"),
-        ("ita", "Italy"),
-        ("jpn", "Japan"),
-        ("mar", "Morocco"),
-        ("nep", "Nepal"),
-        ("nld", "Netherlands"),
-        ("pak", "Pakistan"),
-        ("pse", "Palestine"),
-        ("pol", "Poland"),
-        ("prt", "Portugal"),
-        ("rus", "Russia"),
-        ("sau", "Saudi Arabia"),
-        ("kor", "South Korea"),
-        ("esp", "Spain"),
-        ("swe", "Sweden"),
-        ("twn", "Taiwan"),
-        ("tur", "Turkey"),
-        ("ukr", "Ukraine"),
-        ("gbr", "United Kingdom"),
-        ("usa", "United States"),
-        ("vnm", "Vietnam"),
-    ];
+    /// Each view's code (Natural Earth's) and English name; the first is the default, China's.
+    const VIEWS: [(&str, &str); 2] = [("chn", "China"), ("default", "Default")];
 
-    /// Whose view of disputed borders the built-in countries and world outline show: Natural
-    /// Earth's de facto borders (built in), or one of its points of view (downloaded).
+    /// Whose view of disputed borders the built-in countries and world outline show. Both are
+    /// built in; the distribution's default is China's.
     #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
     pub struct Worldview(u8);
 
     impl Worldview {
-        /// Natural Earth's de facto borders, built in.
-        pub const DEFAULT: Worldview = Worldview(0);
-        /// China's view (required for maps shown in China), the one chosen automatically.
-        pub const CHINA: Worldview = Worldview(4);
+        /// China's view (required for maps shown in China), the distribution's default.
+        pub const CHINA: Worldview = Worldview(0);
+        /// Natural Earth's de facto borders.
+        pub const WORLD: Worldview = Worldview(1);
 
-        /// Every worldview, the default first, then by English name.
+        /// Every worldview, the default first.
         pub fn all() -> impl Iterator<Item = Worldview> {
             (0..VIEWS.len() as u8).map(Worldview)
         }
 
         /// Its position in [`Worldview::all`].
-        pub fn index(self) -> usize {
-            usize::from(self.0)
+        pub const fn index(self) -> usize {
+            self.0 as usize
         }
 
-        /// The code settings, `RUSTGIS_WORLDVIEW` and `--worldview` use (Natural Earth's, such as `ind`).
+        /// The code settings, `RUSTGIS_WORLDVIEW` and `--worldview` use (Natural Earth's, such as `chn`).
         pub fn code(self) -> &'static str {
-            VIEWS.get(self.index()).map_or("default", |v| v.0)
+            VIEWS.get(self.index()).map_or("chn", |v| v.0)
         }
 
-        /// Its English name: the country whose view it is.
+        /// Its English name: "China" for China's view, "Default" for Natural Earth's.
         pub fn name(self) -> &'static str {
-            VIEWS.get(self.index()).map_or("Default", |v| v.1)
+            VIEWS.get(self.index()).map_or("China", |v| v.1)
         }
 
-        /// The worldview a code names: Natural Earth's code, the ISO 3166-1 alpha-3 one where it
-        /// differs, or the country's English name, in any case; `china` and `cn` are China.
+        /// The worldview a code names: `chn`, `cn` or `china` for China, `default` or `world` for
+        /// Natural Earth's borders; anything else is not a view in this distribution.
         pub fn from_code(code: &str) -> Option<Worldview> {
-            let code = code.trim().to_ascii_lowercase();
-            let code = match code.as_str() {
-                "cn" => "chn",
-                "bgd" => "bdg",
-                "npl" => "nep",
-                c => c,
-            };
-            Worldview::all().find(|w| w.code() == code || w.name().eq_ignore_ascii_case(code))
-        }
-
-        /// Whether it is the default worldview (Natural Earth's de facto borders), the one built
-        /// in at the simplified detail.
-        pub fn built_in(self) -> bool {
-            self == Worldview::DEFAULT
-        }
-
-        /// The worldview for a system in time zone `tz` (IANA, such as `Asia/Shanghai`) whose
-        /// preferred locales are `locales` (such as `zh-CN`, `zh_CN.UTF-8`): China when the time
-        /// zone is one of mainland China's or the first locale is mainland Chinese.
-        pub fn detect<'a>(tz: Option<&str>, locales: impl IntoIterator<Item = &'a str>) -> Worldview {
-            let china_tz = tz.is_some_and(|tz| {
-                matches!(
-                    tz.trim(),
-                    "Asia/Shanghai" | "Asia/Chongqing" | "Asia/Chungking" | "Asia/Harbin" | "Asia/Urumqi" | "Asia/Kashgar" | "PRC"
-                )
-            });
-            let china_locale = locales.into_iter().next().is_some_and(|tag| {
-                let base = tag.split(['.', '@']).next().unwrap_or("").replace('_', "-").to_ascii_lowercase();
-                let mut parts = base.split('-');
-                parts.next() == Some("zh") && parts.any(|p| p == "cn")
-            });
-            if china_tz || china_locale { Worldview::CHINA } else { Worldview::DEFAULT }
+            match code.trim().to_ascii_lowercase().as_str() {
+                "chn" | "cn" | "china" => Some(Worldview::CHINA),
+                "default" | "world" => Some(Worldview::WORLD),
+                _ => None,
+            }
         }
     }
 
-    /// How many views there are (each worldview at each detail).
-    pub const VIEW_COUNT: usize = VIEWS.len() * 2;
+    /// A view of the built-in countries: which worldview to show. Both are built in.
+    #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+    pub struct View {
+        pub worldview: Worldview,
+    }
 
-    /// The downloaded countries of each view (the built-in one's slot stays empty), and each view's
-    /// countries read. Both are kept for the rest of the run, deliberately: a view is downloaded
-    /// only when chosen, so they hold the views a session has shown (an original one is about
-    /// 10 MB of text and as much read), and switching back to one costs nothing.
-    static TEXTS: [OnceLock<String>; VIEW_COUNT] = [const { OnceLock::new() }; VIEW_COUNT];
+    impl View {
+        /// China's view, the distribution's default.
+        pub const CHINA: View = View { worldview: Worldview::CHINA };
+        /// Natural Earth's de facto borders.
+        pub const WORLD: View = View { worldview: Worldview::WORLD };
+
+        pub fn new(worldview: Worldview) -> View {
+            View { worldview }
+        }
+
+        /// Its place among the views' slots.
+        pub const fn index(self) -> usize {
+            self.worldview.index()
+        }
+    }
+
+    /// How many views there are (one per worldview).
+    pub const VIEW_COUNT: usize = VIEWS.len();
+
+    /// A view's countries read as a layer's dataset, once per view and run.
     static SETS: [OnceLock<Option<rustgis_data::Dataset>>; VIEW_COUNT] = [const { OnceLock::new() }; VIEW_COUNT];
 
     /// The view shown, as its index.
-    static VIEW: AtomicU8 = AtomicU8::new(View::DEFAULT.index() as u8);
+    static VIEW: AtomicU8 = AtomicU8::new(View::CHINA.index() as u8);
 
-    /// Keeps a view's downloaded countries for the rest of the run, once they are checked: at
-    /// most [`View::max_bytes`], GeoJSON polygons of at least 100 countries with the built-in
-    /// countries' fields. A view that already has its countries keeps them.
-    pub fn install(v: View, text: String) -> Result<(), String> {
-        let w = v.worldview;
-        if v.built_in() {
-            return Ok(());
+    /// A view's countries GeoJSON; both views are built in, so always at hand.
+    pub fn text(v: View) -> &'static str {
+        match v.worldview {
+            Worldview::CHINA => COUNTRIES_CHN,
+            _ => COUNTRIES,
         }
-        let max = v.max_bytes();
-        if text.len() > max {
-            return Err(format!("the {} worldview's countries are {} bytes, more than the {max} allowed", w.name(), text.len()));
-        }
-        let ds = check(&text).map_err(|e| format!("the {} worldview's countries aren't usable: {e}", w.name()))?;
-        let (Some(texts), Some(sets)) = (TEXTS.get(v.index()), SETS.get(v.index())) else {
-            return Err("unknown worldview".into());
-        };
-        // Read once: the check's dataset is the one shown. It goes in first, so a view whose text
-        // is at hand (what `view` and `set_view` go by) always has its countries read.
-        if texts.get().is_none() {
-            let _ = sets.set(Some(ds));
-            let _ = texts.set(text);
-        }
-        Ok(())
     }
 
-    /// Checks that `text` can stand in for the built-in countries and returns it read. It reads the
-    /// whole file, once per view and run: a few milliseconds for a simplified one, about 85 ms for
-    /// an original one, which the desktop app checks on the download's thread. A file the reader
-    /// skips features of is refused: a worldview missing countries isn't usable.
-    fn check(text: &str) -> Result<rustgis_data::Dataset, String> {
-        use rustgis_data::Geometry;
-        let names = |d: &rustgis_data::Dataset| d.fields.iter().map(|f| f.name.clone()).collect::<Vec<_>>();
-        // The built-in countries' fields, read once.
-        static BUILT_IN: OnceLock<Vec<String>> = OnceLock::new();
-        let built_in =
-            BUILT_IN.get_or_init(|| rustgis_data::io::read_geojson(COUNTRIES, "Countries").map(|(d, _)| names(&d)).unwrap_or_default());
-        let (ds, report) = rustgis_data::io::read_geojson(text, "Countries").map_err(|e| e.to_string())?;
-        if report.skipped > 0 {
-            return Err(format!("{} of its features can't be read", report.skipped));
-        }
-        if ds.features.len() < 100 {
-            return Err(format!("{} countries, fewer than 100", ds.features.len()));
-        }
-        if built_in.is_empty() || names(&ds) != *built_in {
-            return Err("its fields aren't the built-in countries'".into());
-        }
-        if !ds.features.iter().all(|f| matches!(f.geometry, Some(Geometry::Polygon(_)))) {
-            return Err("not every country is a polygon".into());
-        }
-        Ok(ds)
-    }
-
-    /// A view's countries read as a layer's dataset, once per view and run (a few milliseconds
-    /// simplified, about 85 ms for an original view, which the desktop app reads on the
-    /// download's thread): `None` until its countries are at hand.
+    /// A view's countries read as a layer's dataset, once per view and run (a few milliseconds).
     pub fn dataset(v: View) -> Option<&'static rustgis_data::Dataset> {
         let slot = SETS.get(v.index())?;
-        if v.built_in() {
-            return slot.get_or_init(|| rustgis_data::io::read_geojson(COUNTRIES, "Countries").ok().map(|(d, _)| d)).as_ref();
-        }
-        // A downloaded view's dataset is kept by `install`, which read it.
-        slot.get()?.as_ref()
+        let text = text(v);
+        slot.get_or_init(|| rustgis_data::io::read_geojson(text, "Countries").ok().map(|(d, _)| d)).as_ref()
     }
 
-    /// A view's countries GeoJSON, if it is built in or has been downloaded.
-    pub fn text(v: View) -> Option<&'static str> {
-        if v.built_in() { Some(COUNTRIES) } else { TEXTS.get(v.index()).and_then(|t| t.get()).map(String::as_str) }
-    }
-
-    /// Shows a view in the countries sample and the basemap's world outline, if its countries are
-    /// at hand ([`text`]); otherwise nothing changes and it says so with `false`.
+    /// Shows a view in the countries sample and the basemap's world outline; both views are built
+    /// in, so it always succeeds.
     pub fn set_view(v: View) -> bool {
-        let v = View::new(v.worldview, v.detail);
-        if text(v).is_none() {
-            return false;
-        }
         VIEW.store(u8::try_from(v.index()).unwrap_or(0), Ordering::Relaxed);
         true
     }
@@ -380,10 +190,7 @@ pub mod sample_data {
     /// The view shown.
     pub fn view() -> View {
         let i = usize::from(VIEW.load(Ordering::Relaxed));
-        let worldview = Worldview::all().nth(i / 2).unwrap_or_default();
-        let detail = if i % 2 == 1 { Detail::Simplified } else { Detail::Original };
-        let v = View::new(worldview, detail);
-        if text(v).is_some() { v } else { View::DEFAULT }
+        View::new(Worldview::all().nth(i).unwrap_or_default())
     }
 
     /// The worldview shown.
@@ -393,7 +200,7 @@ pub mod sample_data {
 
     /// The countries GeoJSON in the current worldview.
     pub fn countries() -> &'static str {
-        text(view()).unwrap_or(COUNTRIES)
+        text(view())
     }
 }
 
@@ -759,14 +566,13 @@ fn world_of(wv: sample_data::View) -> &'static Vec<Geometry> {
 }
 
 /// Reads a view's countries and builds its world outline for the flat map and the globe ahead of
-/// time (the desktop app does it on the download's thread), so none of it is done on the UI
-/// thread when the view is shown. A map in another projection still projects the outline once,
-/// on the first frame drawn in it.
+/// time, so none of it is done on the UI thread when the view is shown. A map in another
+/// projection still projects the outline once, on the first frame drawn in it.
 ///
-/// A detailed outline's levels of detail are built here too, eagerly: a flat map shown at any zoom
-/// then finds its level ready, never building one on the UI thread. They are independent, so they
-/// are built on several threads (the user's thread setting, [`rustgis_data::threads::max`]; one in
-/// the browser), about 280 ms and 15 MB on one thread for a 1:10m worldview.
+/// A detailed outline's levels of detail are built here too, eagerly: a flat map shown at any
+/// zoom then finds its level ready, never building one on the UI thread. Both built-in views are
+/// small enough to draw whole, so their outlines build at once; the levels exist for a view with
+/// more detail.
 pub fn prepare_world(v: sample_data::View) {
     let _ = sample_data::dataset(v);
     let _ = world_of(v);
@@ -805,8 +611,7 @@ const OUTLINE_LEVELS: usize = 7;
 const OUTLINE_FINEST: i32 = 9;
 
 /// A world outline with more vertices than this is drawn from levels of detail, part by part
-/// (#1750); a smaller one (the built-in 1:110m countries, every simplified worldview) is drawn
-/// whole, as it is.
+/// (#1750); a smaller one (both built-in views' 1:110m countries) is drawn whole, as it is.
 const OUTLINE_LEVELS_ABOVE: usize = rustgis_map::lod::THIN_ABOVE;
 
 /// One country of a world outline level: its extent, each part's, and its parts simplified
@@ -820,8 +625,8 @@ struct OutlineCountry {
 
 /// A detailed world outline at one level of detail: level 0 is full detail, level `k` is
 /// simplified with Douglas–Peucker to `2^(OUTLINE_FINEST + k - 1)` metres. `None` for an outline
-/// small enough to draw whole (or not at hand). Each level is built once per view, on first use;
-/// the desktop app builds them all on the download's thread ([`prepare_world`]).
+/// small enough to draw whole. Each level is built once per view, on first use, or ahead of
+/// time by [`prepare_world`].
 fn outline_level(wv: sample_data::View, level: usize) -> Option<&'static [OutlineCountry]> {
     type Levels = [OnceLock<Vec<OutlineCountry>>; OUTLINE_LEVELS + 1];
     static L: [Levels; sample_data::VIEW_COUNT] = [const { [const { OnceLock::new() }; OUTLINE_LEVELS + 1] }; sample_data::VIEW_COUNT];
@@ -11959,151 +11764,38 @@ mod tests {
     use rustgis_data::{Field, FieldType, Value};
 
     #[test]
-    fn worldview_detection_and_codes() {
+    fn worldview_codes() {
         use sample_data::Worldview;
-        let (china, default) = (Worldview::CHINA, Worldview::DEFAULT);
-        let detect = |tz: Option<&str>, locales: &[&str]| Worldview::detect(tz, locales.iter().copied());
-        assert_eq!(detect(Some("Asia/Shanghai"), &["en-US"]), china);
-        assert_eq!(detect(Some("Asia/Urumqi"), &[]), china);
-        assert_eq!(detect(Some("Europe/Berlin"), &["zh-CN", "en"]), china);
-        assert_eq!(detect(None, &["zh_CN.UTF-8"]), china);
-        assert_eq!(detect(None, &["zh-Hans-CN"]), china);
-        assert_eq!(detect(Some("Asia/Taipei"), &["zh-TW"]), default);
-        assert_eq!(detect(Some("Asia/Hong_Kong"), &["zh-HK"]), default);
-        assert_eq!(detect(Some("America/New_York"), &["en-US", "zh-CN"]), default);
-        assert_eq!(detect(None, &[]), default);
-        // Settings saved by earlier versions said `china`.
-        assert_eq!(Worldview::from_code(" China "), Some(china));
-        assert_eq!(Worldview::from_code("cn"), Some(china));
-        assert_eq!(Worldview::from_code("chn"), Some(china));
-        assert_eq!(Worldview::from_code("default"), Some(default));
-        assert_eq!(Worldview::from_code("IND").map(Worldview::name), Some("India"));
-        assert_eq!(Worldview::from_code("united states").map(Worldview::code), Some("usa"));
-        assert_eq!(Worldview::from_code("bgd").map(Worldview::code), Some("bdg"));
-        for bad in ["auto", "", "xyz", "../chn"] {
+        assert_eq!(Worldview::from_code("chn"), Some(Worldview::CHINA));
+        assert_eq!(Worldview::from_code("cn"), Some(Worldview::CHINA));
+        assert_eq!(Worldview::from_code(" China "), Some(Worldview::CHINA));
+        assert_eq!(Worldview::from_code("default"), Some(Worldview::WORLD));
+        assert_eq!(Worldview::from_code("world"), Some(Worldview::WORLD));
+        // The other points of view are not in this distribution: the two views' countries are
+        // built in, and a code that names none is refused.
+        for bad in ["auto", "", "xyz", "jpn", "nld", "usa"] {
             assert_eq!(Worldview::from_code(bad), None, "{bad}");
         }
-        // Natural Earth's 31 points of view, each downloaded; only the default is built in.
         let all: Vec<_> = Worldview::all().collect();
-        assert_eq!(all.len(), 32);
-        assert_eq!(china.code(), "chn");
-        assert_eq!(
-            sample_data::View::new(china, sample_data::Detail::Simplified).url().as_deref(),
-            Some("https://data.source.coop/opengeos/data/rustgis/worldviews/countries_chn.geojson")
-        );
+        assert_eq!(all.len(), 2);
+        assert_eq!(all.first().copied(), Some(Worldview::CHINA), "the distribution's default view");
         let codes: std::collections::HashSet<_> = all.iter().map(|w| w.code()).collect();
-        assert_eq!(codes.len(), all.len());
+        assert_eq!(codes, ["chn", "default"].into_iter().collect());
         assert!(all.iter().all(|w| Worldview::from_code(w.code()) == Some(*w)));
-        assert!(all.iter().skip(1).all(|w| !w.built_in() && w.code().len() == 3));
+        // Both views' countries are at hand at once: this distribution's are built in. (The
+        // process-wide sample view is left alone: the golden tests assume the world's.)
+        for v in [sample_data::View::CHINA, sample_data::View::WORLD] {
+            assert!(sample_data::text(v).starts_with('{'), "{}", v.worldview.name());
+            assert!(sample_data::dataset(v).is_some(), "{}", v.worldview.name());
+        }
     }
 
+    /// A world outline small enough to draw whole (every built-in view) has no levels of detail;
+    /// the zoom to a level mapping is unchanged.
     #[test]
-    fn a_worldview_needs_its_countries_before_it_is_shown() {
-        use sample_data::{Detail, View, Worldview, install, set_view, text};
-        // Sweden's view, which no other test uses.
-        let w = Worldview::from_code("swe").unwrap();
-        let (original, simplified) = (View::new(w, Detail::Original), View::new(w, Detail::Simplified));
-        assert_eq!(text(original), None);
-        assert!(!set_view(original));
-        assert_eq!(sample_data::view(), View::DEFAULT);
-        // What isn't a countries file is refused.
-        for bad in ["", "not json", r#"{"type":"FeatureCollection","features":[]}"#, sample_data::CITIES] {
-            assert!(install(original, bad.to_string()).is_err());
-        }
-        let few = r#"{"type":"FeatureCollection","features":[{"type":"Feature","properties":{"name":"A"},"geometry":{"type":"Polygon","coordinates":[[[0,0],[1,0],[1,1],[0,0]]]}}]}"#;
-        assert!(install(original, few.to_string()).unwrap_err().contains("fewer than 100"));
-        // Nor one the reader skips features of (a country left out), however many it keeps.
-        let mut broken: serde_json::Value = serde_json::from_str(sample_data::COUNTRIES).unwrap();
-        broken["features"][0]["geometry"] = serde_json::json!({"type": "Polygon", "coordinates": "not coordinates"});
-        assert!(install(original, broken.to_string()).unwrap_err().contains("can't be read"));
-        assert_eq!(text(original), None);
-        // Nor is anything over the size allowed at its detail, whatever it holds (the web app's
-        // fetch has no cap).
-        let huge = format!("{}{}", sample_data::COUNTRIES, " ".repeat(Detail::Simplified.max_bytes()));
-        assert!(install(simplified, huge).unwrap_err().contains("more than"));
-        // The built-in countries' shape is accepted; the view then shows (the same borders). Each
-        // detail is its own download.
-        install(original, sample_data::COUNTRIES.to_string()).unwrap();
-        assert!(text(original).is_some());
-        assert_eq!(text(simplified), None);
-        assert!(!set_view(simplified));
-        assert!(set_view(original));
-        assert_eq!(sample_data::view(), original);
-        assert_eq!(sample_data::worldview(), w);
-        assert!(set_view(View::DEFAULT));
-        // The view shown at start is the built-in one, even once the default worldview's
-        // original detail is at hand.
-        let default_original = View::new(Worldview::DEFAULT, Detail::Original);
-        install(default_original, sample_data::COUNTRIES.to_string()).unwrap();
-        assert_eq!(sample_data::view(), View::DEFAULT);
-    }
-
-    /// A detailed world outline is drawn from Douglas–Peucker levels, part by part (#1750); the
-    /// built-in one, small enough to draw whole, isn't.
-    #[test]
-    fn a_detailed_world_outline_has_levels_of_detail() {
-        use sample_data::{Detail, View, Worldview, install};
-        assert!(outline_level(View::DEFAULT, 0).is_none());
-        // The built-in countries with 24 vertices along each edge: the same borders, over the
-        // vertex count that calls for levels. Vietnam's view, which no other test uses.
-        let mut dense: serde_json::Value = serde_json::from_str(sample_data::COUNTRIES).unwrap();
-        let densify = |ring: &mut serde_json::Value| {
-            let pts: Vec<(f64, f64)> = ring.as_array().unwrap().iter().map(|p| (p[0].as_f64().unwrap(), p[1].as_f64().unwrap())).collect();
-            let mut out = Vec::new();
-            for w in pts.windows(2) {
-                for k in 0..24 {
-                    let t = k as f64 / 24.0;
-                    out.push(serde_json::json!([w[0].0 + (w[1].0 - w[0].0) * t, w[0].1 + (w[1].1 - w[0].1) * t]));
-                }
-            }
-            out.push(serde_json::json!([pts.last().unwrap().0, pts.last().unwrap().1]));
-            *ring = serde_json::Value::Array(out);
-        };
-        for f in dense["features"].as_array_mut().unwrap() {
-            let g = &mut f["geometry"];
-            let polys = if g["type"] == "Polygon" {
-                vec![&mut g["coordinates"]]
-            } else {
-                g["coordinates"].as_array_mut().unwrap().iter_mut().collect()
-            };
-            for rings in polys {
-                rings.as_array_mut().unwrap().iter_mut().for_each(densify);
-            }
-        }
-        let v = View::new(Worldview::from_code("vnm").unwrap(), Detail::Original);
-        install(v, dense.to_string()).unwrap();
-        let full: usize = world_of(v).iter().map(rustgis_map::lod::vertices).sum();
-        assert!(full > OUTLINE_LEVELS_ABOVE, "{full}");
-        let built_in: usize = world_of(View::DEFAULT).iter().map(rustgis_map::lod::vertices).sum();
-        let count = |l: &[OutlineCountry]| l.iter().flat_map(|c| c.simplified.iter().flatten().flatten()).map(Vec::len).sum::<usize>();
-        // Full detail keeps the outline's own geometry, with an extent for each part.
-        let level0 = outline_level(v, 0).unwrap();
-        assert!(level0.iter().all(|c| c.simplified.is_none() && !c.parts.is_empty() && !c.extent.is_empty()));
-        assert_eq!(
-            level0.iter().map(|c| c.parts.len()).sum::<usize>(),
-            world_of(v)
-                .iter()
-                .map(|g| match g {
-                    Geometry::Polygon(p) => p.len(),
-                    _ => 0,
-                })
-                .sum::<usize>()
-        );
-        // The straight runs (in degrees; a little curved in Mercator) go at the finest level, and
-        // each level keeps at most the one finer.
-        let mut last = full;
-        for level in 1..=OUTLINE_LEVELS {
-            let n = count(outline_level(v, level).unwrap());
-            assert!(n <= built_in * 11 / 10 && n <= last, "level {level}: {n} vertices of {full}");
-            last = n;
-        }
-        assert!(last * 30 < full && last < built_in, "{last} of {full}");
-        // Each part's extent is still its own: a simplified ring keeps its extreme vertices.
-        for level in 1..=OUTLINE_LEVELS {
-            for (c, f) in outline_level(v, level).unwrap().iter().zip(level0) {
-                assert_eq!(c.index, f.index);
-                assert_eq!(c.parts, f.parts, "level {level}");
-            }
+    fn a_world_outline_that_draws_whole_has_no_levels() {
+        for v in [sample_data::View::CHINA, sample_data::View::WORLD] {
+            assert!(outline_level(v, 0).is_none(), "{}", v.worldview.name());
         }
         // The level for a zoom: within a device pixel, full detail zoomed in, the coarsest out.
         assert_eq!(outline_level_for(100.0), 0);
@@ -12112,38 +11804,6 @@ mod tests {
         assert_eq!(outline_level_for(1000.0), 1);
         assert_eq!(outline_level_for(1024.0), 2);
         assert_eq!(outline_level_for(1e9), OUTLINE_LEVELS);
-    }
-
-    #[test]
-    fn views_and_their_files() {
-        use sample_data::{Detail, View, Worldview};
-        let ind = Worldview::from_code("ind").unwrap();
-        assert_eq!(Detail::default(), Detail::Simplified);
-        assert_eq!(
-            View::new(ind, Detail::Original).url().as_deref(),
-            Some("https://data.source.coop/opengeos/data/rustgis/worldviews/original/countries_ind.geojson.gz")
-        );
-        assert_eq!(View::new(ind, Detail::Original).file(), "original/countries_ind.geojson");
-        assert_eq!(
-            View::new(ind, Detail::Simplified).url().as_deref(),
-            Some("https://data.source.coop/opengeos/data/rustgis/worldviews/countries_ind.geojson")
-        );
-        // The built-in countries are the default worldview simplified; its original detail is a
-        // download like any other.
-        assert!(View::new(Worldview::DEFAULT, Detail::Simplified).built_in());
-        assert_eq!(View::DEFAULT.url(), None);
-        assert_eq!(
-            View::new(Worldview::DEFAULT, Detail::Original).url().as_deref(),
-            Some("https://data.source.coop/opengeos/data/rustgis/worldviews/original/countries_default.geojson.gz")
-        );
-        let slots: std::collections::HashSet<_> =
-            Worldview::all().flat_map(|w| [View::new(w, Detail::Original), View::new(w, Detail::Simplified)]).map(View::index).collect();
-        assert_eq!(slots.len(), 2 * 32);
-        assert!(slots.iter().all(|&i| i < sample_data::VIEW_COUNT));
-        for (code, d) in [("original", Detail::Original), (" Simplified ", Detail::Simplified)] {
-            assert_eq!(Detail::from_code(code), Some(d));
-        }
-        assert_eq!(Detail::from_code("detailed"), None);
     }
 
     #[test]
@@ -13394,6 +13054,8 @@ mod tests {
     /// this to a handful of sampled pixels rather than deleting the lock.
     #[test]
     fn world_atlas_pixmap_is_byte_stable() {
+        // A pinned view: the sample's view is process-wide, shared by the parallel tests.
+        sample_data::set_view(sample_data::View::WORLD);
         let mut m = sample_world();
         let view = View { width: 800.0, height: 500.0, pixels_per_point: 1.0, camera: Camera::world(), sky: false };
         let r = render(&mut m, &view).expect("render");
@@ -13416,6 +13078,8 @@ mod tests {
             }
         }
         let _restore = Restore;
+        // A pinned view: the sample's view is process-wide, shared by the parallel tests.
+        sample_data::set_view(sample_data::View::WORLD);
         let mut m = sample_world();
         let mut d = Dataset::new("dense", GeometryType::Polygon, vec![]);
         for i in 0..20_000 {

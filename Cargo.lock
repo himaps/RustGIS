@@ -5223,6 +5223,7 @@ dependencies = [
  "eframe",
  "egui",
  "embed-resource",
+ "image",
  "log",
  "muda",
  "objc2 0.6.5",
@@ -5369,10 +5370,12 @@ dependencies = [
  "serde",
  "serde_ignored",
  "serde_json",
+ "sha2 0.11.1",
  "sys-locale",
  "tiny-skia 0.12.0",
  "url",
  "web-time",
+ "winreg",
 ]
 
 [[package]]
@@ -5556,7 +5559,6 @@ dependencies = [
  "rustix 1.1.6",
  "serde",
  "serde_json",
- "sha2 0.11.1",
  "sys-locale",
  "tempfile",
  "web-time",
