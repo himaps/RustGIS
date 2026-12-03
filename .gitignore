@@ -32,3 +32,8 @@ Thumbs.db
 /.profile
 /.zprofile
 /.zshrc
+
+# 私有化内容
+/design
+# 安全扫描历史（插件产物，不入仓）
+/.mimosa

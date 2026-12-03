@@ -1,0 +1,565 @@
+<!DOCTYPE html>
+<html xmlns="http://www.w3.org/1999/xhtml">
+<head>
+  <meta charset="utf-8" />
+  <meta name="generator" content="pandoc 3.13" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=yes" />
+  <title>Field Work</title>
+  <style>
+    /* Default styles provided by pandoc.
+    ** See https://pandoc.org/MANUAL.html#variables-for-html for config info.
+    */
+    span.smallcaps{font-variant: small-caps;}
+    div.columns{display: flex; gap: 1.5em;}
+    div.column{flex: auto;}
+    @media screen {
+    div.columns{gap: min(4vw, 1.5em);}
+    div.column{overflow-x: auto;}
+    }
+    div.hanging-indent{margin-left: 1.5em; text-indent: -1.5em;}
+    /* The extra [class] is a hack that increases specificity enough to
+       override a similar rule in reveal.js */
+    ul.task-list[class]{list-style: none;}
+    ul.task-list li input[type="checkbox"] {
+      font-size: inherit;
+      width: 0.8em;
+      margin: 0 0.8em 0.2em -1.6em;
+      vertical-align: middle;
+    }
+    /* CSS for syntax highlighting */
+    html { -webkit-text-size-adjust: 100%; }
+    pre > code.sourceCode { white-space: pre; position: relative; }
+    pre > code.sourceCode > span { display: inline-block; line-height: 1.25; }
+    pre > code.sourceCode > span:empty { height: 1.2em; }
+    .sourceCode { overflow: visible; }
+    code.sourceCode > span { color: inherit; text-decoration: inherit; }
+    div.sourceCode { margin: 1em 0; }
+    pre.sourceCode { margin: 0; }
+    @media screen {
+    div.sourceCode { overflow: auto; }
+    }
+    @media print {
+    pre > code.sourceCode { white-space: pre-wrap; }
+    pre > code.sourceCode > span { text-indent: -5em; padding-left: 5em; }
+    }
+    pre.numberSource code
+      { counter-reset: source-line 0; }
+    pre.numberSource code > span
+      { position: relative; left: -4em; counter-increment: source-line; }
+    pre.numberSource code > span > a:first-child::before
+      { content: counter(source-line);
+        position: relative; left: -1em; text-align: right; vertical-align: baseline;
+        border: none; display: inline-block;
+        -webkit-touch-callout: none; -webkit-user-select: none;
+        -khtml-user-select: none; -moz-user-select: none;
+        -ms-user-select: none; user-select: none;
+        padding: 0 4px; width: 4em;
+        color: #aaaaaa;
+      }
+    pre.numberSource { margin-left: 3em; border-left: 1px solid #aaaaaa;  padding-left: 4px; }
+    div.sourceCode
+      {   }
+    @media screen {
+    pre > code.sourceCode > span > a:first-child::before { text-decoration: underline; }
+    }
+    code span.al { color: #ff0000; font-weight: bold; } /* Alert */
+    code span.an { color: #60a0b0; font-weight: bold; font-style: italic; } /* Annotation */
+    code span.at { color: #7d9029; } /* Attribute */
+    code span.bn { color: #40a070; } /* BaseN */
+    code span.bu { color: #008000; } /* BuiltIn */
+    code span.cf { color: #007020; font-weight: bold; } /* ControlFlow */
+    code span.ch { color: #4070a0; } /* Char */
+    code span.cn { color: #880000; } /* Constant */
+    code span.co { color: #60a0b0; font-style: italic; } /* Comment */
+    code span.cv { color: #60a0b0; font-weight: bold; font-style: italic; } /* CommentVar */
+    code span.do { color: #ba2121; font-style: italic; } /* Documentation */
+    code span.dt { color: #902000; } /* DataType */
+    code span.dv { color: #40a070; } /* DecVal */
+    code span.er { color: #ff0000; font-weight: bold; } /* Error */
+    code span.ex { } /* Extension */
+    code span.fl { color: #40a070; } /* Float */
+    code span.fu { color: #06287e; } /* Function */
+    code span.im { color: #008000; font-weight: bold; } /* Import */
+    code span.in { color: #60a0b0; font-weight: bold; font-style: italic; } /* Information */
+    code span.kw { color: #007020; font-weight: bold; } /* Keyword */
+    code span.op { color: #666666; } /* Operator */
+    code span.ot { color: #007020; } /* Other */
+    code span.pp { color: #bc7a00; } /* Preprocessor */
+    code span.sc { color: #4070a0; } /* SpecialChar */
+    code span.ss { color: #bb6688; } /* SpecialString */
+    code span.st { color: #4070a0; } /* String */
+    code span.va { color: #19177c; } /* Variable */
+    code span.vs { color: #4070a0; } /* VerbatimString */
+    code span.wa { color: #60a0b0; font-weight: bold; font-style: italic; } /* Warning */
+  </style>
+  <link rel="stylesheet" href="style.css" />
+</head>
+<body>
+<header id="title-block-header">
+<h1 class="title">Field Work</h1>
+</header>
+<nav id="TOC" role="doc-toc">
+<h2 id="toc-title">Contents</h2>
+<ul>
+<li><a href="#field-work" id="toc-field-work">Field Work</a>
+<ul>
+<li><a href="#the-touch-interface" id="toc-the-touch-interface">The
+touch interface</a></li>
+<li><a href="#opening-data" id="toc-opening-data">Opening data</a></li>
+<li><a href="#memory" id="toc-memory">Memory</a></li>
+<li><a href="#capturing-features" id="toc-capturing-features">Capturing
+features</a>
+<ul>
+<li><a href="#the-form" id="toc-the-form">The form</a></li>
+<li><a href="#photos" id="toc-photos">Photos</a></li>
+<li><a href="#snapping" id="toc-snapping">Snapping</a></li>
+</ul></li>
+<li><a href="#editing-features" id="toc-editing-features">Editing
+features</a></li>
+<li><a href="#the-devices-position" id="toc-the-devices-position">The
+device's position</a>
+<ul>
+<li><a href="#tracks" id="toc-tracks">Tracks</a></li>
+</ul></li>
+<li><a href="#offline-basemaps" id="toc-offline-basemaps">Offline
+basemaps</a></li>
+<li><a href="#field-packages" id="toc-field-packages">Field packages</a>
+<ul>
+<li><a href="#origin-identities-and-older-field-copies"
+id="toc-origin-identities-and-older-field-copies">Origin identities and
+older field copies</a></li>
+</ul></li>
+<li><a href="#what-differs-on-a-phone"
+id="toc-what-differs-on-a-phone">What differs on a phone</a></li>
+</ul></li>
+</ul>
+</nav>
+<h1 id="field-work">Field Work</h1>
+<p>RustGIS runs on Android phones and tablets and on iPhones and iPads,
+for collecting and editing data away from a desk. A map is prepared on
+the computer, carried to the phone as a field package with its basemap
+for working offline, edited there with the device's position and camera,
+and brought back into the project it came from.</p>
+<p>!!! note "Getting the app" Get RustGIS from <a
+href="https://play.google.com/store/apps/details?id=org.rustgis.mobile">Google
+Play</a> on Android phones and tablets, or from the <a
+href="https://apps.apple.com/app/rustgis/id6834987896">App Store</a> on
+iPhones and iPads. Each <a
+href="https://github.com/opengeos/RustGIS/releases/latest">release</a>
+from v0.7.0 on also carries signed Android APKs
+(<code>RustGIS-&lt;version&gt;-android-arm64.apk</code> for phones and
+tablets). To build it yourself, see <a
+href="https://github.com/opengeos/RustGIS/tree/main/apps/rustgis-mobile"><code>apps/rustgis-mobile</code></a>.</p>
+<h2 id="the-touch-interface">The touch interface</h2>
+<p>A phone opens in the touch interface: the map, with a bar of four
+large buttons under it.</p>
+<table>
+<thead>
+<tr>
+<th>Button</th>
+<th>What it does</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><strong>Layers</strong></td>
+<td>Shows and hides layers, zooms to one, makes one the active layer,
+and switches between the project's maps and layouts</td>
+</tr>
+<tr>
+<td><strong>Add Data</strong></td>
+<td>Opens files with the system's picker (Android's Files, iOS's
+document picker)</td>
+</tr>
+<tr>
+<td><strong>Capture</strong></td>
+<td>Adds and edits features at the cross in the middle of the map</td>
+</tr>
+<tr>
+<td><strong>More</strong></td>
+<td>Full Extent, Undo and Redo, the project, the position, tracks and
+the rest</td>
+</tr>
+</tbody>
+</table>
+<p>Each button opens a sheet that rises over the map. To close it, tap
+its <strong>×</strong>, swipe down on its heading, tap the map above it,
+or use Android's Back. Pinch the map to zoom. <strong>Use the Desktop
+Interface</strong>, in the More sheet, brings back the ribbon and panes;
+<strong>Touch Interface</strong>, on the View tab (or Use the Touch
+Interface in Command Search), returns to the phone's interface.</p>
+<h2 id="opening-data">Opening data</h2>
+<p><strong>Add Data</strong> and <strong>Open Project</strong> use the
+system's own picker. Several files can be picked at once, which a
+Shapefile needs (its <code>.shp</code>, <code>.dbf</code>,
+<code>.shx</code> and <code>.prj</code>). On an iPhone, documents in
+iCloud Drive are downloaded first.</p>
+<p>The app copies each file picked into its own storage and works on the
+copy: edits are saved to the copy, not to the original, and a project
+saved on the phone names its data by the copies. Copies are never
+removed by themselves. <strong>Remove Unused Copies</strong>, in the
+More sheet, finds the copies the project in the window doesn't use, says
+how many there are and how much room they take, and removes them once
+you agree. A copy still being made is kept.</p>
+<p>A project (<code>.rgis</code>) opened with <strong>Open
+Project</strong> is different: <strong>Save</strong> writes it back to
+the file it was opened from, where the system lets the app write there
+(the device's storage, and storage apps that allow it). <strong>Save
+As</strong> asks where, and <strong>Save</strong> then writes to the
+file chosen. Where the app may not write the original (a read-only file,
+a field package, a project recovered after a restart),
+<strong>Save</strong> asks where, as Save As does.</p>
+<p>On an iPhone the project is written whole beside the original and
+then put in its place, so a failed save leaves the original as it was.
+Android has no way to swap a file in like that: the app first keeps a
+complete copy of the project in its own storage, then writes over the
+original. If that write fails partway, the original may be damaged; the
+message says so and names the copy, and the next <strong>Save</strong>
+asks where to save. If the app is ended while it writes, the next start
+says so in the same way.</p>
+<p>!!! warning Remove Unused Copies looks only at the project in the
+window. A copy that another project saved on the phone uses counts as
+unused, and removing it breaks that project. Open the project whose data
+you want to keep before removing copies, or keep the copies.</p>
+<p>Formats read through GDAL, DuckDB databases and the GeoLibre tools
+need programs a phone can't run: the app says so where they would
+appear. Convert such data on a computer first. Database connections
+(PostGIS, MySQL, SQL Server) work on a phone too, as they need no
+program.</p>
+<h2 id="memory">Memory</h2>
+<p>A phone gives an app much less memory than a computer, and ends one
+that takes too much. RustGIS plans each job from what the system allows
+and has free at the time (see <a
+href="analysis.html#analysis-workflows">the limits</a>), so a raster that
+opens whole on a computer can open at a lower resolution on a phone, and
+a tool's output can be refused there. RustGIS says so either way; a
+refused tool says what to change, such as giving a larger cell size or a
+smaller extent.</p>
+<p>When the system warns that memory is short, RustGIS drops the map
+tiles and drawings it keeps to draw faster, and says so once. Layers,
+results and Undo history are kept. Tiles from the web are downloaded
+again when the map needs them, so offline they stay blank until there is
+a network.</p>
+<h2 id="capturing-features">Capturing features</h2>
+<p><strong>Capture</strong> adds features to one of the map's point,
+line or polygon layers. A cross marks the middle of the map: move the
+map under it, then fill in the sheet's fields.</p>
+<ul>
+<li>For a point layer, <strong>Add Point Here</strong> puts the point at
+the cross.</li>
+<li>For a line or polygon layer, <strong>Add Vertex Here</strong> places
+a vertex at the cross. The shape so far is drawn over the map.
+<strong>Undo Vertex</strong> and <strong>Start Over</strong> take
+vertices back, and <strong>Finish Line</strong> or <strong>Finish
+Polygon</strong> adds the feature once it has two or three
+vertices.</li>
+</ul>
+<p>The sheet stays open, emptied, for the next feature. Editing is
+turned on for the map if it was off.</p>
+<h3 id="the-form">The form</h3>
+<p>The form has a field for each of the layer's attributes, and follows
+the layer's data design (<strong>Data › Data Design</strong> on the
+computer):</p>
+<ul>
+<li>A field with a list of values (a coded-value domain, subtypes, or
+yes and no) shows a chip for each value. Tap one to choose it, and tap
+it again to leave the field empty.</li>
+<li>A field with a range shows its limits.</li>
+<li>When the layer has feature templates, a <strong>Template</strong>
+row chooses one, and its defaults fill what the form leaves empty.</li>
+<li>A field a constraint rule requires is marked with <code>*</code>. A
+feature with it empty is not added, and the sheet names the fields to
+fill in.</li>
+<li>A field in a contingent value set offers only the values that fit
+the set's other fields.</li>
+<li>A date field has a calendar button, with <strong>Today</strong> and,
+for a date and time, <strong>Now</strong>. Both are in UTC.</li>
+</ul>
+<p>While you type in a field, the sheet stays above the soft keyboard.
+On Android, tapping a text or number field opens Android's own text box
+above the keyboard, so paste, suggestions, glide typing and dictation
+work there. The form shows the value as you type. <strong>Done</strong>,
+the keyboard's Done key, Back or a tap outside the box closes it. Text
+copied in RustGIS goes on Android's clipboard too, where other apps can
+paste it.</p>
+<h3 id="photos">Photos</h3>
+<p><strong>Take Photo</strong>, over the form, opens the camera. Each
+photo taken shows as a chip (tap it to take it off), and the next
+feature added lists them in its layer's <code>photos</code> text field,
+separated by <code>;</code>. A layer without one gets one when its first
+photo is attached, and the sheet says so. To add a photo to a feature
+already on the map, pick it in <strong>Edit</strong> mode and tap
+<strong>Add Photo</strong>.</p>
+<h3 id="snapping">Snapping</h3>
+<p><strong>Snap</strong> turns the map's snapping on and off (its
+settings are the computer's: <strong>Edit › Snapping</strong>). With it
+on, the cross snaps to a vertex, a line's end or an edge within reach,
+marked with a green ring, when adding and editing alike.</p>
+<h2 id="editing-features">Editing features</h2>
+<p><strong>Edit</strong>, beside <strong>Add</strong> at the top of the
+Capture sheet, changes shapes already on the map, again at the
+cross:</p>
+<ul>
+<li><strong>Pick Feature at Cross</strong> picks the feature under the
+cross and draws its vertices. A feature with a place that can't be given
+in longitude/latitude can't be reshaped here: a notice names it and the
+pick ends.</li>
+<li>For a line or polygon, <strong>Pick Vertex at Cross</strong> picks
+the nearest vertex. Then <strong>Move Here</strong> moves it to the
+cross, <strong>Add After</strong> adds a vertex there after it, and
+<strong>Delete Vertex</strong> removes it.</li>
+<li>For a point, <strong>Move Point Here</strong> moves it.</li>
+<li><strong>Delete Feature</strong> deletes the picked feature, and
+<strong>Done</strong> lets it go.</li>
+</ul>
+<p>Each change is one edit, which <strong>Undo</strong> in the More
+sheet takes back. Changing an existing feature's attributes on the phone
+is not supported yet.</p>
+<h2 id="the-devices-position">The device's position</h2>
+<p><strong>Show My Position</strong>, in the More sheet, shows where the
+device is: a dot in a ring as wide as the position's accuracy, following
+the device about once a second. The system asks once for leave to use
+the location. <strong>Go to My Position</strong> (in the More sheet, and
+at the top of the Capture sheet) moves the map so the cross is on the
+position, so a point or vertex added next is where you stand.
+<strong>Hide My Position</strong> stops it and spares the battery.</p>
+<p><strong>Average Position</strong>, in the Capture sheet, averages the
+positions that come in while it runs, giving the more accurate ones more
+weight, and says how many it has and how far they spread. <strong>Use
+Average</strong> puts the cross on the average, which can place a point
+more precisely than a single position.</p>
+<h3 id="tracks">Tracks</h3>
+<p><strong>Record a Track</strong>, in the More sheet while the position
+is shown, draws where the device goes, with a bar that counts its
+positions and a <strong>Stop</strong> button. Stopping adds the track as
+one line to the map's <strong>Tracks</strong> layer (made if the map has
+none), named for when it started, with its count of positions and its
+length in minutes. Positions less exact than 50 m are left out, and the
+notice says how many.</p>
+<p>Recording goes on while the app is out of sight or the screen is off.
+Android shows a notice, "RustGIS is recording a track"; iOS shows its
+indicator that an app is using the location. The track is kept in memory
+until it is stopped: if the app is closed or the system ends it, the
+track is lost.</p>
+<h2 id="offline-basemaps">Offline basemaps</h2>
+<p>A phone in the field often has no network. Basemaps from MBTiles and
+PMTiles archives draw with none: adding an <code>.mbtiles</code> or
+<code>.pmtiles</code> file with <strong>Add Data</strong> adds it as a
+tile layer, and a field package carries the archives its map draws from.
+Tile layers from the web show only online.</p>
+<h2 id="field-packages">Field packages</h2>
+<p>A field package (<code>.rgisfield</code>) carries a map to the phone
+and its edits back.</p>
+<ol type="1">
+<li><strong>On the computer</strong>, with the map in view, <strong>Data
+› Offline › Package for the Field</strong> makes the package: a project
+of that map, the features in view, the MBTiles and PMTiles archives its
+tile layers use, and the photos its loaded layers' features name
+(pictures named by their full path, while they fit the package; the
+notice counts any left out). A layer read in place keeps its photos at
+home: the notice counts them for a layer copied for reference, and names
+a layer left out whole. The package records the area it was made from in
+your project, so save the project after packaging. A layer read in place
+from a supported local file is copied within the area while it fits the
+package budget. The copy is for reference, and Bring Back skips edits to
+it. The sender gets a notice about anything left behind, including
+rasters and streamed layers that could not be copied.</li>
+<li><strong>On the phone</strong>, open the package with <strong>Open
+Project</strong> (or <strong>Add Data</strong>). It is unpacked into a
+folder of its own and its map opens. Any notices about what stayed
+behind appear as it opens.</li>
+<li><strong>In the field</strong>, capture and edit as above.</li>
+<li><strong>Back from the field</strong>, <strong>Send Field
+Package</strong>, in the More sheet, saves the map as a field package
+again, with the photos its features name, wherever you choose (a cloud
+drive, email, a USB connection to the computer).</li>
+<li><strong>On the computer</strong>, in the project the package was
+made from, <strong>Data › Offline › Bring Back</strong> reads it and
+applies what changed on the phone: features added there are added,
+features deleted there are removed, and the attributes and shapes
+changed there are changed. The photos go in a folder beside the project.
+Nothing else is compared, so a field added on the computer meanwhile, or
+another phone's edits, are left as they are. When one phone deletes a
+feature another phone edited, the order the packages come back in
+decides: the edit first keeps the feature, the deletion first drops the
+edit, and either way the notice names the feature.</li>
+</ol>
+<p>When a phone opens a package made on the computer, it keeps a copy of
+the rows the package gave it in the app's own folder
+(<code>field bases</code>), found by the package's identity, so it is
+still found after the field project is saved and opened again, or
+recovered. It writes the copy in the background once the map is open,
+with progress and <strong>Cancel</strong> in the status bar; cancelled,
+no copy is kept, and opening the package again starts a fresh one. A
+returned package opened on another device keeps no copy. Once
+<strong>Send Field Package</strong> has written the return, the copy is
+removed and the package is marked as sent in that folder: a package
+comes back once, so opening it again, even after a restart, keeps no
+copy and says so; make a new one for more edits. If the return file is
+lost after <strong>Send Field Package</strong>, sending again goes back
+as a whole map, which the computer may refuse once another package of
+the area has come back, so keep the return file until the computer has
+it. The copy of a package opened but never sent stays in that folder
+until it is removed by hand. <strong>Send Field Package</strong>
+compares the map with that copy and sends the list of changes with the
+map. A package opened on a device that doesn't keep its rows (the
+browser, or a field project copied to another device) goes back as a
+whole map, and the phone says so: Bring Back then compares the map with
+the area as it was last synced, and refuses it if the area has been
+brought back or synced since the package was made. A package made before
+packages carried that return check has none: it comes back with a
+notice, and can undo or repeat what came home since.</p>
+<p>Where a change meets one made on the computer since the package was
+made:</p>
+<ul>
+<li>An attribute or shape changed in both places takes the phone's
+value. The summary names the features; <strong>Undo</strong> brings the
+computer's versions back.</li>
+<li>A feature deleted on the phone but changed on the computer is kept,
+and named. So is one given a value on the computer in a field added
+there since the package was made.</li>
+<li>A feature changed on the phone but deleted on the computer stays
+deleted, and is named.</li>
+<li>These protections need the list of changes. A package that goes back
+as a whole map applies the phone's deletions even where the computer
+changed the feature, and names those features.</li>
+<li>A change to an attribute the computer's layer no longer has, or has
+with another type, refuses the whole return and changes nothing: add the
+field back, then Bring Back again. So does a field removed on the phone
+that the computer's layer still has, as its values in the field aren't
+known.</li>
+<li>A feature of a computer's layer held in its own coordinate system
+with a place that can't be given in longitude/latitude (one far past
+where that system reaches) stays as stored when it lies outside the area
+when the area is synced (<strong>Sync</strong>, or a package that goes
+back as a whole map); one the area holds can't be compared with the
+phone's, and the sync is refused, naming it. Send Field Package can't
+list the changes of a layer holding such a feature the package gave: the
+package goes back as a whole map, and the phone says why, naming it.
+Bring Back of a list of changes refuses only for such a feature that the
+list changes, naming it: one of the computer's features that the list
+edits or deletes, or one of the package's features that it adds or
+edits. The others stay as stored. A change that would keep among the
+conflicts a version with such a place refuses it too, naming the
+feature, as conflicts are kept in longitude/latitude.</li>
+</ul>
+<p>Each of these keeps the version that lost on the offline area: the
+computer's values and shape the phone's replaced, the phone's edits to a
+feature deleted on the computer, the computer's feature a whole-map
+return deleted, and a deletion the computer's change beat. <strong>Data
+› Offline › Conflicts</strong> lists them by area. <strong>Show</strong>
+selects a feature the map still has and zooms to it, and
+<strong>Dismiss</strong> forgets one once it has been dealt with (Undo
+brings it back). They are saved with the project until dismissed, and
+Undo of the Bring Back takes them away with it. From a script, the
+command line or Python, <code>offline.conflicts</code> lists them with
+the project's <code>state</code>, and
+<code>offline.dismissConflicts</code> dismisses them by index with that
+state, refusing a list read before the project changed.</p>
+<p>A photo the package took from the computer isn't sent back: the
+feature names the file it was taken from again, and nothing is copied. A
+return opened on another device and sent again from there does carry it;
+Bring Back then keeps the computer's file where it still holds the same
+photo.</p>
+<p>Of the photos taken in the field, a return with its list of changes
+brings back only those of features the phone added, or whose photos it
+changed. A photo of a feature whose photos it left alone is left out,
+and the summary says how many.</p>
+<p>A return that goes back as a whole map brings back every photo it
+carries, except a photo that only layers copied for reference or added
+in the field name: those layers' edits stay in the field, and so do
+their photos.</p>
+<p>Bring Back refuses a package while the area's offline map is open
+with edits not synced yet, as renewing the area would replace them:
+<strong>Sync</strong> the area first. Syncing moves the area on, so a
+package that goes back as a whole map and was made before the sync can
+no longer be brought back: make a new package and redo that phone's
+edits on it. A package that goes back with its list of changes isn't
+affected. Bring Back also refuses a package made on the computer to go
+out, which is not a return.</p>
+<p>Give each phone a package of its own: several packages of one area
+can be out at once, and each whose phone kept its rows comes back with
+only its own changes. A package that goes back as a whole map is refused
+once another package of the same area has come back, or the area has
+been synced. Make one from the area's offline map with <strong>Package
+for the Field</strong> again. A package comes back once: the same
+package returned again, from the same phone or from a copy on a second
+one, is refused and changes nothing. A feature added on the phone is
+given an id above every id its package gave, and one added on the
+computer an id above every id the area's packages gave, so neither is
+taken for a feature a package holds. A feature added on the phone keeps
+its id when that is above every id the computer's layer has or keeps;
+otherwise it takes the next free one above them, and the summary says
+how many did. A package made before packages had an identity of their
+own comes back as a whole map, as described above; one made before
+packages carried a return check comes back with a notice and no such
+protection: it can undo or repeat what came home since. A package for an
+area the project doesn't have is refused.</p>
+<h3 id="origin-identities-and-older-field-copies">Origin identities and
+older field copies</h3>
+<p>Download Map gives each new offline area and its home project stable
+identities. New field packages preserve those identities, including
+after Save As and reopening. Bring Back checks both before applying
+edits or writing photos. Packaging an older area can also add identities
+to its home project: save that project so the return can be matched to
+it. Undo can remove the newly created area and identities too.</p>
+<p>Saving a project with these identities declares the
+<code>field-origin</code> capability, even when the offline area has
+never been sent as a field package. Earlier RustGIS releases that do not
+support this capability refuse the saved project rather than discard its
+return association. A project whose area has been packaged also declares
+<code>field-generation</code>, for the return check of a whole-map
+return, so a release without it can't save the project and then accept
+any copy. A field package's identity, and the packages an area has
+brought back, declare <code>field-package</code>: an older release
+refuses such a package or project rather than lose them and then apply a
+package's changes twice.</p>
+<p>A field copy made before these identities were introduced still
+opens, and Send Field Package preserves its edits and photos as an
+unverified legacy return. Ordinary Bring Back refuses to guess its home
+from names. After verifying which original home offline area it belongs
+to, a user can explicitly recover it from the native command line:</p>
+<div class="sourceCode" id="cb1"><pre class="sourceCode sh"><code class="sourceCode bash"><span id="cb1-1"><a href="#cb1-1" aria-hidden="true" tabindex="-1"></a><span class="ex">rustgis-cli</span> run <span class="at">--project</span> home.rgis <span class="dt">\</span></span>
+<span id="cb1-2"><a href="#cb1-2" aria-hidden="true" tabindex="-1"></a>  <span class="at">--cmd</span> <span class="st">&#39;offline.bringBack={&quot;path&quot;:&quot;legacy-return.rgisfield&quot;,&quot;legacyArea&quot;:&quot;Site&quot;}&#39;</span> <span class="dt">\</span></span>
+<span id="cb1-3"><a href="#cb1-3" aria-hidden="true" tabindex="-1"></a>  <span class="at">--save</span> recovered-home.rgis</span></code></pre></div>
+<p><code>legacyArea</code> accepts entirely ID-less returns and direct
+User dispatch. Assistant, MCP, plugin and imported-item calls cannot
+select this recovery path, and it cannot override present, malformed or
+incomplete identities. The result reports the unverified origin; normal
+conflict, photo and Undo handling still apply. Make a fresh field
+package for further edits and save its home project.</p>
+<p>If the older field copy was saved as a plain <code>.rgis</code>
+project, send its existing edits and photos first with the explicit
+legacy-return option:</p>
+<div class="sourceCode" id="cb2"><pre class="sourceCode sh"><code class="sourceCode bash"><span id="cb2-1"><a href="#cb2-1" aria-hidden="true" tabindex="-1"></a><span class="ex">rustgis-cli</span> run <span class="at">--project</span> edited-field.rgis <span class="dt">\</span></span>
+<span id="cb2-2"><a href="#cb2-2" aria-hidden="true" tabindex="-1"></a>  <span class="at">--cmd</span> <span class="st">&#39;offline.package={&quot;path&quot;:&quot;legacy-return.rgisfield&quot;,&quot;legacyReturn&quot;:true}&#39;</span></span></code></pre></div>
+<p>Use the project and photo files on the device where those edits were
+saved, or copy its referenced photos along with it. This preserves the
+old copy's data without inventing an origin identity. A newly identified
+package whose home cannot be found requires the home project saved after
+packaging; legacy recovery cannot change that association.</p>
+<h2 id="what-differs-on-a-phone">What differs on a phone</h2>
+<ul>
+<li><strong>Plugins</strong> can't be installed on an iPhone or iPad:
+App Store rules don't allow an app to download code that adds to what it
+does.</li>
+<li><strong>Choosing a folder</strong> is not possible with the phone's
+picker; the app says so where one is asked for.</li>
+<li><strong>Recovery</strong> keeps a copy of completed edits in the
+app's private storage. On the next launch, the app offers to recover
+unsaved work if a complete copy is available. The first edit submits a
+copy immediately. Edits made within two seconds of a submission are
+grouped into another copy due at the end of that interval. When the exit
+hook runs, it submits any waiting edit and gives the writer up to two
+seconds to finish. The system can stop the app without running that
+hook. If a copy is still waiting or being written when the process ends,
+recovery uses the most recent completed copy, if one exists. Recovered
+field packages can still be sent back with their photos.</li>
+<li><strong>Preferences and saved passwords</strong> are not available
+on a phone yet.</li>
+<li><strong>HTTPS</strong> on Android is checked against a bundled list
+of trusted roots rather than the device's own, and the app says so once.
+An iPhone or iPad uses the device's own.</li>
+</ul>
+</body>
+</html>

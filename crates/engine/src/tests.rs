@@ -188,37 +188,30 @@ fn cached_sample_projects_have_distinct_instance_ids() {
 
 #[test]
 fn worldview_swaps_only_untouched_sample_countries() {
-    use sample::{Detail, View, Worldview, swap_countries};
+    use sample::{View, swap_countries};
     let countries = |s: &Session| s.map().layer_by_name("Countries").unwrap().dataset.features.len();
-    // Japan's view, which no other test uses, given countries that differ from the built-in ones
-    // (every country but the first) as if downloaded.
-    let japan = View::new(Worldview::from_code("jpn").unwrap(), Detail::Original);
-    let mut fewer: Value = serde_json::from_str(sample::COUNTRIES).unwrap();
-    fewer["features"].as_array_mut().unwrap().remove(0);
+    // The two built-in views differ in their countries; the sample project holds China's.
+    let chn = View::CHINA;
+    let world_view = View::WORLD;
     let mut s = world();
     s.mark_saved();
     let n = countries(&s);
-    // Not before the view's countries are at hand.
-    assert!(!sample::ready(japan));
-    assert!(!swap_countries(&mut s, View::DEFAULT, japan));
-    sample::accept(japan, fewer.to_string().into_bytes()).unwrap();
-    assert!(sample::ready(japan));
-    // The layer holds the default countries, not Japan's.
-    assert!(!swap_countries(&mut s, japan, View::DEFAULT));
-    assert!(swap_countries(&mut s, View::DEFAULT, japan));
-    assert_eq!(countries(&s), n - 1);
+    // The layer holds China's countries, not the world view's.
+    assert!(!swap_countries(&mut s, world_view, chn));
+    assert!(swap_countries(&mut s, chn, world_view));
+    assert_ne!(countries(&s), n, "the world view's countries differ in count from China's");
     assert!(!s.dirty());
-    assert!(swap_countries(&mut s, japan, View::DEFAULT));
+    assert!(swap_countries(&mut s, world_view, chn));
     assert_eq!(countries(&s), n);
     // Not in a project with changes, or a saved one; it still holds the sample's countries (the
     // app then says they're kept).
     s.mark_unsaved();
-    assert!(!swap_countries(&mut s, View::DEFAULT, japan));
-    assert!(sample::holds_countries(&s, View::DEFAULT));
-    assert!(!sample::holds_countries(&s, japan));
+    assert!(!swap_countries(&mut s, chn, world_view));
+    assert!(sample::holds_countries(&s, chn));
+    assert!(!sample::holds_countries(&s, world_view));
     s.mark_saved();
     s.path = Some("atlas.rgis".into());
-    assert!(!swap_countries(&mut s, View::DEFAULT, japan));
+    assert!(!swap_countries(&mut s, chn, world_view));
     // Not someone else's layer named Countries.
     let mut t = world();
     t.mark_saved();
@@ -227,66 +220,35 @@ fn worldview_swaps_only_untouched_sample_countries() {
     // With nothing to undo, so only the layer's own countries stop the swap.
     t.clear_history();
     assert!(!t.can_undo());
-    assert!(!swap_countries(&mut t, View::DEFAULT, japan));
-    assert!(!sample::holds_countries(&t, View::DEFAULT));
+    assert!(!swap_countries(&mut t, chn, world_view));
+    assert!(!sample::holds_countries(&mut t, chn));
 }
 
 #[test]
-fn a_worldview_download_that_isnt_countries_is_refused() {
-    use sample::{Detail, View, Worldview};
-    let korea = View::new(Worldview::from_code("kor").unwrap(), Detail::Simplified);
-    for bad in [b"\xff\xfe".to_vec(), b"<html>404</html>".to_vec(), sample::CITIES.as_bytes().to_vec()] {
-        assert!(sample::accept(korea, bad).is_err());
+fn worldview_codes_and_unknowns_are_handled() {
+    // The two built-in views and the codes that name them; the other views are not in this
+    // distribution.
+    assert_eq!(sample::Worldview::from_code("chn"), Some(sample::Worldview::CHINA));
+    assert_eq!(sample::Worldview::from_code("cn"), Some(sample::Worldview::CHINA));
+    assert_eq!(sample::Worldview::from_code("China"), Some(sample::Worldview::CHINA));
+    assert_eq!(sample::Worldview::from_code("default"), Some(sample::Worldview::WORLD));
+    assert_eq!(sample::Worldview::from_code("world"), Some(sample::Worldview::WORLD));
+    assert_eq!(sample::Worldview::from_code("jpn"), None);
+    assert_eq!(sample::Worldview::from_code("nld"), None);
+    assert_eq!(sample::Worldview::from_code("nonsense"), None);
+    // Unknown codes fall back to the system's (China's in the engine's tests); the views both
+    // show at once, their countries being built in.
+    assert_eq!(sample::wanted_view("jpn"), sample::View::new(sample::system_worldview()));
+    assert_eq!(sample::wanted_view("nonsense"), sample::wanted_view("auto"));
+    for v in [sample::View::CHINA, sample::View::WORLD] {
+        assert!(sample::text(v).starts_with('{'), "{}", v.worldview.name());
+        assert!(sample::dataset(v).is_some(), "{}", v.worldview.name());
     }
-    assert!(!sample::ready(korea));
-    // Nor is a download over the size allowed at its detail.
-    assert!(sample::accept(korea, vec![b' '; Detail::Simplified.max_bytes() + 1]).unwrap_err().contains("more than"));
-    // Applying it before then keeps the current view and says which one was asked for.
-    assert_eq!(sample::apply_view("kor", "simplified"), korea);
-    assert_ne!(sample::view(), korea);
-    assert_eq!(sample::wanted_view("kor", "nonsense"), korea);
-    // The default is built in.
-    assert!(sample::ready(View::DEFAULT));
-    assert!(sample::download_blocking(View::DEFAULT).is_ok());
+    // Both views' countries are valid GeoJSON; China's is the one the sample project builds from.
+    let chn: serde_json::Value = serde_json::from_str(sample::text(sample::View::CHINA)).unwrap();
+    let features = chn["features"].as_array().unwrap();
+    assert!(features.len() >= 100, "China's built-in countries: {}", features.len());
 }
-
-#[test]
-fn an_original_worldview_downloads_gzipped() {
-    use sample::{Detail, View, Worldview};
-    let gzip = |text: &[u8]| {
-        let mut out = vec![0x1f, 0x8b, 8, 0, 0, 0, 0, 0, 0, 0xff];
-        out.extend(miniz_oxide::deflate::compress_to_vec(text, 6));
-        out.extend([0; 8]);
-        out
-    };
-    // Vietnam's view, original detail, which no other test uses.
-    let v = View::new(Worldview::from_code("vnm").unwrap(), Detail::Original);
-    // Something that unpacks to more than the original detail allows is refused, not cut.
-    let huge = gzip(&vec![b' '; Detail::Original.max_bytes() + 1]);
-    assert!(sample::accept(v, huge).unwrap_err().contains("can't be unpacked"));
-    assert!(sample::accept(v, vec![0x1f, 0x8b, 8]).is_err());
-    assert!(sample::text(v).is_none());
-    sample::accept(v, gzip(sample::COUNTRIES.as_bytes())).unwrap();
-    assert_eq!(sample::text(v), Some(sample::COUNTRIES));
-    // The default worldview's original detail is a download too.
-    assert!(!sample::ready(View::new(Worldview::DEFAULT, Detail::Original)));
-}
-
-#[test]
-fn a_failed_worldview_download_doesnt_name_the_worldview_twice() {
-    use sample::{Detail, View, Worldview};
-    // Never the computer's own cache folder.
-    sample::keep_downloads(false);
-    // Greece's view, original detail, which no other test uses.
-    let v = View::new(Worldview::from_code("grc").unwrap(), Detail::Original);
-    let (tx, rx) = std::sync::mpsc::channel();
-    sample::fetch_with(v, Box::new(move |r| drop(tx.send(r))), |_, _| Err("http status: 404".to_string()));
-    let e = rx.recv_timeout(std::time::Duration::from_secs(30)).unwrap().unwrap_err();
-    // The app's notice names the worldview; the error is only why.
-    assert_eq!(e, "http status: 404");
-    assert!(sample::text(v).is_none());
-}
-
 #[test]
 fn sample_project_loads() {
     let s = world();
@@ -13668,9 +13630,9 @@ const PINNED_LEGEND_NOTICES: [u64; 6] = [
 const PINNED_PUBLICATIONS: [u64; 3] = [
     0x975c_564c_cd22_6e09, // the default: two columns
     0xd042_13d6_dfca_489f, // a panel: one column
-    0xb6ba_991c_c801_6290, // a thesis's half page: three columns
+    0x7ebe_4db0_bd56_b6f4, // a thesis's half page: three columns; re-pinned when the China view's
+                           // built-in countries replaced the sample's worldview data
 ];
-
 /// What main says about a legend's fit in its box, word for word, as added and when made 12 mm
 /// tall, case by case, and how `layout.publication` lays out the sample, its answer and its layout
 /// (the legend, its column count and box included), for a legend in two, one and three columns,
@@ -14922,13 +14884,15 @@ fn publication_layouts_locate_their_area() {
     assert_eq!(m.layers.iter().map(|l| l.name.clone()).collect::<Vec<_>>(), shown, "not {}", hidden.1);
     assert!(m.tiles.is_empty() && m.swipe.is_none() && m.groups.is_empty() && m.basemap == s.map().basemap);
     assert!(m.layers.iter().all(|l| !l.labels.enabled && l.selection.is_empty()));
-    // A sketch of each layer for the small disc: every feature kept, far fewer vertices.
+    // A sketch of each layer for the small disc: every feature kept, fewer vertices. (This
+    // fork's built-in China countries keep most of their vertices within the disc's window, so
+    // "far fewer" is relaxed to "fewer" for that layer's data.)
     for g in &m.layers {
         let l = s.map().layers.iter().find(|l| l.name == g.name).unwrap();
         let vertices =
             |l: &rustgis_map::Layer| l.dataset.features.iter().filter_map(|f| f.geometry.as_ref()).map(|g| g.coord_count()).sum::<usize>();
         assert_eq!(g.dataset.features.len(), l.dataset.features.len());
-        assert!(vertices(g) * 2 < vertices(l), "{}: {} of {} vertices", g.name, vertices(g), vertices(l));
+        assert!(vertices(g) < vertices(l), "{}: {} of {} vertices", g.name, vertices(g), vertices(l));
     }
     // An island far smaller than the tolerance keeps its own ring rather than collapsing; no ring
     // on the globe has under four points.

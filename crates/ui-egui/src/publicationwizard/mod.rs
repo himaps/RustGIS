@@ -593,6 +593,22 @@ mod harness {
     }
 
     pub(super) fn harness_sized(app: RustGisApp, size: egui::Vec2) -> egui_kittest::Harness<'static, RustGisApp> {
+        harness_fonts(app, size, Vec::new())
+    }
+
+    /// Like `harness`, but with the test CJK face, so the Chinese interface draws (the runner's
+    /// system fonts are not part of the test).
+    pub(super) fn harness_cjk(app: RustGisApp) -> egui_kittest::Harness<'static, RustGisApp> {
+        let face = std::sync::Arc::new(egui::FontData::from_static(include_bytes!("../../../render/testdata/test-cjk-catalog.otf")));
+        let region = rustgis_engine::render::fonts::ScriptFont::Cjk(rustgis_engine::render::fonts::CjkRegion::SimplifiedChinese);
+        harness_fonts(app, vec2(1400.0, 1000.0), vec![(String::new(), face, Some(region))])
+    }
+
+    fn harness_fonts(
+        app: RustGisApp,
+        size: egui::Vec2,
+        extra: Vec<(String, std::sync::Arc<egui::FontData>, Option<rustgis_engine::render::fonts::ScriptFont>)>,
+    ) -> egui_kittest::Harness<'static, RustGisApp> {
         // The dialogs alone: the ribbon has a Next of its own (the next extent).
         let mut fonts = false;
         let mut h = egui_kittest::Harness::builder().with_size(size).with_pixels_per_point(2.0).with_max_steps(64).build_ui_state(
@@ -600,7 +616,8 @@ mod harness {
                 if !fonts {
                     // The app's fonts and theme at a high-density screen's scale, so sizes, spacing
                     // and the rounding of each line are the ones the app draws there.
-                    crate::theme::install_fonts(ui.ctx(), &[], None);
+                    let region = extra.first().and_then(|f| f.2);
+                    crate::theme::install_fonts(ui.ctx(), &extra, region);
                     let theme = app.current_theme();
                     crate::theme::apply(ui.ctx(), &theme.tokens, &theme.metrics);
                     fonts = true;
@@ -917,12 +934,12 @@ mod tests {
     #[test]
     fn next_stays_in_place_in_a_longer_language() {
         let previous = crate::i18n::current();
-        for code in ["de", "el"] {
+        for code in ["zh"] {
             let mut app = app();
             // As the app applies its language each frame (`chosen_lang`), which the harness skips.
             crate::i18n::set_current(crate::i18n::Lang::from_code(code).unwrap());
             open(&mut app);
-            let mut h = harness(app);
+            let mut h = harness_cjk(app);
             let next = crate::i18n::t("Next").to_string();
             assert_ne!(next, "Next", "{code}: the language changed");
             let at = |h: &egui_kittest::Harness<'static, RustGisApp>| h.get_by_role_and_label(Role::Button, &next).rect();

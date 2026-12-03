@@ -78,7 +78,6 @@ const MENUS: &[(&str, &[Entry])] = &[
         "RustGIS",
         &[
             Item("About RustGIS", Command("ui.about", ""), None),
-            Item("Check for Updates…", Command("ui.checkUpdate", ""), None),
             Separator,
             Item("Settings…", Command("ui.tab", r#"{"tab":"Settings"}"#), Some((Key::Comma, false))),
             Separator,
@@ -499,8 +498,8 @@ mod tests {
     #[test]
     fn items_name_commands_that_exist() {
         let mut app = RustGisApp::new(Session::new(Project::default()));
-        // Those that open a native file dialog, quit or go online aren't run here.
-        const NOT_RUN: &[&str] = &["ui.open", "ui.save", "ui.saveAs", "ui.addData", "ui.quit", "ui.checkUpdate"];
+        // Those that open a native file dialog or quit aren't run here.
+        const NOT_RUN: &[&str] = &["ui.open", "ui.save", "ui.saveAs", "ui.addData", "ui.quit"];
         let mut seen = 0;
         for (_, rows) in MENUS {
             for row in *rows {

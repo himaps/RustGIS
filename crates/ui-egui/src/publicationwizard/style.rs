@@ -413,16 +413,15 @@ mod tests {
         }
     }
 
-    /// In a right-to-left language an outline is named in logical order, as a screen reader
-    /// reads it, not in the display form its Latin runs are reversed in.
+    /// An outline is named in logical order, as a screen reader reads it.
     #[test]
     fn an_outline_is_named_in_logical_order() {
         let previous = crate::i18n::current();
-        crate::i18n::set_current(crate::i18n::Lang::from_code("fa").unwrap());
+        crate::i18n::set_current(crate::i18n::Lang::from_code("zh").unwrap());
         let mut app = app();
         open(&mut app);
         app.dialogs.publication.as_mut().unwrap().step = Step::Style;
-        // The name alone is checked, which works on runners without Persian fonts.
+        // The name alone is checked, which works on runners without Chinese fonts.
         let mut h = egui_kittest::Harness::builder()
             .allow_missing_glyphs()
             .with_size(vec2(1400.0, 1000.0))
@@ -433,7 +432,8 @@ mod tests {
         let shown = i18n::fmt("{style}: outline", &[("style", raw)]);
         let found = h.query_by_role_and_label(Role::Image, &name).is_some();
         crate::i18n::set_current(previous);
-        assert!(raw != "Classic" && name != shown, "the display form differs");
+        assert_ne!(raw, "Classic", "the style name is shown in the interface language");
+        assert_eq!(name, shown, "a left-to-right interface has no display-form reversal");
         assert!(found, "no outline named {name:?}");
     }
 }

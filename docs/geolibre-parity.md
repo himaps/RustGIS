@@ -287,8 +287,8 @@ deployment-capabilities.md, ui-profiles.md_
 - [ ] **Package-manager and store channels**: winget, a Homebrew Cask, the Mac App Store. Partial:
   winget, Homebrew, the AUR, Fedora COPR and the Microsoft Store; the Mac App Store is missing.
 - [ ] **Windows code signing**. Missing (_Roadmap: platform, docs and security_).
-- [ ] **Auto-update**. Partial: Check for Updates, with Download and Install for Windows `setup.exe`
-  installs (_Roadmap: platform, docs and security_ for the macOS app).
+- [ ] **Auto-update**. Removed in this fork: updates come from the release page (run the new
+  `setup.exe` over the install, checked against `SHA256SUMS`).
 - [ ] **Desktop network features**: OS trust store, mTLS client certificates, network log,
   reloading files changed on disk. Partial: reloading files changed on disk is done (Reload Data,
   and a notice when a linked file or tile archive changes,

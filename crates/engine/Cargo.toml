@@ -22,6 +22,8 @@ serde_ignored = "0.1"
 log = { workspace = true }
 web-time = { workspace = true }
 base64 = { workspace = true }
+# The offline activation's SHA-256 (the machine code and the activation code, spec §4).
+sha2 = { workspace = true }
 rustgis-plugins = { workspace = true }
 # The system's time zone and locales, to pick the worldview of the built-in countries.
 iana-time-zone = { version = "0.1", features = ["fallback"] }
@@ -72,6 +74,10 @@ image = { workspace = true, features = ["gif"] }
 [target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]
 postgres = { workspace = true }
 rustls = { workspace = true }
+
+# The Windows registry behind the activation's machine id (`HKLM\...\Cryptography\MachineGuid`).
+[target.'cfg(windows)'.dependencies]
+winreg = "0.56"
 
 # The project file's JSON Schema (`cargo xtask schema [--check]`).
 [[example]]

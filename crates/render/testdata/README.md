@@ -93,3 +93,36 @@ for table in font["cmap"].tables:
         table.cmap.update({ord(c): "g3042" for c in "あか"})
 font.save("test-latin-catalog.otf")
 ```
+
+- `test-cjk-catalog.otf`: the same square outline mapped to every character of the Simplified
+  Chinese catalog (`crates/ui-egui/src/i18n/zh.tsv`), plus the CJK probes 中 體 あ 한 and the
+  language name. It exercises a complete CJK download releasing the activation guard of the
+  default Chinese interface, not typography. Regenerate when the catalog grows:
+
+```python
+from fontTools.fontBuilder import FontBuilder
+from fontTools.pens.t2CharStringPen import T2CharStringPen
+
+chars = sorted({c for line in open("crates/ui-egui/src/i18n/zh.tsv", encoding="utf-8")
+                if line.strip() and not line.startswith("#")
+                for c in line.rstrip("\r")} | set("中體あ한简体中文"))
+chars = [c for c in chars if c not in "\t\n"]
+fb = FontBuilder(1000, isTTF=False)
+order = [".notdef"] + [f"g{ord(c):04X}" for c in chars]
+fb.setupGlyphOrder(order)
+fb.setupCharacterMap({ord(c): f"g{ord(c):04X}" for c in chars})
+glyphs = {}
+for name in order:
+    pen = T2CharStringPen(600, None)
+    if name != ".notdef":
+        pen.moveTo((50, 0)); pen.lineTo((550, 0)); pen.lineTo((550, 600)); pen.lineTo((50, 600)); pen.closePath()
+    glyphs[name] = pen.getCharString()
+fb.setupCFF("RustGISTestCjkCatalog", {"FullName": "RustGIS Test CJK Catalog"}, glyphs, {})
+fb.setupHorizontalMetrics({g: (600, 50) for g in order})
+fb.setupHorizontalHeader(ascent=800, descent=-200)
+fb.setupNameTable({"familyName": "RustGIS Test CJK Catalog", "styleName": "Regular"})
+fb.setupOS2(sTypoAscender=800, sTypoDescender=-200, usWinAscent=800, usWinDescent=200, fsType=0)
+fb.setupPost()
+fb.save("test-cjk-catalog.otf")
+```
+

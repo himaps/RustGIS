@@ -54,8 +54,8 @@ Sponsorship is not the only currency, and none of these cost anything:
   worth a great deal.
 - **Contribute code or plugins**: see [Contributing](contributing.md) and
   [Plugins](plugins.md#writing-a-plugin).
-- **Translate the interface**: RustGIS ships in 22 languages; see [Languages](i18n.md) to add or
-  improve one.
+- **Translate the interface**: this fork ships two languages (English and Simplified Chinese);
+  see [Languages](i18n.md) to improve the Simplified Chinese catalog.
 
 ## Thank you
 

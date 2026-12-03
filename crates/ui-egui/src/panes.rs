@@ -8277,19 +8277,19 @@ pub(crate) mod tests {
         let dissolve = rustgis_engine::analysis::tool("dissolve").expect("the built-in Dissolve");
         let kernel = rustgis_engine::analysis::tool("kernelDensity").expect("the built-in Kernel Density");
         let fold = rustgis_engine::plugins::TreeNode::fold;
-        crate::i18n::set_current(crate::i18n::Lang::from_code("pt").expect("Portuguese"));
+        crate::i18n::set_current(crate::i18n::Lang::from_code("zh").expect("a Chinese catalog"));
         let shown = crate::i18n::t_raw(dissolve.name);
-        assert_ne!(shown, dissolve.name, "the test needs Dissolve translated into Portuguese");
+        assert_ne!(shown, dissolve.name, "the test needs Dissolve translated into Chinese");
         assert!(tool_matches(&fold(shown), dissolve), "{shown}");
         assert!(tool_matches(&fold("DISSOLVE"), dissolve), "the English name still finds it");
         assert!(tool_matches(&fold("dissolve"), dissolve) && tool_matches("", dissolve));
         let shown = crate::i18n::t_raw(kernel.name);
         let plain: String = fold(shown);
-        assert!(tool_matches(&plain, kernel), "{shown} without its accents or case");
-        assert!(!tool_matches(&fold("curvas de nivel"), dissolve));
+        assert!(tool_matches(&plain, kernel), "{shown}");
+        assert!(!tool_matches(&fold("等高线"), dissolve));
         crate::i18n::set_current(crate::i18n::Lang::EN);
         assert!(!tool_matches(
-            &fold(crate::i18n::Lang::from_code("pt").map(|pt| crate::i18n::tr_raw(pt, dissolve.name)).unwrap_or("")),
+            &fold(crate::i18n::Lang::from_code("zh").map(|zh| crate::i18n::tr_raw(zh, dissolve.name)).unwrap_or("")),
             dissolve
         ));
     }
