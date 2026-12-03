@@ -227,6 +227,11 @@ jobs:
             > assemble.log 2>&1; then
             tail -3 assemble.log
           else
+            # The full log first (dpkg-deb's errors run to a second line the grep below swallows).
+            sed -n '1,40p' assemble.log | while IFS= read -r l; do
+              e="${l//\%/%%}"
+              printf '::error ::%s\n' "${e:0:400}"
+            done || true
             grep -aE '^E: |error|失败|缺少' assemble.log | sed -n '1,8p' | while IFS= read -r l; do
               e="${l//\%/%%}"
               printf '::error ::%s\n' "${e:0:400}"
