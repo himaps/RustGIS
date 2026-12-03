@@ -4,7 +4,9 @@ members = ["crates/*", "apps/*", "xtask"]
 default-members = ["crates/*", "apps/rustgis", "apps/rustgis-cli", "xtask"]
 
 [workspace.package]
-version = "0.9.0"
+# This fork's release is the upstream version with the fork marker as a pre-release (semver
+# pre-releases use a hyphen: cargo's "0.9.0-fork1", the tag "v0.9.0-fork1"); the app reports it.
+version = "0.9.0-fork1"
 edition = "2024"
 license = "Apache-2.0"
 rust-version = "1.92"
