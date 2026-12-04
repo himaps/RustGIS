@@ -37,6 +37,7 @@ pub mod labels;
 pub mod layer;
 pub mod layer_copy;
 pub mod layout;
+pub mod locate;
 pub mod navigate;
 pub mod nldi;
 pub mod notebook;

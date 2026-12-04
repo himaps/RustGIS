@@ -591,73 +591,6 @@ pub fn format_lat_lon(lat: f64, lon: f64) -> String {
     format!("{}, {}", r(lat), r(lon))
 }
 
-#[derive(Clone, Copy, Debug, PartialEq)]
-enum Tok {
-    Num(f64),
-    /// A mark after a number: ° (true), or ' or " (false).
-    Unit(bool),
-    Hemi(char),
-    Comma,
-}
-
-fn tokens(text: &str) -> Option<Vec<Tok>> {
-    let mut out = Vec::new();
-    let mut chars = text.chars().peekable();
-    // A sign starts a number only after a space, a comma or a mark, not straight after a digit.
-    let mut prev = ' ';
-    while let Some(&c) = chars.peek() {
-        if c.is_ascii_digit() || c == '.' || (matches!(c, '-' | '+' | '−') && !prev.is_ascii_digit() && prev != '.') {
-            let mut s = String::new();
-            if matches!(c, '-' | '−') {
-                s.push('-');
-                chars.next();
-            } else if c == '+' {
-                chars.next();
-            }
-            while let Some(&d) = chars.peek() {
-                if d.is_ascii_digit() || d == '.' {
-                    s.push(d);
-                    chars.next();
-                } else {
-                    break;
-                }
-            }
-            out.push(Tok::Num(s.parse::<f64>().ok().filter(|v| v.is_finite())?));
-            prev = '0';
-        } else if c.is_alphabetic() {
-            let mut word = String::new();
-            while let Some(&d) = chars.peek() {
-                if d.is_alphabetic() {
-                    word.push(d);
-                    chars.next();
-                } else {
-                    break;
-                }
-            }
-            let up = word.to_ascii_uppercase();
-            match up.as_str() {
-                "N" | "S" | "E" | "W" => out.push(Tok::Hemi(up.chars().next()?)),
-                _ => return None,
-            }
-            prev = 'a';
-        } else {
-            chars.next();
-            prev = c;
-            match c {
-                '°' | 'º' => out.push(Tok::Unit(true)),
-                '\'' | '′' | '’' | '"' | '″' | '”' => out.push(Tok::Unit(false)),
-                ',' | ';' => out.push(Tok::Comma),
-                c if c.is_whitespace() => {}
-                _ => return None,
-            }
-        }
-        if out.len() > 32 {
-            return None;
-        }
-    }
-    Some(out)
-}
-
 /// One axis: degrees, and maybe minutes and seconds; `None` for anything else.
 pub(crate) fn axis(nums: &[f64]) -> Option<f64> {
     let (d, rest) = nums.split_first()?;
@@ -674,102 +607,13 @@ pub(crate) fn axis(nums: &[f64]) -> Option<f64> {
     Some(if d.is_sign_negative() { -v } else { v })
 }
 
-/// A latitude and longitude typed in decimal degrees (`40.7, -74.0`), degrees and minutes or
-/// degrees, minutes and seconds (`40°42'46"N 74°0'21"W`), with N/S/E/W before or after each
-/// number. Latitude comes first unless the hemispheres say otherwise, or the first number can
-/// only be a longitude.
+/// A latitude and longitude typed in decimal degrees (`40.7, -74.0`), degrees and minutes, or
+/// degrees, minutes and seconds, written with or without marks and with N/S/E/W before or after
+/// each number, bare with a hemisphere (`40 42 46 N`), or named in a URL or JSON
+/// (`lng=113.23&lat=23.3`). Latitude comes first unless the hemispheres say otherwise, or the
+/// first number can only be a longitude.
 pub fn parse_lat_lon(text: &str) -> Option<Coord> {
-    let toks = tokens(text)?;
-    let hemis: Vec<char> = toks.iter().filter_map(|t| if let Tok::Hemi(c) = t { Some(*c) } else { None }).collect();
-    let mut groups: Vec<(Vec<f64>, Option<char>)> = Vec::new();
-    if !hemis.is_empty() {
-        if hemis.len() != 2 {
-            return None;
-        }
-        // A letter before the first number marks each axis where it starts; otherwise where it ends.
-        let prefix = matches!(toks.iter().find(|t| !matches!(t, Tok::Comma)), Some(Tok::Hemi(_)));
-        let mut cur: (Vec<f64>, Option<char>) = (Vec::new(), None);
-        for t in &toks {
-            match *t {
-                Tok::Num(v) => cur.0.push(v),
-                Tok::Hemi(h) if prefix => {
-                    if !cur.0.is_empty() {
-                        groups.push(std::mem::take(&mut cur));
-                    }
-                    cur.1 = Some(h);
-                }
-                Tok::Hemi(h) => {
-                    cur.1 = Some(h);
-                    groups.push(std::mem::take(&mut cur));
-                }
-                Tok::Unit(_) | Tok::Comma => {}
-            }
-        }
-        if !cur.0.is_empty() || cur.1.is_some() {
-            groups.push(cur);
-        }
-    } else if toks.contains(&Tok::Comma) {
-        let mut cur = Vec::new();
-        for t in &toks {
-            match *t {
-                Tok::Num(v) => cur.push(v),
-                Tok::Comma => groups.push((std::mem::take(&mut cur), None)),
-                _ => {}
-            }
-        }
-        groups.push((cur, None));
-    } else if toks.contains(&Tok::Unit(true)) {
-        // Degrees, minutes and seconds with their marks but no comma: an axis starts at each
-        // number marked as degrees.
-        let mut cur: Vec<f64> = Vec::new();
-        for (i, t) in toks.iter().enumerate() {
-            if let Tok::Num(v) = *t {
-                if toks.get(i + 1) == Some(&Tok::Unit(true)) && !cur.is_empty() {
-                    groups.push((std::mem::take(&mut cur), None));
-                }
-                cur.push(v);
-            }
-        }
-        groups.push((cur, None));
-    } else {
-        let nums: Vec<f64> = toks.iter().filter_map(|t| if let Tok::Num(v) = t { Some(*v) } else { None }).collect();
-        if nums.len() != 2 {
-            return None;
-        }
-        groups = nums.into_iter().map(|v| (vec![v], None)).collect();
-    }
-    let [(a, ha), (b, hb)] = <[_; 2]>::try_from(groups).ok()?;
-    // As in By Coordinates, a hemisphere supplies the sign; a minus sign is ambiguous.
-    if (ha.is_some() && a.first().is_some_and(|v| v.is_sign_negative()))
-        || (hb.is_some() && b.first().is_some_and(|v| v.is_sign_negative()))
-    {
-        return None;
-    }
-    let (mut a, mut b) = (axis(&a)?, axis(&b)?);
-    let sign = |v: f64, h: char| if matches!(h, 'S' | 'W') { -v.abs() } else { v };
-    let (lat, lon) = match (ha, hb) {
-        (Some(x), Some(y)) => {
-            a = sign(a, x);
-            b = sign(b, y);
-            match (matches!(x, 'N' | 'S'), matches!(y, 'N' | 'S')) {
-                (true, false) => (a, b),
-                (false, true) => (b, a),
-                _ => return None,
-            }
-        }
-        (None, None) => {
-            if a.abs() > 90.0 && b.abs() <= 90.0 {
-                (b, a)
-            } else {
-                (a, b)
-            }
-        }
-        _ => return None,
-    };
-    if !(-90.0..=90.0).contains(&lat) || !(-180.0..=180.0).contains(&lon) {
-        return None;
-    }
-    Some(Coord::new(lon, lat))
+    super::locate::best(text).map(|c| Coord::new(c.at.lon, c.at.lat))
 }
 
 #[cfg(test)]
