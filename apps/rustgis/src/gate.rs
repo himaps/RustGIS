@@ -50,8 +50,6 @@ const GOOD: egui::Color32 = egui::Color32::from_rgb(0x4F, 0xBF, 0x8B);
 const BAD: egui::Color32 = egui::Color32::from_rgb(0xE2, 0x58, 0x5E);
 /// The gold trial date inside the footer meta (`#C39A55`).
 const META_DATE: egui::Color32 = egui::Color32::from_rgb(0xC3, 0x9A, 0x55);
-/// The version line (`#4B625E`).
-const VERSION_TEXT: egui::Color32 = egui::Color32::from_rgb(0x4B, 0x62, 0x5E);
 /// A chip's near-black fill (the prototype's `rgba(11,27,29,.72)`).
 fn chip_fill() -> egui::Color32 {
     egui::Color32::from_rgba_unmultiplied(0x0B, 0x1B, 0x1D, 184)
@@ -356,15 +354,19 @@ impl GateApp {
     fn card_head(&mut self, ui: &mut egui::Ui) {
         ui.horizontal(|ui| {
             ui.add_space(24.0);
-            brand_mark(ui);
-            ui.add_space(13.0);
             ui.vertical(|ui| {
                 ui.add_space(16.0);
-                ui.label(egui::RichText::new(tl!("Activate RustGIS")).size(17.0).strong().color(TEXT));
                 ui.horizontal(|ui| {
-                    ui.label(egui::RichText::new(tl!("Offline activation ·")).size(11.5).color(MUTED));
-                    ui.label(egui::RichText::new(tl!("One authorization, valid for the long term")).size(11.5).color(GOLD));
-                    ui.label(egui::RichText::new(tl!("· The code is bound to this machine")).size(11.5).color(MUTED));
+                    brand_mark(ui);
+                    ui.add_space(13.0);
+                    ui.vertical(|ui| {
+                        ui.label(egui::RichText::new(tl!("Activate RustGIS")).size(17.0).strong().color(TEXT));
+                        ui.horizontal(|ui| {
+                            ui.label(egui::RichText::new(tl!("Offline activation ·")).size(11.5).color(MUTED));
+                            ui.label(egui::RichText::new(tl!("One authorization, valid for the long term")).size(11.5).color(GOLD));
+                            ui.label(egui::RichText::new(tl!("· The code is bound to this machine")).size(11.5).color(MUTED));
+                        });
+                    });
                 });
                 ui.add_space(14.0);
             });
@@ -443,6 +445,7 @@ impl GateApp {
             Ok(code) => {
                 let words: Vec<&str> = code.split('-').collect();
                 ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 8.0;
                     // The column's content width, from the card's fixed geometry: the left
                     // column's 300 px minus its 24/16 margins.
                     let content = CARD_W / 2.0 - 40.0 - 24.0 - 16.0;
@@ -498,7 +501,7 @@ impl GateApp {
             .inner_margin(egui::Margin::symmetric(14, 0))
             .show(ui, |ui| {
                 ui.set_min_height(40.0);
-                ui.vertical_centered_justified(|ui| {
+                ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
                     let response = ui.add(
                         egui::TextEdit::singleline(&mut self.input)
                             .hint_text(tl!("Four words, joined by dashes"))
@@ -545,6 +548,7 @@ impl GateApp {
             let (fill, text) = if enabled { (BUTTON, ON_GOLD) } else { (DISABLED, DISABLED_TEXT) };
             if ui
                 .add_sized([224.0, 40.0], egui::Button::new(egui::RichText::new(tl!("Activate")).size(14.0).color(text)).fill(fill))
+                .on_hover_cursor(egui::CursorIcon::PointingHand)
                 .clicked()
             {
                 self.activate(ui.ctx());
@@ -573,14 +577,6 @@ impl GateApp {
                     ui.label(egui::RichText::new(tl!("days; activation is needed when it ends")).size(11.0).color(FAINT));
                 }
             }
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                ui.add_space(22.0);
-                ui.label(
-                    egui::RichText::new(format!("v{} · {}", env!("CARGO_PKG_VERSION"), std::env::consts::ARCH))
-                        .size(10.5)
-                        .color(VERSION_TEXT),
-                );
-            });
         });
         ui.add_space(2.0);
         // The trial's last day, gold, right after the 试用中 button's row.
@@ -615,11 +611,8 @@ impl GateApp {
         });
         if self.contact {
             ui.horizontal(|ui| {
-                ui.add_space(22.0);
-                ui.add_space(8.0);
-                ui.label(egui::RichText::new(tl!("Get an activation code: send this machine's code to ")).size(11.0).color(MUTED));
-                ui.label(egui::RichText::new("license@fangyu.dev").size(11.0).color(GOLD).strong());
-                ui.label(egui::RichText::new(tl!("and the four words come back; the trial is not extended")).size(11.0).color(MUTED));
+                ui.add_space(30.0);
+                ui.label(egui::RichText::new(tl!("Contact the developer to get an activation code")).size(11.0).color(MUTED));
             });
         }
         ui.add_space(13.0);
@@ -675,6 +668,7 @@ impl GateApp {
                         [210.0, 44.0],
                         egui::Button::new(egui::RichText::new(tl!("I have an activation code")).size(14.0).color(ON_GOLD)).fill(BUTTON),
                     )
+                    .on_hover_cursor(egui::CursorIcon::PointingHand)
                     .clicked()
                 {
                     self.page = Page::Gate;
@@ -686,15 +680,7 @@ impl GateApp {
             });
             if self.contact {
                 ui.add_space(14.0);
-                ui.horizontal_wrapped(|ui| {
-                    ui.label(egui::RichText::new(tl!("Get an activation code: send this machine's code to ")).size(12.0).color(MUTED));
-                    ui.label(egui::RichText::new("license@fangyu.dev").size(12.0).color(GOLD).strong());
-                    ui.label(
-                        egui::RichText::new(tl!("and the four words come back; the trial is not extended"))
-                            .size(12.0)
-                            .color(MUTED),
-                    );
-                });
+                ui.label(egui::RichText::new(tl!("Contact the developer to get an activation code")).size(12.0).color(MUTED));
             }
             ui.add_space(24.0);
             });
@@ -779,7 +765,7 @@ fn ghost_button(ui: &mut egui::Ui, label: &str, enabled: bool) -> egui::Response
     painter.rect_filled(rect, 10.0, fill);
     painter.rect_stroke(rect, 10.0, egui::Stroke::new(1.0, ghost_line()), egui::StrokeKind::Inside);
     painter.text(rect.center(), egui::Align2::CENTER_CENTER, label, egui::FontId::proportional(12.5), text);
-    response
+    response.on_hover_cursor(egui::CursorIcon::PointingHand)
 }
 
 fn ghost_sized(ui: &mut egui::Ui, label: &str, size: [f32; 2], text_size: f32) -> egui::Response {
@@ -788,7 +774,7 @@ fn ghost_sized(ui: &mut egui::Ui, label: &str, size: [f32; 2], text_size: f32) -
     painter.rect_filled(rect, 10.0, ghost_fill());
     painter.rect_stroke(rect, 10.0, egui::Stroke::new(1.0, ghost_line()), egui::StrokeKind::Inside);
     painter.text(rect.center(), egui::Align2::CENTER_CENTER, label, egui::FontId::proportional(text_size), GHOST_TEXT);
-    response
+    response.on_hover_cursor(egui::CursorIcon::PointingHand)
 }
 
 /// A full-width 1 px line in the card (the prototype's section separators).
@@ -800,7 +786,8 @@ fn divider(ui: &mut egui::Ui, color: egui::Color32) {
 
 /// A bare ghost text link (the link bar and the copy button): faint, underlined, no frame.
 fn ghost_text(ui: &mut egui::Ui, label: String, size: f32) -> egui::Response {
-    ui.add(egui::Button::new(egui::RichText::new(label).size(size).color(MUTED).underline()).frame(false))
+    ui.add(egui::Button::new(egui::RichText::new(label).size(size).color(MUTED)).frame(false))
+        .on_hover_cursor(egui::CursorIcon::PointingHand)
 }
 
 fn gold_dim() -> egui::Color32 {
