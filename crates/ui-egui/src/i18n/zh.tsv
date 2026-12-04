@@ -667,6 +667,7 @@ Calculated {rows} features	已计算 {rows} 个要素
 Calculates a magnitude-per-unit-area surface from point features using a kernel function.	使用核函数根据点要素计算单位面积量值的表面。
 Calculates raster summary statistics for each polygon feature.	为每个多边形要素计算栅格汇总统计。
 Calculation	计算
+Callisto	木卫四
 Callouts	引线
 Camera	相机
 Camera Effect	相机效果
@@ -699,6 +700,7 @@ Category	类别
 Celestial Bodies	天体
 Celestial Body	天体
 Celestial body: {body}	天体：{body}
+Charon	冥卫一
 Cell size	像元大小
 cell size	像元大小
 cell size °	像元大小 °
@@ -1459,6 +1461,7 @@ Each click on the map adds a point, until you click this again.	每次单击地�
 Each geoprocessing run becomes a step, chained by its outputs	每次地理处理运行成为一个步骤，按其输出串联
 Each line's whole result, to read or copy	每一行的完整结果，供查看或复制
 Earliest available state	最早可用状态
+Earth	地球
 Earth Index has no points in the view	Earth Index 在视图中没有点
 Earth Search	Earth Search
 Earthdata Cloud	Earthdata Cloud
@@ -1583,6 +1586,8 @@ Errors	错误
 Esc	Esc
 Escape	Escape
 ESRI	ESRI
+ESRI:	ESRI:
+Europa	木卫二
 Europe Equal Area (ETRS89 LAEA)	欧洲等积投影（ETRS89 LAEA）
 every	每
 Every editing tool.	所有编辑工具。
@@ -1872,6 +1877,7 @@ Function	函数
 Function Editor	函数编辑器
 Functions ▾	函数 ▾
 Gamma	伽马
+Ganymede	木卫三
 Gemini stopped the reply ({reason}).	Gemini 停止了回复（{reason}）。
 General	常规
 Generalization	综合
@@ -2238,6 +2244,7 @@ Invert	反转
 Invert Color Ramp	反转色带
 Invert color scheme	反转配色方案
 Invert the selection.	反转选择。
+Io	木卫一
 IS	IS
 is not a #RRGGBB colour: {text}	不是 #RRGGBB 格式的颜色：{text}
 is not a #RRGGBB or #RRGGBBAA colour: {text}	不是 #RRGGBB 或 #RRGGBBAA 格式的颜色：{text}
@@ -2622,6 +2629,7 @@ Marks	标记
 Marks for	标记对象
 Mask by a raster's values	按栅格值掩膜
 Mask by Values	按值掩膜
+Mars	火星
 Mask Values	掩膜值
 Masking	掩膜
 Match Case	区分大小写
@@ -2661,6 +2669,7 @@ Measurements so far.	迄今为止的测量结果。
 Measures the cost and length of the cheapest way along a line network from each origin to each destination.	沿线网络测量从每个起点到每个目的地的最低成本路径的成本和长度。
 Mensuration	量测
 Mensuration Tools	量测工具
+Mercury	水星
 Merge	合并
 Merge elevation rasters into a surface model and export a 3D mesh.	将高程栅格合并为表面模型并导出三维网格。
 Merge Rules	合并规则
@@ -2728,6 +2737,7 @@ Mollweide (equal-area world)	摩尔威德投影（等积世界）
 Month	月
 Months	月份
 Months are numbers from 1 to 12 (12, 1, 2 for December to February)	月份为 1 到 12 的数字（12、1、2 表示十二月至二月）
+Moon	月球
 More	更多
 More basemaps:	更多底图：
 More in the guide	在指南中了解更多
@@ -3326,6 +3336,7 @@ Play the animation.	播放动画。
 Play through the steps.	依次播放各步骤。
 Plot another navigation layer	绘制另一个导航图层
 Plotted {n} {source} features.	已绘制 {n} 个 {source} 要素。
+Pluto	冥王星
 Plugin	插件
 Plugin\nManager	插件\n管理器
 Plugin folder	插件文件夹
@@ -4945,6 +4956,7 @@ timeout: service page	超时：服务页面
 Tint by elevation	按高程着色
 Tints steep ground toward a rock colour before the light shades it, by the ground's own slope	在光照着色之前，按地面自身的坡度将陡峭地面染向岩石颜色
 Tissot's Indicatrix	蒂索指线
+Titan	土卫六
 Title	标题
 Title text	标题文本
 To	至
@@ -5194,6 +5206,7 @@ Vector tiles (MVT)	矢量瓦片 (MVT)
 Vector to PMTiles	矢量转 PMTiles
 Vectors a geospatial foundation model made for every pixel or image patch, found where the map is and shown as colours.	地理空间基础模型为每个像素或影像块生成的向量，在地图所在位置查找并以颜色显示。
 Version {version}	版本 {version}
+Venus	金星
 Vertex	折点
 VERTEX_PART_INDEX	VERTEX_PART_INDEX
 Vertical	垂直
@@ -5212,8 +5225,6 @@ View	视图
 View Clipping	视图裁剪
 View Effects	视图效果
 View Extent	视图范围
-View In Google Earth	在 Google Earth 中查看
-View In Google Maps	在 Google Maps 中查看
 View Unplaced	查看未放置
 View › Interface	视图 › 界面
 View › Windows	视图 › 窗口
@@ -5639,7 +5650,6 @@ Zoom: the map's zoom level, as web maps count it. Bearing: the direction the top
 ● {n}  {lon}°, {lat}°  ·  pixel {col}, {row}	● {n}  {lon}°，{lat}°  ·  像素 {col}，{row}
 ● {n}  {v}	● {n}  {v}
 ＋ Add field	＋ 添加字段
-=======
 Activate	激活
 Activate RustGIS	激活 RustGIS
 Activated. RustGIS is opening.	已激活，正在打开 RustGIS。
