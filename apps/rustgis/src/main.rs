@@ -530,11 +530,12 @@ impl eframe::App for App {
             self.0.ui.titlebar = titlebar;
         }
         // Windows: the caption is drawn by the app (the header itself), unless the window is full
-        // screen — that draws no caption, and the map may use every pixel.
+        // screen — that draws no caption, and the map may use every pixel — or the run opted out
+        // of the unified title bar and keeps the system's.
         #[cfg(target_os = "windows")]
         {
             let fullscreen = ctx.input(|i| i.viewport().fullscreen.unwrap_or(false));
-            self.0.ui.titlebar = (!fullscreen).then_some(rustgis_ui_egui::titlebar_unified::metrics());
+            self.0.ui.titlebar = (!fullscreen && unified_titlebar()).then_some(rustgis_ui_egui::titlebar_unified::metrics());
         }
         // Settings that couldn't be read or saved, since the last frame.
         for notice in prefs::take_notices() {
@@ -716,6 +717,13 @@ fn backends(flag: Option<&str>, env: Option<&str>, windows: bool) -> wgpu::Backe
     chosen.unwrap_or(if windows { wgpu::Backends::DX12 | wgpu::Backends::GL } else { wgpu::Backends::PRIMARY | wgpu::Backends::GL })
 }
 
+/// Whether the app draws its own caption in place of the system's (Windows only): on unless
+/// `RUSTGIS_UNIFIED_TITLEBAR=0`, which returns to the system title bar for support and roll-out.
+#[cfg(target_os = "windows")]
+fn unified_titlebar() -> bool {
+    std::env::var("RUSTGIS_UNIFIED_TITLEBAR").map(|v| v != "0").unwrap_or(true)
+}
+
 /// Run the desktop event loop, retaining native document callbacks and the crash marker until exit.
 fn main() -> eframe::Result {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -856,8 +864,7 @@ fn main() -> eframe::Result {
     // `RUSTGIS_UNIFIED_TITLEBAR=0` returns to the system title bar, for support and roll-out.
     #[cfg(target_os = "windows")]
     {
-        let unified = std::env::var("RUSTGIS_UNIFIED_TITLEBAR").map(|v| v != "0").unwrap_or(true);
-        viewport = viewport.with_decorations(unified);
+        viewport = viewport.with_decorations(!unified_titlebar());
     }
     let mut wgpu_options = eframe::WgpuConfiguration::default();
     if let eframe::egui_wgpu::WgpuSetup::CreateNew(setup) = &mut wgpu_options.wgpu_setup {
