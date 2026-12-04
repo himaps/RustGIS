@@ -4433,6 +4433,10 @@ fn help_tab(app: &mut RustGisApp, ui: &mut Ui) {
         big(ui, app, "command", "Command\nSearch", "Find any command by name (Ctrl+K).", "ui.commandSearch", Value::Null, false, false);
         big(ui, app, "settings", "Shortcuts", "Keyboard shortcuts.", "ui.shortcuts", Value::Null, false, false);
     });
+    // This fork's offline license, behind the desktop's start-up gate (the browser has none).
+    if !cfg!(target_arch = "wasm32") {
+        group(ui, "License", |ui| license_panel(app, ui));
+    }
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -5817,63 +5821,52 @@ fn language_menu(app: &mut RustGisApp, ui: &mut Ui) {
 /// Settings › License: the offline gate's state on this machine — the status, the machine code
 /// (and a copy of it), and the license file, with the way back (removing the license). The
 /// browser build has no license file, so the group is desktop-only (the gate's fork decision).
-fn license_panel(app: &mut RustGisApp, ui: &mut Ui) {
+/// The license's state, as one line for the panels (Help › License, the About window).
+pub(crate) fn license_state_text() -> String {
     use rustgis_engine::activation;
-    let status = activation::status();
-    let machine_code = activation::machine_code();
-    let state = match &status {
+    match activation::status() {
         activation::Status::Activated { license } => {
             crate::i18n::fmt("Activated ({date})", &[("date", license.activation_date.as_deref().unwrap_or(""))])
         }
         activation::Status::Trial { left_days, not_started, .. } => {
-            if *not_started {
+            if not_started {
                 crate::i18n::fmt("Trial: {n} days available", &[("n", TRIAL_DAYS_STR)])
             } else {
                 crate::i18n::fmt("Trial: {n} days left", &[("n", &left_days.to_string())])
             }
         }
         activation::Status::Expired { clock_anomaly } => {
-            if *clock_anomaly {
+            if clock_anomaly {
                 tl!("Expired (the system clock was rolled back)").to_string()
             } else {
                 tl!("Expired").to_string()
             }
         }
         activation::Status::MachineIdUnavailable => tl!("No machine identifier could be read").to_string(),
-    };
-    big_menu(ui, app, "lock", &state, "The offline license's state on this machine.", move |ui, app| {
-        // The machine code, and a copy of it for the activation's sender.
-        ui.horizontal(|ui| {
-            ui.label(egui::RichText::new(tl!("Machine code")).strong());
-            match &machine_code {
-                Ok(code) => {
-                    ui.label(egui::RichText::new(code.as_str()).color(egui::Color32::DARK_BLUE));
-                }
-                Err(_) => {
-                    ui.label(egui::RichText::new(tl!("unavailable")).weak());
+    }
+}
+
+fn license_panel(app: &mut RustGisApp, ui: &mut Ui) {
+    use rustgis_engine::activation;
+    let state = license_state_text();
+    big_menu(ui, app, "lock", &state, "The offline license's state on this machine.", move |ui, _app| {
+        // The machine code opens in a small pop-up, to read and to copy (the maintainer turns
+        // it into an activation code). The license file's own place stays out of the way.
+        let machine = activation::machine_code();
+        let button = ui.button(tl!("Machine code"));
+        egui::Popup::menu(&button).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside).show(|ui| match &machine {
+            Ok(code) => {
+                ui.label(egui::RichText::new(code.as_str()).size(16.0).strong().color(egui::Color32::DARK_BLUE));
+                ui.add_space(4.0);
+                if ui.small_button(tl!("Copy")).clicked() {
+                    ui.ctx().copy_text(code.clone());
                 }
             }
-            if ui.small_button(tl!("Copy")).clicked()
-                && let Ok(code) = &machine_code
-            {
-                ui.ctx().copy_text(code.clone());
+            Err(_) => {
+                ui.label(tl!("No machine identifier could be read"));
             }
         });
-        ui.horizontal(|ui| {
-            ui.label(egui::RichText::new(tl!("License file")).weak());
-            match activation::license_file() {
-                Some(path) => ui.label(egui::RichText::new(path.display().to_string()).weak()),
-                None => ui.label(egui::RichText::new(tl!("no settings folder")).weak()),
-            }
-        });
-        ui.separator();
-        if ui.button(tl!("Remove this machine's license")).clicked() {
-            if let Err(e) = activation::remove_license() {
-                app.session.notify(e.to_string(), true);
-            } else {
-                app.session.notify(tl!("The license was removed: the un-started trial is back."), false);
-            }
-        }
+        ui.label(egui::RichText::new(tl!("Send the machine code to the maintainer to receive an activation code")).weak());
     });
 }
 

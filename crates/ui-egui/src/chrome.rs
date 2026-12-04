@@ -2120,6 +2120,25 @@ pub fn about(app: &mut RustGisApp, ctx: &egui::Context) {
             );
             ui.add_space(4.0);
             project_links(ui);
+            // This fork's offline license: its state and this machine's code, for a support
+            // conversation (the browser has no license file).
+            if !cfg!(target_arch = "wasm32") {
+                ui.add_space(6.0);
+                ui.separator();
+                ui.horizontal(|ui| {
+                    ui.label(egui::RichText::new(tl!("License")).strong());
+                    ui.label(egui::RichText::new(crate::ribbon::license_state_text()).weak());
+                });
+                if let Ok(code) = rustgis_engine::activation::machine_code() {
+                    ui.horizontal(|ui| {
+                        ui.label(egui::RichText::new(tl!("Machine code")).strong());
+                        ui.label(egui::RichText::new(code.as_str()).weak());
+                        if ui.small_button(tl!("Copy")).clicked() {
+                            ui.ctx().copy_text(code);
+                        }
+                    });
+                }
+            }
             ui.add_space(6.0);
             crate::i18n::paragraph(
                 ui,
