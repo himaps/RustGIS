@@ -5359,7 +5359,7 @@ Four words, separated by dashes	4 个词语，用短横线分隔
 Receive an activation code: send the machine code to license@fangyu.dev and the four words come back	获取激活码：把本机机器码发至 license@fangyu.dev，回传四个词即可激活
 Offline activation · one authorization, valid for the long term · the code is bound to this machine	离线激活 · 一次授权长期可用 · 激活码与本机绑定
 The trial has ended	试用已结束
-The system clock was rolled back: the trial ended. Set the correct time, then activate.	系统时间被回拨，试用已结束。请校准系统时间后再激活。
+The system clock was rolled back: the trial ended. Set the correct time, then activate.	检测到系统时间被回拨，试用期已结束。校正时间后重新输入激活码即可。
 The 14-day trial is over; without an activation the software cannot open. The license costs 0 yuan — contact the developer for an activation code; existing projects are unaffected.	14 天试用已结束，未激活状态下软件无法打开。授权费用 0 元，联系开发者获取激活码即可恢复使用，原有项目不受影响。
 0-yuan license	0 元授权
 Single machine, permanent	单机永久
@@ -5388,3 +5388,25 @@ License file	许可证文件
 no settings folder	无设置目录
 Remove this machine's license	移除本机授权
 The license was removed: the un-started trial is back.	已移除授权：恢复为未开始的试用状态。
+A {n}-day free trial is available	可免费试用 {n} 天
+In trial: {n} days left	试用中 · 剩余 {n} 天
+Not a valid activation word: {word}	不是有效的激活词：{word}
+Try it for {n} days	先试用 {n} 天
+, enter an activation code any time to turn it into a full license	，随时可填入激活码转为正式授权
+Enter an activation code	请输入激活码
+Four words, hyphen-separated	4 个词语，用短横线分隔
+Four words, joined by dashes	四个词语，用 - 连接
+Get an activation code: send this machine's code to 	获取激活码：把本机机器码发至 
+How to get an activation code	如何获取激活码
+Import a license from a file…	从文件导入许可证…
+One authorization, valid for the long term	一次授权长期可用
+Per machine	台
+That file is not a RustGIS license file	该文件不是 RustGIS 的许可证文件
+The code needs four words; check it and type again	激活码应为 4 个词语，请核对后重新输入
+The words check out — Activate writes the license file.	格式正确，点击「激活」写入许可证。
+Trial ends	试用截至
+and the four words come back; the trial is not extended	，回传四个词语即可激活；试用期不延长
+· The code is bound to this machine	 · 激活码与本机绑定
+No activation code: all features for	无需激活码，全功能试用
+days; activation is needed when it ends	天；到期需激活
+Copied	已复制
