@@ -334,10 +334,19 @@ pub(crate) fn follow_renamed_map(s: &mut Session, old: &str, new: &str) {
     }
 }
 
+/// China, framed: the home view a map with no place of its own takes, centred on 106° E, 28° N
+/// and holding the mainland and the islands south of it.
+const CHINA_HOME: Extent = Extent::new(73.0, 2.5, 139.0, 53.5);
+
 fn zoom_full(s: &mut Session, _: &Value) -> CmdResult {
     let ids = s.shown_layer_ids();
     if s.zoom_to_layers(&ids, rustgis_map::ExtentOf::Shown).is_none() {
-        s.zoom_to(&Extent::new(-170.0, -58.0, 180.0, 78.0));
+        s.zoom_to(&CHINA_HOME);
+        return Ok(Value::Null);
+    }
+    // Layers that cover the whole world (a basemap alone) frame no place: the home view instead.
+    if super::workspace::view_extent(s).width() >= 300.0 {
+        s.zoom_to(&CHINA_HOME);
     }
     Ok(Value::Null)
 }
