@@ -2339,6 +2339,8 @@ mod tests {
     /// The phone receives the style document; its web sources still need a connection.
     #[test]
     fn field_package_carries_a_local_style_file() {
+        // The Unix-only second name leaves one case on Windows, where the lint would fire.
+        #[cfg_attr(target_os = "windows", expect(clippy::single_element_loop, reason = "the Unix-only second case leaves one on Windows"))]
         for (file_name, packed_name) in [
             ("style.json", "style.json"),
             // Unix can create a name that Windows cannot unpack unchanged.

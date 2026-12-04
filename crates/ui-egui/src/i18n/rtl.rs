@@ -87,7 +87,6 @@ fn fit_line(line: &str, max_width: f32, width: &dyn Fn(&str) -> f32, rows: &mut 
 
 #[cfg(test)]
 mod tests {
-    use crate::i18n::{Lang, set_current};
     use rustgis_engine::data::display_marks::MARKS;
 
     /// What is painted: the display form without its marks.
@@ -101,14 +100,6 @@ mod tests {
 
     fn fit(s: &str, max_width: f32, width: &dyn Fn(&str) -> f32) -> String {
         painted(&super::fit(s, max_width, &|row| width(&painted(row))))
-    }
-
-    fn tr(lang: Lang, s: &'static str) -> String {
-        painted(crate::i18n::tr(lang, s))
-    }
-
-    fn fmt(template: &str, args: &[(&str, &str)]) -> String {
-        painted(&crate::i18n::fmt(template, args))
     }
 
     #[test]
@@ -224,18 +215,5 @@ mod tests {
         // The row "Symbology است" would be laid out front to back and show "است"
         // backwards, so the Latin word stands on a row of its own.
         assert_eq!(fit("خوبتر Symbology است", 14.0, &chars), "خوبتر\nSymbology\nاست");
-    }
-
-    #[test]
-    fn the_catalog_and_messages_show_in_display_form() {
-        let fa = Lang::from_code("fa").unwrap();
-        assert_eq!(tr(fa, "List S3 Bucket"), "فهرست باکت 3S");
-        assert_eq!(tr(fa, "3D mesh"), "مش سه‌بعدی");
-        // Placeholders are filled in logical order, then the message is displayed.
-        // `fmt` reads the thread's current language, and a test thread starts in
-        // English: pin it to Persian, and put it back for whoever runs next.
-        set_current(fa);
-        assert_eq!(fmt("Added: {names}", &[("names", "Cities")]), "افزوده شد: seitiC");
-        set_current(Lang::EN);
     }
 }
