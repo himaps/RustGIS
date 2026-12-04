@@ -31,6 +31,9 @@ eframe = { workspace = true, features = ["clipboard", "default_fonts", "links", 
 egui = { workspace = true }
 serde_json = { workspace = true }
 log = { workspace = true }
+# The gate window: the license file's picker (从文件导入许可证…) and the copy label's timer.
+rfd = { workspace = true }
+web-time = { workspace = true }
 
 # The Windows exe icon (build.rs). Gated on the host, so other platforms build neither.
 # `image` decodes the bundled panda the build script's logo.rs scales for the exe.
@@ -38,6 +41,10 @@ log = { workspace = true }
 tiny-skia = { workspace = true }
 embed-resource = "3"
 image = { workspace = true }
+
+# The gate's screenshots: the card drawn headlessly, per state, for the design comparison.
+[dev-dependencies]
+egui_kittest = { workspace = true, features = ["wgpu", "snapshot"] }
 
 # macOS: reads the native title bar's geometry (window buttons, height) so the header can sit in it.
 [target.'cfg(target_os = "macos")'.dependencies]

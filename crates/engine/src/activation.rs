@@ -71,6 +71,8 @@ pub enum ActivationError {
     Mismatch,
     /// The license file could not be written.
     WriteFailed(String),
+    /// The file a user asked to import is not a license this product wrote (or is corrupt).
+    NotALicense(String),
     /// A failure a shipped build cannot reach (the built-in word table is unreadable).
     Internal(String),
 }
@@ -85,6 +87,7 @@ impl ActivationError {
             Self::WrongLength(_) => "wrong-length",
             Self::Mismatch => "mismatch",
             Self::WriteFailed(_) => "write-failed",
+            Self::NotALicense(_) => "not-a-license",
             Self::Internal(_) => "internal",
         }
     }
@@ -99,6 +102,7 @@ impl std::fmt::Display for ActivationError {
             Self::WrongLength(count) => write!(f, "wrong-length: {count}"),
             Self::Mismatch => write!(f, "mismatch"),
             Self::WriteFailed(detail) => write!(f, "write-failed: {detail}"),
+            Self::NotALicense(detail) => write!(f, "not-a-license: {detail}"),
             Self::Internal(detail) => write!(f, "internal: {detail}"),
         }
     }
@@ -128,8 +132,9 @@ pub enum Status {
     Activated { license: License },
     /// A trial with `left_days` days remaining; `not_started` when the license file has not
     /// named a start date yet — the trial begins when the user chooses 先试用, and a not
-    /// started trial does not let the app open.
-    Trial { left_days: i64, not_started: bool },
+    /// started trial does not let the app open. `ends_date` is the trial's last day,
+    /// `YYYY-MM-DD` UTC, for the gate's 试用截至 line.
+    Trial { left_days: i64, not_started: bool, ends_date: Option<String> },
     /// The trial is finished, or the clock was rolled back; no path back from here.
     Expired { clock_anomaly: bool },
     /// No machine identifier could be read: the gate says so and disables activation.
@@ -318,6 +323,47 @@ fn verify_into(code: &str, file: Option<&Path>) -> Result<License, ActivationErr
     Ok(license)
 }
 
+/// Check `code` against this machine without writing anything: the gate's live validation
+/// while the user types (the 激活 button then goes through [`verify`], which writes).
+pub fn check(code: &str) -> Result<(), ActivationError> {
+    check_for(&machine_id()?, code)
+}
+
+/// [`check`] against a named machine (the testable core).
+fn check_for(id: &str, code: &str) -> Result<(), ActivationError> {
+    let expected = activation_indices(machine_indices(id));
+    let typed = code_indices(code)?;
+    (typed == expected).then_some(()).ok_or(ActivationError::Mismatch)
+}
+
+/// Install a license file handed over as a file (the gate's 从文件导入许可证…): it must be a
+/// license this product wrote and it must name this machine's machine code, or nothing is
+/// written. The file on disk is kept as it was; the copy that lands in the settings folder
+/// records this run as the last time the clock was seen.
+pub fn import_license(path: &std::path::Path) -> Result<License, ActivationError> {
+    let id = machine_id()?;
+    let text = std::fs::read_to_string(path).map_err(|error| ActivationError::NotALicense(error.to_string()))?;
+    import_license_into(&id, &text, license_file().as_deref())
+}
+
+/// [`import_license`]'s core against a named machine, a license text and a target file.
+fn import_license_into(id: &str, text: &str, file: Option<&Path>) -> Result<License, ActivationError> {
+    let mut license = parse_license(text).ok_or_else(|| ActivationError::NotALicense("not a RustGIS license file".into()))?;
+    let Some(machine) = license.machine_code.as_deref() else {
+        return Err(ActivationError::NotALicense("the license names no machine code".into()));
+    };
+    if machine != machine_code_for(id)? {
+        return Err(ActivationError::Mismatch);
+    }
+    if license.activation_code.is_none() {
+        return Err(ActivationError::NotALicense("the license names no activation code".into()));
+    }
+    license.trial_start = None;
+    license.last_seen_secs = Some(now_unix_secs());
+    write_license(file, &license)?;
+    Ok(license)
+}
+
 /// Start the 14-day trial (the gate's 先试用 button): today's UTC date becomes the trial
 /// start. A trial already on file, or an activation, is left as it is — there is no path to
 /// extend or reopen a trial.
@@ -397,9 +443,15 @@ fn status_at(file: Option<&Path>) -> Status {
     if left <= 0 {
         return Status::Expired { clock_anomaly: false };
     }
+    // The trial's last day, for the gate's 试用截至 line: the start date plus the allowance.
+    let ends_date = license.trial_start.as_ref().and_then(|start| {
+        let (year, month, day) = parse_date(start)?;
+        let (end_year, end_month, end_day) = utc_days_to_date(date_to_utc_days(year, month, day) + TRIAL_DAYS);
+        Some(format!("{end_year:04}-{end_month:02}-{end_day:02}"))
+    });
     // Not started: no start date on file (and no activation, ruled out above), so the user
     // still chooses between 先试用 and an activation code.
-    Status::Trial { left_days: left, not_started: license.trial_start.is_none() }
+    Status::Trial { left_days: left, not_started: license.trial_start.is_none(), ends_date }
 }
 
 /// Days left of the trial from its start date; `None` when the file names no start (the trial
@@ -752,12 +804,12 @@ mod tests {
     fn a_started_trial_counts_its_days_and_a_finished_one_ends() {
         let file = scratch("trial");
         let _ = write_license(Some(&file), &trial_license(-3, 0));
-        assert_eq!(status_at(Some(&file)), Status::Trial { left_days: 11, not_started: false });
+        assert!(matches!(status_at(Some(&file)), Status::Trial { left_days: 11, not_started: false, ends_date: Some(_) }));
         let _ = write_license(Some(&file), &trial_license(-15, 0));
         assert_eq!(status_at(Some(&file)), Status::Expired { clock_anomaly: false });
         // A trial start in the future clamps to the full allowance, not past it.
         let _ = write_license(Some(&file), &trial_license(30, 0));
-        assert_eq!(status_at(Some(&file)), Status::Trial { left_days: TRIAL_DAYS, not_started: false });
+        assert!(matches!(status_at(Some(&file)), Status::Trial { left_days: TRIAL_DAYS, not_started: false, ends_date: Some(_) }));
         let _ = std::fs::remove_file(&file);
     }
 
@@ -778,7 +830,7 @@ mod tests {
             ..License::default()
         };
         let _ = write_license(Some(&file), &license);
-        assert_eq!(status_at(Some(&file)), Status::Trial { left_days: TRIAL_DAYS, not_started: true });
+        assert_eq!(status_at(Some(&file)), Status::Trial { left_days: TRIAL_DAYS, not_started: true, ends_date: None });
         let _ = std::fs::remove_file(&file);
     }
 
@@ -786,16 +838,16 @@ mod tests {
     fn a_corrupt_file_is_kept_and_judged_as_not_activated() {
         let file = scratch("corrupt");
         std::fs::write(&file, "# zcode\n- 激活码: 山川-河流-湖泊-海洋\n").unwrap();
-        assert_eq!(status_at(Some(&file)), Status::Trial { left_days: TRIAL_DAYS, not_started: true });
+        assert_eq!(status_at(Some(&file)), Status::Trial { left_days: TRIAL_DAYS, not_started: true, ends_date: None });
         assert_eq!(std::fs::read_to_string(&file).unwrap(), "# zcode\n- 激活码: 山川-河流-湖泊-海洋\n");
         let _ = std::fs::remove_file(&file);
     }
 
     #[test]
     fn a_missing_file_judges_as_a_trial_not_yet_started() {
-        assert_eq!(status_at(Some(&scratch("absent"))), Status::Trial { left_days: TRIAL_DAYS, not_started: true });
-        assert!(!Status::Trial { left_days: TRIAL_DAYS, not_started: true }.allowed());
-        assert!(Status::Trial { left_days: 3, not_started: false }.allowed());
+        assert_eq!(status_at(Some(&scratch("absent"))), Status::Trial { left_days: TRIAL_DAYS, not_started: true, ends_date: None });
+        assert!(!Status::Trial { left_days: TRIAL_DAYS, not_started: true, ends_date: None }.allowed());
+        assert!(Status::Trial { left_days: 3, not_started: false, ends_date: Some("2026-12-18".into()) }.allowed());
     }
 
     #[test]
@@ -896,5 +948,88 @@ mod tests {
             matches!(rejected, Err(ActivationError::Mismatch)) || code == typed,
             "the machine code and the activation code differ on this machine"
         );
+        let _ = std::fs::remove_file(&file);
+    }
+
+    /// The gate's live validation: this machine's activation code passes without writing
+    /// anything; a foreign machine's code, a wrong word and a wrong length say why.
+    #[test]
+    fn check_judges_the_code_without_writing() {
+        let id = machine_id().unwrap_or_else(|_| "test-machine-001".to_string());
+        let good = render(activation_indices(machine_indices(&id))).unwrap();
+        check_for(&id, &good).unwrap();
+        // A foreign machine's activation code parses, then mismatches.
+        let foreign = render(activation_indices(machine_indices("another-machine-999"))).unwrap();
+        assert!(matches!(check_for(&id, &foreign), Err(ActivationError::Mismatch)));
+        assert!(matches!(check_for(&id, "河流-森林-坐标"), Err(ActivationError::WrongLength(3))));
+        assert!(matches!(check_for(&id, "河流-森林-坐标-不存在"), Err(ActivationError::BadWord(word)) if word == "不存在"));
+        assert!(matches!(check_for(&id, "  "), Err(ActivationError::InvalidInput)));
+    }
+
+    /// The trial status names the trial's last day, the start plus 14, for the gate's 试用截至
+    /// line.
+    #[test]
+    fn a_running_trial_names_its_last_day() {
+        let file = scratch("ends-date");
+        let license = trial_license(-3, 0);
+        let _ = write_license(Some(&file), &license);
+        let start = license.trial_start.unwrap();
+        let (year, month, day) = parse_date(&start).unwrap();
+        let (end_year, end_month, end_day) = utc_days_to_date(date_to_utc_days(year, month, day) + TRIAL_DAYS);
+        match status_at(Some(&file)) {
+            Status::Trial { ends_date: Some(end), not_started: false, .. } => {
+                assert_eq!(end, format!("{end_year:04}-{end_month:02}-{end_day:02}"));
+            }
+            other => panic!("expected a running trial with an end date, got {other:?}"),
+        }
+        // A not-started trial names no end.
+        let _ = write_license(Some(&file), &License::default());
+        assert!(matches!(status_at(Some(&file)), Status::Trial { ends_date: None, not_started: true, .. }));
+        let _ = std::fs::remove_file(&file);
+    }
+
+    /// The import (从文件导入许可证…): this product's file for this machine lands in the
+    /// target; a foreign machine's file, a foreign product's file and a trial-only file write
+    /// nothing.
+    #[test]
+    fn importing_a_license_checks_the_product_and_the_machine() {
+        let id = machine_id().unwrap_or_else(|_| "test-machine-001".to_string());
+        let code = render(activation_indices(machine_indices(&id))).unwrap();
+        let own = License {
+            activation_code: Some(code),
+            machine_code: Some(machine_code_for(&id).unwrap()),
+            activation_date: Some("2026-12-04".into()),
+            version: Some("0.8.0-fork1".into()),
+            ..License::default()
+        };
+        let hand = scratch("import-hand");
+        let target = scratch("import-target");
+        let _ = write_license(Some(&hand), &own);
+        let text = std::fs::read_to_string(&hand).unwrap();
+        let imported = import_license_into(&id, &text, Some(&target)).unwrap();
+        assert_eq!(imported.activation_code.as_deref(), own.activation_code.as_deref());
+        assert!(imported.trial_start.is_none(), "the import drops a trial start");
+        let back = read_license_file(Some(&target)).unwrap();
+        assert_eq!(back, imported, "the imported file reads back the same");
+        // A foreign machine's file: refused, nothing written.
+        let foreign = License {
+            activation_code: Some("森林-坐标-沙漠-平原".into()),
+            machine_code: Some(machine_code_for("another-machine-999").unwrap()),
+            ..License::default()
+        };
+        let _ = write_license(Some(&hand), &foreign);
+        let text = std::fs::read_to_string(&hand).unwrap();
+        assert!(matches!(import_license_into(&id, &text, Some(&target)), Err(ActivationError::Mismatch)));
+        // Not this product's file at all.
+        assert!(matches!(
+            import_license_into(&id, "# some other product\n- key: value\n", Some(&target)),
+            Err(ActivationError::NotALicense(_))
+        ));
+        // A file with no activation code is not a usable license.
+        let _ = write_license(Some(&hand), &trial_license(-1, 0));
+        let text = std::fs::read_to_string(&hand).unwrap();
+        assert!(matches!(import_license_into(&id, &text, Some(&target)), Err(ActivationError::NotALicense(_))));
+        let _ = std::fs::remove_file(&hand);
+        let _ = std::fs::remove_file(&target);
     }
 }

@@ -6027,7 +6027,7 @@ fn license_panel(app: &mut RustGisApp, ui: &mut Ui) {
         activation::Status::Activated { license } => {
             crate::i18n::fmt("Activated ({date})", &[("date", license.activation_date.as_deref().unwrap_or(""))])
         }
-        activation::Status::Trial { left_days, not_started } => {
+        activation::Status::Trial { left_days, not_started, .. } => {
             if *not_started {
                 crate::i18n::fmt("Trial: {n} days available", &[("n", TRIAL_DAYS_STR)])
             } else {

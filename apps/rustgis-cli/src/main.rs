@@ -378,7 +378,7 @@ fn license(args: &[String]) -> Result<(), String> {
                 license.activation_date.as_deref().map(|d| format!(" on {d}")).unwrap_or_default(),
                 license.version.as_deref().map(|v| format!(" (version {v})")).unwrap_or_default()
             ),
-            activation::Status::Trial { left_days, not_started } => {
+            activation::Status::Trial { left_days, not_started, .. } => {
                 if not_started {
                     out!("trial: not started — {left_days} days available (start it from the app's gate, or activate)")
                 } else {
