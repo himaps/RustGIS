@@ -529,6 +529,13 @@ impl eframe::App for App {
             }
             self.0.ui.titlebar = titlebar;
         }
+        // Windows: the caption is drawn by the app (the header itself), unless the window is full
+        // screen — that draws no caption, and the map may use every pixel.
+        #[cfg(target_os = "windows")]
+        {
+            let fullscreen = ctx.input(|i| i.viewport().fullscreen.unwrap_or(false));
+            self.0.ui.titlebar = (!fullscreen).then_some(rustgis_ui_egui::titlebar_unified::metrics());
+        }
         // Settings that couldn't be read or saved, since the last frame.
         for notice in prefs::take_notices() {
             let text = prefs::text(&notice);
@@ -842,6 +849,15 @@ fn main() -> eframe::Result {
     #[cfg(not(target_os = "macos"))]
     if let Some((size, rgba)) = rustgis_engine::render::logo::rgba(256) {
         viewport = viewport.with_icon(egui::IconData { rgba, width: size, height: size });
+    }
+    // Windows: the app draws its own caption (the 34pt header *is* the title bar; see
+    // chrome::TitlebarMetrics), so the system frame goes. The shadow and rounded corners come from
+    // DWM: an undecorated but resizable window keeps WS_THICKFRAME, so Win11 still rounds it.
+    // `RUSTGIS_UNIFIED_TITLEBAR=0` returns to the system title bar, for support and roll-out.
+    #[cfg(target_os = "windows")]
+    {
+        let unified = std::env::var("RUSTGIS_UNIFIED_TITLEBAR").map(|v| v != "0").unwrap_or(true);
+        viewport = viewport.with_decorations(unified);
     }
     let mut wgpu_options = eframe::WgpuConfiguration::default();
     if let eframe::egui_wgpu::WgpuSetup::CreateNew(setup) = &mut wgpu_options.wgpu_setup {

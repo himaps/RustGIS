@@ -147,8 +147,12 @@ mod tilelegend;
 mod tilt_drape;
 mod tilt_settle;
 mod timebar;
+#[cfg(target_os = "windows")]
+pub mod titlebar_unified;
 mod vertexedit;
 mod webdataui;
+#[cfg(target_os = "windows")]
+pub mod windowbuttons;
 mod widgets;
 mod workspacepanes;
 mod worldviewui;
@@ -8387,6 +8391,10 @@ impl RustGisApp {
                 mapview::show(self, ui);
             });
         }
+        // The undecorated window's own resize border, above every panel (the top band shares the
+        // header's drag region with it: outermost = resize, just inside = drag, as Windows does).
+        #[cfg(target_os = "windows")]
+        titlebar_unified::resize_borders(self, ui.ctx());
         if self.definition_query_count.as_ref().is_some_and(|(pass, _)| *pass != ctx.cumulative_pass_nr()) {
             self.definition_query_count = None;
         }

@@ -37,6 +37,12 @@ pub enum DoubleClick {
 impl TitlebarMetrics {
     /// What to assume before the window system has answered: the usual strip of window buttons.
     pub const FALLBACK: TitlebarMetrics = TitlebarMetrics { left_inset: 80.0, right_inset: 0.0, height: HEADER_HEIGHT, double_click: DoubleClick::Zoom };
+
+    /// Windows: the window has no decorations, so the 34pt header *is* the caption and the three
+    /// buttons take the right end. Double-click always zooms (Windows has no such preference).
+    #[cfg(target_os = "windows")]
+    pub const WINDOWS: TitlebarMetrics =
+        TitlebarMetrics { left_inset: 0.0, right_inset: crate::windowbuttons::STRIP_W, height: HEADER_HEIGHT, double_click: DoubleClick::Zoom };
 }
 
 /// The window command for a double-click on the header; `maximized` is the window's current state.
@@ -63,7 +69,7 @@ pub struct HeaderLayout {
 /// The usual header height, and the least a unified one gets; the title bar size is
 /// `TitlebarMetrics::height`, which the app falls back to this for.
 pub const HEADER_HEIGHT: f32 = 34.0;
-const HEADER_PAD: f32 = 10.0;
+pub(crate) const HEADER_PAD: f32 = 10.0;
 /// How long the status bar names the MCP relay agent's last call beside the client count.
 #[cfg(not(target_arch = "wasm32"))]
 const RELAY_ACTION_SHOWN: std::time::Duration = std::time::Duration::from_secs(10);
@@ -127,10 +133,13 @@ pub fn header(app: &mut RustGisApp, ui: &mut Ui) {
             }
             ui.horizontal_centered(|ui| {
                 ui.spacing_mut().item_spacing = vec2(2.0, 0.0);
+                // A unified Windows title bar keeps its three caption buttons at the right end:
+                // everything else stays left of them.
+                let content_right = full.max.x - layout.right_pad;
                 let separate_search =
-                    full.max.x - ui.cursor().min.x >= COMPACT_SEARCH_WIDTH + TOOLBAR_GAP + crate::widgets::SMALL_ICON_BUTTON_WIDTH;
-                header_branding(ui, app, full.max.x, &t);
-                quick_access(ui, app, full.max.x, separate_search);
+                    content_right - ui.cursor().min.x >= COMPACT_SEARCH_WIDTH + TOOLBAR_GAP + crate::widgets::SMALL_ICON_BUTTON_WIDTH;
+                header_branding(ui, app, content_right, &t);
+                quick_access(ui, app, content_right, separate_search);
                 if !separate_search {
                     return;
                 }
@@ -143,7 +152,7 @@ pub fn header(app: &mut RustGisApp, ui: &mut Ui) {
                 let label = tl!("Command Search");
                 // As egui reads the keys: ⌘ on a Mac, the browser's too (from its user agent).
                 let hint = if ui.ctx().os().is_mac() { "⌘K" } else { "Ctrl+K" };
-                let right = full.max.x;
+                let right = content_right;
                 let room = right - qat_end;
                 let full_w = (text_w(ui, label, regular(12.0)) + text_w(ui, hint, regular(11.0)) + 70.0).clamp(200.0, 260.0);
                 // Room kept for the title next to the search box.
@@ -200,6 +209,12 @@ pub fn header(app: &mut RustGisApp, ui: &mut Ui) {
                     }
                 }
             });
+            // The three caption buttons of a unified Windows title bar, over the reserved strip.
+            // Registered after the drag region and the search box, so they win the pointer.
+            #[cfg(target_os = "windows")]
+            if app.ui.titlebar.is_some() {
+                crate::titlebar_unified::draw_buttons(ui, layout, full, app.ui.dark);
+            }
         });
 }
 
