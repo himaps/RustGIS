@@ -5849,7 +5849,9 @@ pub(crate) fn license_state_text() -> String {
 fn license_panel(app: &mut RustGisApp, ui: &mut Ui) {
     use rustgis_engine::activation;
     let state = license_state_text();
-    big_menu(ui, app, "lock", &state, "The offline license's state on this machine.", move |ui, _app| {
+    // A form menu: clicks inside keep the panel open, which the machine-code pop-up and the
+    // activation entry need (a plain big menu closes on the very click that opens them).
+    big_form_menu(ui, app, "lock", &state, "The offline license's state on this machine.", move |ui, app| {
         // The machine code opens in a small pop-up, to read and to copy (the maintainer turns
         // it into an activation code). The license file's own place stays out of the way.
         let machine = activation::machine_code();
@@ -5867,7 +5869,43 @@ fn license_panel(app: &mut RustGisApp, ui: &mut Ui) {
             }
         });
         ui.label(egui::RichText::new(tl!("Send the machine code to the maintainer to receive an activation code")).weak());
+        // The way in: while this machine is not activated, an activation code can be typed
+        // right here — a running trial opens no gate to come back to.
+        if !matches!(activation::status(), activation::Status::Activated { .. }) {
+            ui.add_space(4.0);
+            ui.separator();
+            let id = egui::Id::unique("license_activation_input");
+            let mut draft = ui.data_mut(|d| d.get_temp::<String>(id).unwrap_or_default());
+            ui.horizontal(|ui| {
+                ui.add(egui::TextEdit::singleline(&mut draft).id(id).hint_text(tl!("Four words, joined by dashes")).desired_width(150.0));
+                if ui.button(tl!("Activate")).clicked() {
+                    match activation::verify(draft.trim()) {
+                        Ok(_) => {
+                            draft.clear();
+                            app.session.notify(tl!("Activated. The license is on this machine."), false);
+                        }
+                        Err(e) => app.session.notify(activation_error_text(&e), true),
+                    }
+                }
+            });
+            ui.data_mut(|d| d.insert_temp(id, draft));
+        }
     });
+}
+
+/// An activation failure, as the panels say it (the gate's wording, minus its internal cases).
+fn activation_error_text(e: &rustgis_engine::activation::ActivationError) -> String {
+    use rustgis_engine::activation::ActivationError as E;
+    match e {
+        E::InvalidInput => tl!("Enter an activation code").to_string(),
+        E::BadWord(word) => crate::i18n::fmt("Not a valid activation word: {word}", &[("word", word)]),
+        E::WrongLength(_) => tl!("The code needs four words; check it and type again").to_string(),
+        E::Mismatch => tl!("The activation code does not match this machine's code").to_string(),
+        E::MachineIdUnavailable => tl!("No machine identifier could be read: retry on a physical machine or a complete system").to_string(),
+        E::WriteFailed(_) => tl!("The license file could not be written: check the settings folder's permissions").to_string(),
+        E::NotALicense(_) => tl!("That file is not a RustGIS license file").to_string(),
+        E::Internal(detail) => detail.clone(),
+    }
 }
 
 /// The trial's full allowance, as a number for `i18n::fmt`.
