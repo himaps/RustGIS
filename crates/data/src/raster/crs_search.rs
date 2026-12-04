@@ -168,8 +168,27 @@ fn rank(e: &Entry, words: &[String], whole: &str) -> Option<(u8, usize)> {
     Some((r, inside))
 }
 
+/// The full-width marks and digits an input method types, as the ASCII ones: a Chinese keyboard's
+/// `EPSG：4490` and `ＥＰＳＧ：４４９０` read as `EPSG:4490`. Every other character is left as it
+/// is: none of these appears in a system's code or name.
+pub fn normalize(text: &str) -> String {
+    text.chars()
+        .map(|c| match c {
+            '：' | '﹕' | '∶' => ':',
+            '／' => '/',
+            '－' | '\u{2010}' | '\u{2011}' | '\u{2013}' | '\u{2014}' => '-',
+            '\u{3000}' | '\u{00A0}' | '\u{2007}' => ' ',
+            '\u{FF10}'..='\u{FF19}' => char::from(b'0' + (c as u32 - 0xFF10) as u8),
+            '\u{FF21}'..='\u{FF3A}' => char::from(b'A' + (c as u32 - 0xFF21) as u8),
+            '\u{FF41}'..='\u{FF5A}' => char::from(b'a' + (c as u32 - 0xFF41) as u8),
+            c => c,
+        })
+        .collect()
+}
+
 /// The text searched for, in lower case, and its words.
 fn query(text: &str) -> (String, Vec<String>) {
+    let text = &normalize(text);
     // No name is longer: a pasted text past it is searched by its start, so a frame stays short.
     let text = text.get(..text.char_indices().nth(200).map_or(text.len(), |(i, _)| i)).unwrap_or(text);
     // `EPSG: 2056` and `epsg : 2056` are one code.
@@ -239,7 +258,7 @@ pub fn lookup(code: &str) -> Option<&'static Found> {
 }
 
 fn lookup_entry(code: &str) -> Option<&'static Entry> {
-    let lower = code.to_ascii_lowercase();
+    let lower = normalize(code).to_ascii_lowercase();
     let mut parts = lower.split(|c: char| c == ':' || c.is_whitespace()).filter(|p| !p.is_empty());
     let found = |key: String| index().get(&key).map(|&i| &entries()[i]);
     match (parts.next(), parts.next(), parts.next()) {
@@ -292,6 +311,18 @@ mod tests {
         assert_eq!(search("4326", false, 1)[0].kind, Kind::Geographic);
         assert!(search("wgs 84", true, 500).iter().all(|f| f.kind == Kind::Projected));
         assert!(!search("4326", true, 500).iter().any(|f| f.code == "EPSG:4326"));
+    }
+
+    #[test]
+    fn full_width_marks_and_digits_read_as_ascii() {
+        // A Chinese input method's full-width colon and digits find the same system as the ASCII
+        // ones, with the colon written tight, spaced, or typed full width all through.
+        for text in ["EPSG：4490", "ＥＰＳＧ：４４９０", "epsg ： 4490"] {
+            assert_eq!(search(text, false, 5)[0].code, "EPSG:4490", "{text}");
+        }
+        assert_eq!(lookup("EPSG：4490").map(|f| f.code.as_str()), Some("EPSG:4490"));
+        // The map's box still offers no geographic system, however the code is typed.
+        assert!(!search("４３２６", true, 500).iter().any(|f| f.code == "EPSG:4326"));
     }
 
     #[test]

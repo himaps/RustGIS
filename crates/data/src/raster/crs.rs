@@ -527,7 +527,10 @@ impl Crs {
     /// VN-2000 system: `VN-2000 / UTM zone 48N` (EPSG:3405), `… 49N` (EPSG:3406) or
     /// `VN-2000 / TM-3` (EPSG:5897, central meridian 105°). A bare `VN-2000` is ambiguous.
     pub fn parse(text: &str) -> Result<Crs, String> {
-        let t = text.trim();
+        // An input method's full-width marks and digits (`EPSG：4490`) read as the ASCII ones,
+        // before any branch: a WKT or PROJ string holds none of them but punctuation.
+        let normalized = super::crs_search::normalize(text.trim());
+        let t = normalized.as_str();
         if t.contains('[') {
             return super::wkt::crs_from_wkt(t);
         }
@@ -2612,6 +2615,15 @@ impl Transformer {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A Chinese input method's full-width colon and digits read as the ASCII ones, in both the
+    /// code and the authority ([`super::Crs::parse`]).
+    #[test]
+    fn parse_reads_full_width_marks() {
+        assert_eq!(Crs::parse("EPSG：4490"), Ok(Crs::Epsg(4490)));
+        assert_eq!(Crs::parse("ＥＰＳＧ：４４９０"), Ok(Crs::Epsg(4490)));
+        assert_eq!(Crs::parse("esri：102033").ok(), esri_crs(102033));
+    }
 
     /// The length of a system's unit, as PROJ 9.9.0 gives its axes' `LENGTHUNIT`
     /// (`projinfo -o WKT2_2019 EPSG:2227`: "US survey foot",0.304800609601219; EPSG:3361: "foot",

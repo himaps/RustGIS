@@ -95,7 +95,9 @@ enum Section {
 /// map its own projections whose names match, then the catalog's, as `offer` allows.
 fn rows(text: &str, recent: &[String], offer: Offer) -> Vec<Row> {
     let map = offer == Offer::Map;
-    let text = text.trim();
+    // An input method's full-width marks and digits (`EPSG：4490`) read as the ASCII ones, here
+    // and in the catalog's own search, which [`crate::crs_search`] normalizes again.
+    let text = &crs_search::normalize(text.trim());
     let words: Vec<String> = text.to_lowercase().split_whitespace().map(str::to_string).collect();
     let matches = |hay: &str| words.iter().all(|w| hay.contains(w.as_str()));
     // A code typed (`2056`, `EPSG:2056`): the recent systems whose code begins with it, or only
@@ -453,6 +455,18 @@ mod tests {
         let begun = rows("303", &recent, Offer::All);
         assert_eq!((begun[0].code.as_str(), begun[0].section), ("EPSG:3031", Section::Recent));
         assert!(!begun.iter().any(|r| r.code == "EPSG:23035" && r.section == Section::Recent));
+    }
+
+    #[test]
+    fn a_code_with_a_full_width_colon_is_found() {
+        // An input method's full-width colon and digits read as the ASCII ones, here as in the
+        // catalog: the code typed comes first, and the recent ones holding its digits don't.
+        let recent = vec!["EPSG:23035".to_string()];
+        let found = rows("EPSG：4490", &recent, Offer::All);
+        assert_eq!(found.first().map(|r| r.code.as_str()), Some("EPSG:4490"));
+        assert!(found.iter().all(|r| r.section != Section::Recent));
+        let typed = rows("ＥＰＳＧ：４４９０", &recent, Offer::All);
+        assert_eq!(typed.first().map(|r| r.code.as_str()), Some("EPSG:4490"));
     }
 
     #[test]
