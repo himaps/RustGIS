@@ -5353,7 +5353,7 @@ No activation code: all features for 14 days; activation is needed when it ends	
 Exit the application	退出应用
 This machine's code	本机机器码
 No machine identifier could be read here.	无法在本机读取机器标识。
-Send the machine code to the maintainer to receive an activation code	把机器码发给维护者，即可换取激活码
+Send the machine code to the maintainer to receive an activation code	把机器码发给维护者，获取激活码
 Enter the activation code	输入激活码
 Four words, separated by dashes	4 个词语，用短横线分隔
 Receive an activation code: send the machine code to license@fangyu.dev and the four words come back	获取激活码：把本机机器码发至 license@fangyu.dev，回传四个词即可激活
@@ -5391,7 +5391,7 @@ The license was removed: the un-started trial is back.	已移除授权：恢复�
 A {n}-day free trial is available	可免费试用 {n} 天
 In trial: {n} days left	试用中 · 剩余 {n} 天
 Not a valid activation word: {word}	不是有效的激活词：{word}
-Try it for {n} days	先试用 {n} 天
+Try it for {n} days	试用 {n} 天
 , enter an activation code any time to turn it into a full license	，随时可填入激活码转为正式授权
 Enter an activation code	请输入激活码
 Four words, hyphen-separated	4 个词语，用短横线分隔
