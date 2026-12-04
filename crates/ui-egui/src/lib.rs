@@ -8652,19 +8652,18 @@ mod language_coverage_tests {
     #[test]
     fn missing_fonts_keep_the_previous_language_and_say_why_once() {
         // The only interface language without the host's bundled faces: Simplified Chinese.
-        for code in ["zh"] {
-            let (mut app, ctx) = without_script_font(code);
-            let mark = app.session.notice_mark();
-            frame(&mut app, &ctx);
-            frame(&mut app, &ctx);
-            assert_eq!(app.lang(), i18n::Lang::EN, "{code}: activated a language with missing glyphs");
-            assert_eq!(app.chosen_lang().code(), code, "preserve the requested preference for retry");
-            let notices = app.session.notices_since(mark);
-            assert_eq!(notices.iter().filter(|n| n.text.contains("The available fonts can't display")).count(), 1, "{code}: {notices:?}");
-            app.run("ui.language", json!({"code": "en"})).unwrap();
-            frame(&mut app, &ctx);
-            assert_eq!(app.lang().code(), "en", "a covered language still activates");
-        }
+        let code = "zh";
+        let (mut app, ctx) = without_script_font(code);
+        let mark = app.session.notice_mark();
+        frame(&mut app, &ctx);
+        frame(&mut app, &ctx);
+        assert_eq!(app.lang(), i18n::Lang::EN, "{code}: activated a language with missing glyphs");
+        assert_eq!(app.chosen_lang().code(), code, "preserve the requested preference for retry");
+        let notices = app.session.notices_since(mark);
+        assert_eq!(notices.iter().filter(|n| n.text.contains("The available fonts can't display")).count(), 1, "{code}: {notices:?}");
+        app.run("ui.language", json!({"code": "en"})).unwrap();
+        frame(&mut app, &ctx);
+        assert_eq!(app.lang().code(), "en", "a covered language still activates");
     }
 
     /// A real English UI widget, rather than a direct missing-font helper call, must ask for

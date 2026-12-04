@@ -6148,7 +6148,7 @@ mod tests {
     /// plain big menu closed on that very click and the pop-up died with it).
     #[test]
     fn the_machine_code_button_opens_its_pop_up() {
-        let mut app = RustGisApp::with_sample();
+        let app = RustGisApp::with_sample();
         let mut installed = false;
         let mut h = egui_kittest::Harness::builder().with_size(egui::vec2(900.0, 900.0)).with_max_steps(64).build_ui_state(
             move |ui, app: &mut RustGisApp| {

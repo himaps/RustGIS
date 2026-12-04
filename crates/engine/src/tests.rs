@@ -389,7 +389,7 @@ fn worldview_swaps_only_untouched_sample_countries() {
     t.clear_history();
     assert!(!t.can_undo());
     assert!(!swap_countries(&mut t, chn, world_view));
-    assert!(!sample::holds_countries(&mut t, chn));
+    assert!(!sample::holds_countries(&t, chn));
 }
 
 #[test]
