@@ -101,8 +101,6 @@ Section "Install"
   ; The user guide, read offline by Help › Learning Resources.
   SetOutPath "$INSTDIR\user-guide"
   File /r "${STAGE}\user-guide\*"
-  SetOutPath "$INSTDIR\activation"
-  File /r "${STAGE}\activation\*"
   SetOutPath "$INSTDIR"
   WriteUninstaller "$INSTDIR\uninstall.exe"
 

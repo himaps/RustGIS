@@ -237,7 +237,8 @@ SPEC
     cp "$root/LICENSE" "$notices" "$app/Contents/Resources/"
     # The user guide, read offline by Help › Learning Resources.
     cp -R "$root/share/user-guide" "$app/Contents/Resources/user-guide"
-    cp -R "$root/share/activation" "$app/Contents/Resources/activation"
+    # The maintainer's activation page is not shipped: it derives activation codes, so it stays
+    # with the maintainer (python scripts/build-activation-tool.py, share/activation locally).
     # Signing: with MACOS_SIGN_IDENTITY (a Developer ID Application identity in the keychain)
     # the app and CLI get a hardened-runtime signature; without it, an ad-hoc one, which
     # Apple Silicon needs to launch anything. With APPLE_API_KEY_PATH, APPLE_API_KEY_ID and
@@ -316,9 +317,9 @@ SPEC
     mkdir -p "$d"
     cp "$bin/rustgis.exe" "$bin/rustgis-cli.exe" "$root/LICENSE" "$notices" "$root/README.md" "$d/"
     sed "s/@VERSION@/$version/g" "$root/packaging/windows/README-portable.txt" > "$d/README.txt"
-    # The user guide, read offline by Help › Learning Resources.
+    # The user guide, read offline by Help › Learning Resources. (The maintainer's activation
+    # page is not shipped: it derives activation codes and stays with the maintainer.)
     cp -R "$root/share/user-guide" "$d/user-guide"
-    cp -R "$root/share/activation" "$d/activation"
     (cd "$work" && 7z a -tzip -bso0 "$dist/$name-portable.zip" "$name")
     fi
 
@@ -329,9 +330,9 @@ SPEC
     s="$work/installer"
     mkdir -p "$s"
     cp "$bin/rustgis.exe" "$bin/rustgis-cli.exe" "$root/LICENSE" "$notices" "$root/packaging/windows/path.ps1" "$s/"
-    # The user guide, read offline by Help › Learning Resources.
+    # The user guide, read offline by Help › Learning Resources. (The maintainer's activation
+    # page is not shipped: it derives activation codes and stays with the maintainer.)
     cp -R "$root/share/user-guide" "$s/user-guide"
-    cp -R "$root/share/activation" "$s/activation"
     "$bin/rustgis-cli.exe" logo "$s/rustgis.ico"
     "$bin/rustgis-cli.exe" logo "$s/sidebar.bmp" --size 128 --canvas 164x314
     "$bin/rustgis-cli.exe" logo "$s/banner.bmp" --size 44 --canvas 493x58 --at 440,7
@@ -381,9 +382,9 @@ SPEC
     m="$work/msix"
     mkdir -p "$m/Assets"
     cp "$bin/rustgis.exe" "$bin/rustgis-cli.exe" "$root/LICENSE" "$notices" "$m/"
-    # The user guide, read offline by Help › Learning Resources.
+    # The user guide, read offline by Help › Learning Resources. (The maintainer's activation
+    # page is not shipped: it derives activation codes and stays with the maintainer.)
     cp -R "$root/share/user-guide" "$m/user-guide"
-    cp -R "$root/share/activation" "$m/activation"
     logo "$m/Assets/Square44x44Logo.png" 44
     logo "$m/Assets/Square150x150Logo.png" 150
     logo "$m/Assets/StoreLogo.png" 50

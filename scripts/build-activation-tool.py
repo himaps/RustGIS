@@ -4,6 +4,9 @@ the single source of truth, crates/engine/activation/vectors.json: the 64-word t
 constants and the golden vectors all come from that one file, so the page's SHA-256 can never
 drift from the client's (spec §2: the table is loaded from one source, one copy in the repo).
 
+The page derives activation codes, so it is for the maintainer only: it is not shipped with
+any installer and `share/activation/` is git-ignored — keep it out of packages and commits.
+
 The page is fully offline: its SHA-256 is a small pure-JS implementation (FIPS 180-4, the
 padding done as ceil((len+9)/64)*64 blocks — the trap the spec's appendix describes), and on
 load it re-derives every golden vector and shows whether each word matches. Regenerate after

@@ -338,14 +338,16 @@ The distribution's offline gate keeps its license in the settings folder
 (`.license.md`, 0600): a 14-day trial starts when you choose 先试用, and an activation code
 — four words of a fixed table, derived from this machine's identifier — opens the app
 permanently. The command line shows the state without the gate
-(`rustgis-cli license status | machine-code | activate <code>`); the Settings tab's
-**License** group shows the machine code and removes the license.
+(`rustgis-cli license status | machine-code | activate <code>`); **Help › License** shows
+the state and this machine's code, and a running trial can be turned into a permanent
+license right there by typing the four words.
 
-The installer also ships the maintainer's offline page, `rustgis-activation-tool.html`
-(`activation/` next to the executable on Windows, `Contents/Resources/activation` in the
-macOS bundle, `/usr/share/rustgis/activation` in the Linux package): it derives the activation
-code from a machine code, byte-identical to the client, and re-checks every golden vector on
-load. Regenerate it after the vector set changes: `python scripts/build-activation-tool.py`.
+The maintainer's offline page, `rustgis-activation-tool.html`, turns a machine code into an
+activation code (byte-identical to the client, re-checking every golden vector on load). It
+is **not shipped with any installer and not in the repository** — it derives activation
+codes, so it stays with the maintainer. Generate it locally when needed:
+`python scripts/build-activation-tool.py` writes it to `share/activation/` (a local,
+git-ignored folder).
 
 ## Settings, data and cache folders
 

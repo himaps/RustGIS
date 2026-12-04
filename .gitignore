@@ -37,3 +37,5 @@ Thumbs.db
 /design
 # 安全扫描历史（插件产物，不入仓）
 /.mimosa
+# 维护者专用激活码生成页（能派生激活码：不随安装包分发、不入仓库）
+/share/activation/
