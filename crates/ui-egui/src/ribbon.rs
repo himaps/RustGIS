@@ -4079,10 +4079,6 @@ fn settings_tab(app: &mut RustGisApp, ui: &mut Ui) {
         language_menu(app, ui);
         worldview_menu(app, ui);
     });
-    // The offline license, behind the desktop's start-up gate (the browser has no license file).
-    if !cfg!(target_arch = "wasm32") {
-        group(ui, "License", |ui| license_panel(app, ui));
-    }
     group(ui, "Start-up", |ui| start_project_menu(app, ui));
     group(ui, "Datum Grids", |ui| {
         let mut on = app.ui.download_grids;
@@ -5825,9 +5821,7 @@ fn language_menu(app: &mut RustGisApp, ui: &mut Ui) {
 pub(crate) fn license_state_text() -> String {
     use rustgis_engine::activation;
     match activation::status() {
-        activation::Status::Activated { license } => {
-            crate::i18n::fmt("Activated ({date})", &[("date", license.activation_date.as_deref().unwrap_or(""))])
-        }
+        activation::Status::Activated { .. } => tl!("Activated").to_string(),
         activation::Status::Trial { left_days, not_started, .. } => {
             if not_started {
                 crate::i18n::fmt("Trial: {n} days available", &[("n", TRIAL_DAYS_STR)])
@@ -5855,19 +5849,32 @@ fn license_panel(app: &mut RustGisApp, ui: &mut Ui) {
         // The machine code opens in a small pop-up, to read and to copy (the maintainer turns
         // it into an activation code). The license file's own place stays out of the way.
         let machine = activation::machine_code();
+        // An explicit open flag over Popup::menu's click toggle: nested inside the panel's own
+        // pop-up, the toggle's open never survived to a frame.
+        let open_id = egui::Id::unique("license_machine_code_open");
+        let mut open = ui.data_mut(|d| d.get_temp::<bool>(open_id).unwrap_or(false));
         let button = ui.button(tl!("Machine code"));
-        egui::Popup::menu(&button).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside).show(|ui| match &machine {
-            Ok(code) => {
-                ui.label(egui::RichText::new(code.as_str()).size(16.0).strong().color(egui::Color32::DARK_BLUE));
-                ui.add_space(4.0);
-                if ui.small_button(tl!("Copy")).clicked() {
-                    ui.ctx().copy_text(code.clone());
-                }
-            }
-            Err(_) => {
-                ui.label(tl!("No machine identifier could be read"));
-            }
-        });
+        if button.clicked() {
+            open = !open;
+        }
+        if open {
+            let mut keep = true;
+            egui::Popup::from_response(&button).open_bool(&mut keep).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside).show(
+                |ui| match &machine {
+                    Ok(code) => {
+                        ui.label(egui::RichText::new(code.as_str()).size(16.0).strong().color(egui::Color32::DARK_BLUE));
+                        ui.add_space(4.0);
+                        if ui.small_button(tl!("Copy")).clicked() {
+                            ui.ctx().copy_text(code.clone());
+                        }
+                    }
+                    Err(_) => {
+                        ui.label(tl!("No machine identifier could be read"));
+                    }
+                },
+            );
+            ui.data_mut(|d| d.insert_temp(open_id, open));
+        }
         ui.label(egui::RichText::new(tl!("Send the machine code to the maintainer to receive an activation code")).weak());
         // The way in: while this machine is not activated, an activation code can be typed
         // right here — a running trial opens no gate to come back to.
@@ -5914,7 +5921,53 @@ const TRIAL_DAYS_STR: &str = "14";
 #[cfg(test)]
 mod tests {
     use super::*;
+    use egui::accesskit::Role;
     use egui_kittest::kittest::Queryable;
+
+    /// Help › License: the panel is a form menu, so clicking its Machine code button opens the
+    /// pop-up with the four words and a Copy, instead of closing the panel around it (the
+    /// plain big menu closed on that very click and the pop-up died with it).
+    #[test]
+    fn the_machine_code_button_opens_its_pop_up() {
+        let mut app = RustGisApp::with_sample();
+        let mut installed = false;
+        let mut h = egui_kittest::Harness::builder().with_size(egui::vec2(900.0, 900.0)).with_max_steps(64).build_ui_state(
+            move |ui, app: &mut RustGisApp| {
+                // The machine code is Chinese: the harness needs the system's CJK face.
+                if !installed {
+                    use rustgis_engine::render::fonts::{CjkRegion, ScriptFont};
+                    let region = CjkRegion::SimplifiedChinese;
+                    let mut extra = Vec::new();
+                    if let Some((bytes, index)) = rustgis_engine::render::fonts::cjk_font(region) {
+                        let mut face = egui::FontData::from_owned(bytes.clone());
+                        face.index = *index;
+                        extra.push(("ribbon-test-cjk".to_owned(), std::sync::Arc::new(face), Some(ScriptFont::Cjk(region))));
+                    }
+                    let current = extra.first().and_then(|(_, _, region)| *region);
+                    crate::theme::install_fonts(ui.ctx(), &extra, current);
+                    installed = true;
+                }
+                group(ui, "License", |ui| license_panel(app, ui));
+            },
+            app,
+        );
+        h.run();
+        // The panel's big button names the state, whichever of the four this machine is in.
+        let anchor = ["Trial", "Activated", "Expired", "No machine identifier"]
+            .into_iter()
+            .find(|word| h.query_by_label_contains(word).is_some())
+            .expect("the panel names its state");
+        h.get_by_label_contains(anchor).click();
+        h.run();
+        eprintln!(
+            "[panel] after open: anchor={anchor} machine-btn={:?} copy={:?}",
+            h.query_by_label_contains("Machine code").is_some(),
+            h.query_by_label_contains("Copy").is_some()
+        );
+        h.get_by_role_and_label(Role::Button, "Machine code").click_accesskit();
+        h.run();
+        assert!(h.query_by_label("Copy").is_some(), "the machine-code pop-up shows the code with a Copy button");
+    }
 
     /// A plugin command's sign-in line says which sign-in, and where to give it when it's missing
     /// (#2378).
