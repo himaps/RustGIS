@@ -333,6 +333,7 @@ fn main() {
             let num = |k: &str| t.get(k).and_then(|v| v.as_f64()).unwrap_or(0.0) as f32;
             harness.state_mut().ui.titlebar = t.is_object().then(|| rustgis_ui_egui::TitlebarMetrics {
                 left_inset: num("left_inset"),
+                right_inset: num("right_inset"),
                 height: num("height"),
                 ..rustgis_ui_egui::TitlebarMetrics::FALLBACK
             });

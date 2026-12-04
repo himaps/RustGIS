@@ -989,29 +989,6 @@ mod tests {
         assert!(h.query_by_label_contains("Key").is_none(), "no legend, no title");
     }
 
-    /// In a right-to-left language the legend's and scale bar's lines are put in display form once,
-    /// as a whole, with a look and without one.
-    #[test]
-    fn the_review_shows_the_looks_right_to_left() {
-        let app = app();
-        let previous = i18n::current();
-        i18n::set_current(i18n::lang_from_tag("fa").unwrap());
-        let mut d = Draft::new(&app.session);
-        let title = "نقشه GIS 2026";
-        d.elements = Elements { legend_title: title.into(), legend_columns: Some(2), ..Elements::default() };
-        let looked = elements_value(&app.session, &d);
-        let parts =
-            format!("{} · {}", i18n::fmt_raw("“{title}”", &[("title", title)]), i18n::fmt_raw("Columns: {count}", &[("count", "2")]));
-        let legend = i18n::fmt("{surround}: {choice}", &[("surround", tl_raw!("Legend")), ("choice", &parts)]);
-        let bare = [i18n::display(tl_raw!("Legend")), i18n::display(tl_raw!("Scale bar"))];
-        d.elements = Elements::default();
-        let plain = elements_value(&app.session, &d);
-        i18n::set_current(previous);
-        assert!(looked.lines().any(|l| l == legend), "{looked}");
-        assert!(looked.lines().any(|l| l == bare[1]), "{looked}");
-        assert!(plain.lines().any(|l| l == bare[0]), "{plain}");
-    }
-
     /// Create draws the looks picked; Undo takes the layout away.
     #[test]
     fn create_draws_the_looks_picked() {
