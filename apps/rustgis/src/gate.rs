@@ -338,7 +338,9 @@ impl GateApp {
                     |ui| {
                         ui.set_min_width(CARD_W);
                         ui.set_max_width(CARD_W);
+                        ui.add_space(20.0);
                         self.card_head(ui);
+                        ui.add_space(20.0);
                         divider(ui, line_soft());
                         self.card_body(ui);
                         self.card_actions(ui);
