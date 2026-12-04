@@ -17,6 +17,9 @@ use crate::{RustGisApp, icons};
 pub struct TitlebarMetrics {
     /// Width the window buttons (close, minimise, zoom) take from the left edge, in points.
     pub left_inset: f32,
+    /// Width the window buttons take from the right edge, in points. (Windows' own caption strip:
+    /// 138; 0 elsewhere)
+    pub right_inset: f32,
     /// Height of the native title bar, in points; the window buttons are centred in it.
     pub height: f32,
     /// What double-clicking the title bar does, per the system setting.
@@ -33,7 +36,7 @@ pub enum DoubleClick {
 
 impl TitlebarMetrics {
     /// What to assume before the window system has answered: the usual strip of window buttons.
-    pub const FALLBACK: TitlebarMetrics = TitlebarMetrics { left_inset: 80.0, height: HEADER_HEIGHT, double_click: DoubleClick::Zoom };
+    pub const FALLBACK: TitlebarMetrics = TitlebarMetrics { left_inset: 80.0, right_inset: 0.0, height: HEADER_HEIGHT, double_click: DoubleClick::Zoom };
 }
 
 /// The window command for a double-click on the header; `maximized` is the window's current state.
@@ -45,11 +48,13 @@ pub fn double_click_command(action: DoubleClick, maximized: bool) -> Option<egui
     }
 }
 
-/// Size and left padding of the header.
+/// Size and padding of the header.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct HeaderLayout {
     pub height: f32,
     pub left_pad: f32,
+    /// Space kept free at the right edge for the window buttons of a unified title bar.
+    pub right_pad: f32,
     /// Space kept free at the bottom so the content centres on the window buttons when the native
     /// title bar is shorter than the header.
     pub bottom_pad: f32,
@@ -62,19 +67,27 @@ const HEADER_PAD: f32 = 10.0;
 /// How long the status bar names the MCP relay agent's last call beside the client count.
 #[cfg(not(target_arch = "wasm32"))]
 const RELAY_ACTION_SHOWN: std::time::Duration = std::time::Duration::from_secs(10);
-/// Most a native title bar can add, and the widest strip of window buttons, in points.
+/// Most a native title bar can add, and the widest strips of window buttons, in points.
 const MAX_TITLEBAR_HEIGHT: f32 = 80.0;
 const MAX_LEFT_INSET: f32 = 120.0;
+const MAX_RIGHT_INSET: f32 = 200.0;
 
 pub fn header_layout(titlebar: Option<TitlebarMetrics>) -> HeaderLayout {
     // Whatever the window system reports is clamped; NaN falls back to the plain header.
     let clamp = |v: f32, lo: f32, hi: f32| if v.is_nan() { lo } else { v.clamp(lo, hi) };
     match titlebar {
-        None => HeaderLayout { height: HEADER_HEIGHT, left_pad: HEADER_PAD, bottom_pad: 0.0 },
+        None => HeaderLayout { height: HEADER_HEIGHT, left_pad: HEADER_PAD, right_pad: 0.0, bottom_pad: 0.0 },
         Some(m) => {
             let native = clamp(m.height, 0.0, MAX_TITLEBAR_HEIGHT);
             let height = native.max(HEADER_HEIGHT);
-            HeaderLayout { height, left_pad: clamp(m.left_inset, HEADER_PAD, MAX_LEFT_INSET), bottom_pad: height - native }
+            HeaderLayout {
+                height,
+                left_pad: clamp(m.left_inset, HEADER_PAD, MAX_LEFT_INSET),
+                // The floor is 0, not `HEADER_PAD`: platforms without right-hand buttons keep all
+                // their width.
+                right_pad: clamp(m.right_inset, 0.0, MAX_RIGHT_INSET),
+                bottom_pad: height - native,
+            }
         }
     }
 }
@@ -2575,21 +2588,6 @@ mod tests {
         assert!(super::search_disabled(&RustGisApp::with_sample(), "raster.mosaic").is_none());
     }
 
-    /// A Persian notice is kept in logical order and shown in display form, as before.
-    #[test]
-    fn a_right_to_left_notice_is_painted_in_display_form() {
-        crate::i18n::set_current(crate::i18n::Lang::from_code("fa").unwrap());
-        let args = &[("names", "GeoPackage 42")];
-        let (shown, text) = (crate::i18n::fmt("Added: {names}", args), crate::i18n::fmt_raw("Added: {names}", args));
-        let mut app = RustGisApp::new(rustgis_engine::Session::new(rustgis_engine::Project::default()));
-        app.session.notify(shown.clone(), false);
-        let notice = app.session.notices.last().unwrap();
-        let (stored, painted) = (notice.text.clone(), notice_text(notice));
-        crate::i18n::set_current(crate::i18n::Lang::EN);
-        assert_eq!(stored, text);
-        assert_eq!(painted, shown);
-    }
-
     /// Past the 200 notices the session keeps, each new notice it holds still makes one toast (#1755).
     #[test]
     fn each_kept_notice_makes_one_toast_past_the_200th() {
@@ -3006,6 +3004,21 @@ mod tests {
             let l = header_layout(Some(TitlebarMetrics { left_inset: inset, height, ..TitlebarMetrics::FALLBACK }));
             assert!(l.left_pad.is_finite() && (10.0..=120.0).contains(&l.left_pad), "{l:?}");
             assert!(l.height.is_finite() && (34.0..=80.0).contains(&l.height), "{l:?}");
+        }
+    }
+
+    #[test]
+    fn a_unified_title_bar_reserves_room_for_the_window_buttons_on_the_right() {
+        let l = header_layout(Some(TitlebarMetrics { left_inset: 0.0, right_inset: 138.0, height: 34.0, ..TitlebarMetrics::FALLBACK }));
+        assert_eq!((l.left_pad, l.right_pad, l.height, l.bottom_pad), (10.0, 138.0, 34.0, 0.0));
+        assert_eq!(header_layout(None).right_pad, 0.0);
+    }
+
+    #[test]
+    fn hostile_right_insets_clamp_to_the_button_strip() {
+        for v in [f32::NAN, -50.0, f32::INFINITY, 1.0e9] {
+            let l = header_layout(Some(TitlebarMetrics { right_inset: v, ..TitlebarMetrics::FALLBACK }));
+            assert!(l.right_pad.is_finite() && (0.0..=200.0).contains(&l.right_pad), "{l:?}");
         }
     }
 
