@@ -141,6 +141,75 @@ jobs:
     with:
       version: ${{ needs.version.outputs.version }}
 
+  # 浏览器版：wasm32 构建（页面里 data-cargo-profile="web" 点名的发布 profile，fat LTO），
+  # trunk 打包成静态站点（含 service worker 预缓存），压成 RustGIS-<版本>-web.zip。
+  # 构建配方与 ci.yml 的 wasm job 一致（wasm32 目标 + 固定校验和的 trunk）。
+  web:
+    name: Web app zip
+    needs: version
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+
+      - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
+        with:
+          targets: wasm32-unknown-unknown
+
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          save-if: false
+
+      # Pinned Trunk release, checksum-verified, as ci.yml and web-deploy.yml install it.
+      - name: Install Trunk
+        run: |
+          set -euo pipefail
+          curl -sSfL -o "$RUNNER_TEMP/trunk.tar.gz" https://github.com/trunk-rs/trunk/releases/download/v0.21.14/trunk-x86_64-unknown-linux-gnu.tar.gz
+          echo "f2b4680cd239693a646a2795e4633c625328d7b2a044fbe749fa3a2fe9e7036b  $RUNNER_TEMP/trunk.tar.gz" | sha256sum -c -
+          mkdir -p "$RUNNER_TEMP/bin" && tar xzf "$RUNNER_TEMP/trunk.tar.gz" -C "$RUNNER_TEMP/bin" trunk
+
+      # index.html 里的 data-cargo-profile="web" 指定发布 profile（fat LTO），不要去掉——
+      # ci.yml 为了打包 dev 构建才把它 sed 掉。
+      - name: Build the web app
+        run: (cd apps/rustgis-web && "$RUNNER_TEMP/bin/trunk" build --locked)
+
+      - name: Write the service worker
+        run: cargo xtask web-pwa dist/web
+
+      - name: Zip the site
+        env:
+          VERSION: ${{ needs.version.outputs.version }}
+        run: |
+          set -euo pipefail
+          cat > dist/web/README.txt <<'NOTES'
+          RustGIS 浏览器版（WebAssembly，PWA）。
+
+          本目录是静态站点：任意静态文件服务器从本目录根路径提供即可打开，例如
+
+              cd RustGIS-web && python3 -m http.server 8080
+
+          然后浏览器访问 http://localhost:8080 。PWA 的 service worker 要求站点根路径，
+          不要放在子路径下提供。
+
+          RustGIS web edition (WebAssembly, a PWA). Serve this folder at a site root with any
+          static file server, then open it in a browser.
+          NOTES
+          (cd dist && zip -q -r "RustGIS-$VERSION-web.zip" web)
+          unzip -t "dist/RustGIS-$VERSION-web.zip" > /dev/null
+          # Grep a captured listing, not a pipe: `unzip -l | grep -q` SIGPIPEs the producer
+          # under pipefail and can fail the step on a first-match exit.
+          listing="$(unzip -l "dist/RustGIS-$VERSION-web.zip")"
+          case "$listing" in
+            *"web/index.html"*) ;;
+            *) echo "$listing"; echo "::error::No index.html in the web zip"; exit 1 ;;
+          esac
+
+      - name: Upload workflow artifact
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: rustgis-web
+          path: dist/RustGIS-*-web.zip
+          if-no-files-found: error
+
   # The packages ship THIRD-PARTY-LICENSES.txt as committed: it must match Cargo.lock and the
   # code and data from other projects listed in xtask/src/notices.rs.
   notices:
@@ -160,7 +229,7 @@ jobs:
 
   checksums:
     name: Checksums
-    needs: [windows, kylin, notices]
+    needs: [windows, kylin, web, notices]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
@@ -173,13 +242,19 @@ jobs:
           name: rustgis-kylin-aarch64
           path: kylin
 
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: rustgis-web
+          path: web
+
       - name: Write SHA256SUMS
         run: |
           set -euo pipefail
-          # The user-facing assets only: the three installers, not the build reports.
+          # The user-facing assets only: the installers and the web zip, not the build reports.
           mkdir -p assets
           cp windows/RustGIS-*-setup.exe windows/RustGIS-*-portable.zip assets/
           cp kylin/RustGIS-*-kylin-v10-sp1-aarch64-glibc2.31-offline.deb assets/
+          cp web/RustGIS-*-web.zip assets/
           (cd assets && sha256sum -- * | tee SHA256SUMS)
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
@@ -207,6 +282,11 @@ jobs:
 
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
+          name: rustgis-web
+          path: assets
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
           name: rustgis-sha256sums
           path: assets
 
@@ -216,16 +296,18 @@ jobs:
           TAG: ${{ github.ref_name }}
         run: |
           set -euo pipefail
-          # The release page carries the three installers and their checksums; the build reports
-          # (glibc scan, closure manifest, per-deb .sha256) stay with the workflow artifacts.
+          # The release page carries the installers, the web zip and their checksums; the build
+          # reports (glibc scan, closure manifest, per-deb .sha256) stay with the workflow
+          # artifacts.
           mkdir -p upload
           cp assets/RustGIS-*-setup.exe assets/RustGIS-*-portable.zip \
-             assets/RustGIS-*-kylin-v10-sp1-aarch64-glibc2.31-offline.deb assets/SHA256SUMS upload/
+             assets/RustGIS-*-kylin-v10-sp1-aarch64-glibc2.31-offline.deb \
+             assets/RustGIS-*-web.zip assets/SHA256SUMS upload/
           # The release object may already exist (created by hand or by a re-pushed tag);
           # the assets attach to it.
           if ! gh release view "$TAG" --repo "$GITHUB_REPOSITORY" > /dev/null 2>&1; then
             gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --target "${GITHUB_SHA}" \
               --title "RustGIS $TAG" \
-              --notes "Windows x64 (NSIS installer) and Kylin V10 SP1 / glibc 2.31 aarch64 (self-contained offline .deb: install with \`sudo dpkg -i\`; missing runtime dependencies fill themselves from the bundled closure - journalctl -u rustgis-deps)."
+              --notes "Windows x64 (NSIS installer), Kylin V10 SP1 / glibc 2.31 aarch64 (self-contained offline .deb: install with \`sudo dpkg -i\`; missing runtime dependencies fill themselves from the bundled closure - journalctl -u rustgis-deps) and the browser app (RustGIS-*-web.zip: unzip and serve the RustGIS-web folder at a site root with any static file server)."
           fi
           gh release upload "$TAG" upload/* --clobber --repo "$GITHUB_REPOSITORY"
