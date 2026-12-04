@@ -333,7 +333,7 @@ mod running {
     /// it, or the folder can't be written), whether the previous run didn't close cleanly, and the
     /// command it was running then, when its marker says.
     pub fn start(dir: Option<&Path>) -> (Result<Marker, NoMarker>, bool, Option<Breadcrumb>) {
-        let none = |why: String| Err(NoMarker { why, other_copy: false });
+        let none = |why: String| Err(NoMarker { why });
         let Some(dir) = dir else { return (none("this computer has no settings folder for RustGIS".into()), false, None) };
         // Readable by this user only: it names the command running and what it worked on.
         let file = std::fs::create_dir_all(dir).and_then(|_| {
@@ -362,7 +362,7 @@ mod running {
             Err(std::fs::TryLockError::WouldBlock) => {
                 log::info!("the run marker is held: another copy of RustGIS is running");
                 let why = "another copy of RustGIS is running, and only the first keeps a recovery copy".into();
-                return (Err(NoMarker { why, other_copy: true }), false, None);
+                return (Err(NoMarker { why }), false, None);
             }
             // The folder can't lock files (some network or FUSE folders): keep the marker unlocked,
             // so unclean exits are still noticed. Without a lock, copies running side by side share
@@ -783,7 +783,6 @@ fn main() -> eframe::Result {
     let mut app = app.with_services(services);
     // The marker, shared from here: what runs is noted in it, start-up commands (a project or file
     // opened) included, so a run that ends without closing says what it was doing.
-    let other_copy = marker.as_ref().is_err_and(|no| no.other_copy);
     // Without a marker an unclean exit isn't noticed, so the report can't say the last run closed.
     let tracked = marker.is_ok();
     let marker: running::Shared = std::sync::Arc::new(std::sync::Mutex::new(marker.ok()));

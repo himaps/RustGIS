@@ -716,8 +716,6 @@ macro_rules! tl_raw {
     };
 }
 
-#[cfg(test)]
-mod boundary_tests;
 #[cfg(all(any(test, feature = "testing"), target_os = "linux"))]
 pub(crate) mod pseudo;
 

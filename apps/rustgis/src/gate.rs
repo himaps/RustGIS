@@ -835,7 +835,7 @@ mod tests {
     use super::*;
 
     /// One state, rendered at the gate window's opening size.
-    fn shot(name: &str, mut app: GateApp) {
+    fn shot(name: &str, app: GateApp) {
         i18n::set_current(i18n::Lang::from_pref("zh"));
         let mut installed = false;
         let mut themed = false;
