@@ -1,17 +1,36 @@
-//! Windows' unified title bar: the metrics the app reports, and the eight-way resize border.
+//! Windows' unified title bar: the metrics the app reports, the band the map tabs take inside the
+//! header, and the eight-way resize border.
 //!
 //! Everything that is *new* lives here, so `chrome::header()` only grows one hook line and the
 //! upstream file stays cheap to rebase.
 
 use egui::Rect;
 
-use crate::chrome::{HeaderLayout, HEADER_PAD, TitlebarMetrics};
-use crate::RustGisApp;
+use crate::chrome::{HEADER_PAD, HeaderLayout, TitlebarMetrics};
+use crate::{RustGisApp, mapview, theme::Tokens};
 
+/// The least width the tab strip is worth drawing: narrower and the tabs would be all arrows.
+/// Below this the header falls back to the old centred title, so nothing ever "half renders".
+pub const MIN_TAB_STRIP: f32 = 180.0;
+/// Gap kept between the tabs and the command search box.
+pub const TAB_SEARCH_GAP: f32 = 8.0;
 /// What Windows reports: no native caption is drawn, so the 34pt header *is* it, and the three
 /// buttons take the right end. Double-click always zooms; Windows has no such preference.
 pub fn metrics() -> TitlebarMetrics {
     TitlebarMetrics::WINDOWS
+}
+
+/// The band the map tabs may use: from the end of the Quick Access Toolbar to just left of the
+/// command search box. `None` when that is too narrow to be useful.
+pub fn tabs_band(full: Rect, qat_end: f32, search_left: f32) -> Option<Rect> {
+    let right = search_left - TAB_SEARCH_GAP;
+    (right - qat_end >= MIN_TAB_STRIP).then(|| Rect::from_min_max(egui::pos2(qat_end, full.min.y), egui::pos2(right, full.max.y)))
+}
+
+/// Draws the map tabs into `band`. The header paints its own background, so this is the map view's
+/// strip without its fill; everything else (drag, overflow arrows, close, context menu) is shared.
+pub fn draw_tabs(app: &mut RustGisApp, ui: &mut egui::Ui, t: &Tokens, band: Rect) {
+    mapview::view_tabs_at(app, ui, t, band);
 }
 
 /// Draws the caption buttons in the band reserved by `layout.right_pad`.
@@ -22,10 +41,7 @@ pub fn draw_buttons(ui: &mut egui::Ui, layout: HeaderLayout, full: Rect, dark: b
     // `full` is the header's content rect; the panel's right margin is HEADER_PAD, so the window's
     // right edge is `full.max.x + HEADER_PAD` — the same expression the drag region uses.
     let right = full.max.x + HEADER_PAD;
-    let area = Rect::from_min_max(
-        egui::pos2(right - layout.right_pad, full.min.y),
-        egui::pos2(right, full.max.y),
-    );
+    let area = Rect::from_min_max(egui::pos2(right - layout.right_pad, full.min.y), egui::pos2(right, full.max.y));
     crate::windowbuttons::show(ui, area, dark);
 }
 
@@ -73,5 +89,29 @@ pub fn resize_borders(app: &RustGisApp, ctx: &egui::Context) {
     });
     if ctx.input(|i| i.pointer.any_pressed()) {
         ctx.send_viewport_cmd(egui::ViewportCommand::BeginResize(dir));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use egui::pos2;
+
+    /// A band `width` wide: `search_left` sits `TAB_SEARCH_GAP` past its right edge.
+    fn band(width: f32) -> Option<Rect> {
+        tabs_band(Rect::from_min_max(pos2(0.0, 0.0), pos2(1480.0, 34.0)), 210.0, 210.0 + width + TAB_SEARCH_GAP)
+    }
+
+    #[test]
+    fn a_narrow_band_is_not_used_at_all() {
+        assert!(band(MIN_TAB_STRIP - 1.0).is_none());
+        assert!(band(MIN_TAB_STRIP + 1.0).is_some());
+    }
+
+    #[test]
+    fn the_band_stops_short_of_the_search_box() {
+        let r = band(400.0).unwrap();
+        assert_eq!(r.min.x, 210.0);
+        assert_eq!(r.max.x, 210.0 + 400.0);
     }
 }

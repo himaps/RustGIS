@@ -36,13 +36,18 @@ pub enum DoubleClick {
 
 impl TitlebarMetrics {
     /// What to assume before the window system has answered: the usual strip of window buttons.
-    pub const FALLBACK: TitlebarMetrics = TitlebarMetrics { left_inset: 80.0, right_inset: 0.0, height: HEADER_HEIGHT, double_click: DoubleClick::Zoom };
+    pub const FALLBACK: TitlebarMetrics =
+        TitlebarMetrics { left_inset: 80.0, right_inset: 0.0, height: HEADER_HEIGHT, double_click: DoubleClick::Zoom };
 
     /// Windows: the window has no decorations, so the 34pt header *is* the caption and the three
     /// buttons take the right end. Double-click always zooms (Windows has no such preference).
     #[cfg(target_os = "windows")]
-    pub const WINDOWS: TitlebarMetrics =
-        TitlebarMetrics { left_inset: 0.0, right_inset: crate::windowbuttons::STRIP_W, height: HEADER_HEIGHT, double_click: DoubleClick::Zoom };
+    pub const WINDOWS: TitlebarMetrics = TitlebarMetrics {
+        left_inset: 0.0,
+        right_inset: crate::windowbuttons::STRIP_W,
+        height: HEADER_HEIGHT,
+        double_click: DoubleClick::Zoom,
+    };
 }
 
 /// The window command for a double-click on the header; `maximized` is the window's current state.
@@ -134,7 +139,9 @@ pub fn header(app: &mut RustGisApp, ui: &mut Ui) {
             ui.horizontal_centered(|ui| {
                 ui.spacing_mut().item_spacing = vec2(2.0, 0.0);
                 // A unified Windows title bar keeps its three caption buttons at the right end:
-                // everything else stays left of them.
+                // everything else stays left of them. The tabs return to the map view when the
+                // band between the toolbar and the search box is too narrow.
+                app.ui.tabs_in_header = false;
                 let content_right = full.max.x - layout.right_pad;
                 let separate_search =
                     content_right - ui.cursor().min.x >= COMPACT_SEARCH_WIDTH + TOOLBAR_GAP + crate::widgets::SMALL_ICON_BUTTON_WIDTH;
@@ -191,20 +198,37 @@ pub fn header(app: &mut RustGisApp, ui: &mut Ui) {
                 if resp.clicked() {
                     app.ui.command_search = Some(String::new());
                 }
+                // The map tabs live between the toolbar and the search box when the band fits (a
+                // unified Windows title bar): drawn after the drag region and the search box, so
+                // they win the pointer where they meet it.
+                #[cfg(target_os = "windows")]
+                if let Some(band) = crate::titlebar_unified::tabs_band(full, qat_end, sr.min.x) {
+                    crate::titlebar_unified::draw_tabs(app, ui, &t, band);
+                    app.ui.tabs_in_header = true;
+                }
                 // Title: centred when it fits, otherwise in the free gap; the map name and then the
-                // project name drop out when there is no room.
-                let title = format!("{}{}", app.session.project.name, if app.session.dirty() { " •" } else { "" });
-                let sub = format!("  —  {}", app.session.map().name);
-                let (title_w, sub_w) = (text_w(ui, &title, semibold(12.5)), text_w(ui, &sub, regular(12.0)));
-                let (a, b) = (qat_end + 8.0, sr.min.x - 16.0);
-                if b > a {
-                    let with_sub = title_w + sub_w <= b - a;
-                    let tw = if with_sub { title_w + sub_w } else { title_w };
-                    if tw <= b - a {
-                        let cx = (full.center().x - tw / 2.0).min(b - tw).max(a);
-                        ui.painter().text(pos2(cx, full.center().y), Align2::LEFT_CENTER, &title, semibold(12.5), t.text);
-                        if with_sub {
-                            ui.painter().text(pos2(cx + title_w, full.center().y), Align2::LEFT_CENTER, &sub, regular(12.0), t.text_dim);
+                // project name drop out when there is no room. With the tabs in the header they
+                // carry the names, and the title stands down (as the prototype's after state does).
+                if !app.ui.tabs_in_header {
+                    let title = format!("{}{}", app.session.project.name, if app.session.dirty() { " •" } else { "" });
+                    let sub = format!("  —  {}", app.session.map().name);
+                    let (title_w, sub_w) = (text_w(ui, &title, semibold(12.5)), text_w(ui, &sub, regular(12.0)));
+                    let (a, b) = (qat_end + 8.0, sr.min.x - 16.0);
+                    if b > a {
+                        let with_sub = title_w + sub_w <= b - a;
+                        let tw = if with_sub { title_w + sub_w } else { title_w };
+                        if tw <= b - a {
+                            let cx = (full.center().x - tw / 2.0).min(b - tw).max(a);
+                            ui.painter().text(pos2(cx, full.center().y), Align2::LEFT_CENTER, &title, semibold(12.5), t.text);
+                            if with_sub {
+                                ui.painter().text(
+                                    pos2(cx + title_w, full.center().y),
+                                    Align2::LEFT_CENTER,
+                                    &sub,
+                                    regular(12.0),
+                                    t.text_dim,
+                                );
+                            }
                         }
                     }
                 }

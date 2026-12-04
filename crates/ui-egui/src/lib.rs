@@ -151,9 +151,9 @@ mod timebar;
 pub mod titlebar_unified;
 mod vertexedit;
 mod webdataui;
+mod widgets;
 #[cfg(target_os = "windows")]
 pub mod windowbuttons;
-mod widgets;
 mod workspacepanes;
 mod worldviewui;
 mod zarrui;
@@ -1250,6 +1250,9 @@ pub struct UiState {
     pub(crate) layout_export_dpi: u32,
     /// The native title bar the header is drawn into; set by the desktop app on macOS.
     pub titlebar: Option<TitlebarMetrics>,
+    /// The map tabs were drawn into the header this frame, so the map view skips its own strip.
+    /// Reset in the header every frame, and set only when the strip fits.
+    pub tabs_in_header: bool,
     /// Saved pane arrangements: (name, left pane, right pane in view, ribbon tab, right panes open).
     pub pane_sets: Vec<(String, Option<LeftPane>, Option<RightPane>, String, Vec<RightPane>)>,
     /// The Layers pane's name filter (#300) and the map it was typed for: another map in view
@@ -1612,6 +1615,7 @@ impl Default for UiState {
             pdf_georeference: true,
             layout_export_dpi: 150,
             titlebar: None,
+            tabs_in_header: false,
             pane_sets: Vec::new(),
             layer_filter: String::new(),
             layer_filter_map: String::new(),

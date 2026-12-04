@@ -32,11 +32,7 @@ pub fn show(ui: &mut Ui, area: Rect, dark: bool) {
     let close_hover = Color32::from_rgb(0xc4, 0x2b, 0x1c);
     let glyph = if dark { Color32::from_rgb(0xea, 0xea, 0xea) } else { Color32::from_rgb(0x1f, 0x1f, 0x1f) };
 
-    let (h_mini, h_zoom, h_close) = (
-        ui.rect_contains_pointer(mini),
-        ui.rect_contains_pointer(zoom),
-        ui.rect_contains_pointer(close),
-    );
+    let (h_mini, h_zoom, h_close) = (ui.rect_contains_pointer(mini), ui.rect_contains_pointer(zoom), ui.rect_contains_pointer(close));
 
     // 1) fills, before the glyphs
     if h_mini {
@@ -52,10 +48,7 @@ pub fn show(ui: &mut Ui, area: Rect, dark: bool) {
 
     // 2) glyphs, painted as lines: × − □ differ by font, Windows' own do not
     let c = mini.center();
-    ui.painter().line_segment(
-        [pos2(c.x - GLYPH / 2.0, c.y), pos2(c.x + GLYPH / 2.0, c.y)],
-        Stroke::new(1.0, glyph),
-    );
+    ui.painter().line_segment([pos2(c.x - GLYPH / 2.0, c.y), pos2(c.x + GLYPH / 2.0, c.y)], Stroke::new(1.0, glyph));
 
     let c = zoom.center();
     if maximized {

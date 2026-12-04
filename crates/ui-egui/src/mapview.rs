@@ -975,8 +975,9 @@ pub fn show(app: &mut RustGisApp, ui: &mut Ui) {
     app.map.follow_project(app.session.opened);
     let t = Tokens::get(ui.ctx());
     crate::modeldesigner::follow_view(app);
-    // A shell with its own interface (the touch interface) switches views itself.
-    if app.chrome.is_none() {
+    // A shell with its own interface (the touch interface) switches views itself; a unified
+    // Windows title bar has the tabs in the header, so the map view skips its own strip.
+    if app.chrome.is_none() && !app.ui.tabs_in_header {
         view_tabs(app, ui, &t);
     }
     app.ui.in_use.drawn(crate::inuse::Pane::View, ui.layer_id(), ui.available_rect_before_wrap());
@@ -5135,9 +5136,17 @@ fn alloc_view_tab(ui: &mut Ui, w: f32) -> Rect {
 /// is always in sight.
 fn view_tabs(app: &mut RustGisApp, ui: &mut Ui, t: &Tokens) {
     let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 30.0), Sense::hover());
-    app.ui.in_use.drawn(crate::inuse::Pane::Tabs, ui.layer_id(), r);
     ui.painter().rect_filled(r, 0.0, t.tab_strip);
     ui.painter().line_segment([pos2(r.min.x, r.max.y - 0.5), pos2(r.max.x, r.max.y - 0.5)], Stroke::new(1.0, t.border));
+    view_tabs_at(app, ui, t, r);
+}
+
+/// The same strip, drawn into `r` — the header's band when the tabs live there (the header paints
+/// its own background, so no fill here); drag, overflow arrows, close and the context menu are
+/// shared with the map view's own strip, and the 26px tab centres in the 34pt header as it does in
+/// the 30px strip.
+pub(crate) fn view_tabs_at(app: &mut RustGisApp, ui: &mut Ui, t: &Tokens, r: Rect) {
+    app.ui.in_use.drawn(crate::inuse::Pane::Tabs, ui.layer_id(), r);
     // The tabs take the strip but the New Map button's room and the gaps around it.
     let room = (r.width() - 6.0 - 4.0 - NEW_TAB_W - 4.0).max(60.0);
     let p = &app.session.project;
