@@ -24,6 +24,11 @@ fi
 if command -v update-desktop-database >/dev/null 2>&1; then
   update-desktop-database /usr/share/applications >/dev/null 2>&1 || true
 fi
+# MIME 数据库必须刷新：不跑它，.rgis 的 MIME 类型（application/x-rustgis-project）不进
+# /usr/share/mime 的缓存，文件管理器认不出 .rgis，也就不显示它的类型图标。
+if command -v update-mime-database >/dev/null 2>&1; then
+  update-mime-database /usr/share/mime >/dev/null 2>&1 || true
+fi
 if command -v gtk-update-icon-cache >/dev/null 2>&1; then
   gtk-update-icon-cache -qf /usr/share/icons/hicolor >/dev/null 2>&1 || true
 fi

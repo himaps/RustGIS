@@ -117,7 +117,8 @@ jobs:
           set -euo pipefail
           mkdir -p payload
           cp target/release/rustgis target/release/rustgis-cli payload/
-          for s in 32 64 128 256 512; do
+          # 16/48 供 MIME 类型图标（文件管理器里 .rgis 的小图）与 hicolor 应用图标共用一套。
+          for s in 16 32 48 64 128 256 512; do
             target/release/rustgis-cli logo "payload/rustgis-$s.png" --size "$s"
           done
 

@@ -53,6 +53,13 @@ for s in 32 64 128 256 512; do
   mkdir -p "$STAGING/usr/share/icons/hicolor/${s}x${s}/apps"
   install -m 0644 "$PAYLOAD/rustgis-${s}.png" "$STAGING/usr/share/icons/hicolor/${s}x${s}/apps/rustgis.png"
 done
+# MIME 类型图标：文件管理器（UKUI 的 peony 等）按 freedesktop 规则到 mimetypes/ 下找以
+# MIME 类型命名的图标（application/x-rustgis-project），找不到就回退到文本/JSON 的通用图标，
+# .rgis 因此显示不出自己的文件类型图标。
+for s in 16 32 48 64 128 256; do
+  mkdir -p "$STAGING/usr/share/icons/hicolor/${s}x${s}/mimetypes"
+  install -m 0644 "$PAYLOAD/rustgis-${s}.png" "$STAGING/usr/share/icons/hicolor/${s}x${s}/mimetypes/application-x-rustgis-project.png"
+done
 install -m 0644 "$REPO_ROOT/LICENSE" "$STAGING/usr/share/doc/rustgis/copyright"
 install -m 0644 "$REPO_ROOT/THIRD-PARTY-LICENSES.txt" "$STAGING/usr/share/doc/rustgis/THIRD-PARTY-LICENSES.txt"
 install -m 0755 "$SCRIPT_DIR/install-deps.sh" "$STAGING/usr/share/rustgis/deps/install-deps.sh"
@@ -148,7 +155,9 @@ assert_entry "应用本体 /usr/bin/rustgis" '\./usr/bin/rustgis$'
 assert_entry "命令行 /usr/bin/rustgis-cli" '\./usr/bin/rustgis-cli$'
 assert_entry "依赖补齐脚本" '\./usr/share/rustgis/deps/install-deps\.sh$'
 assert_entry "桌面文件" '\./usr/share/applications/rustgis\.desktop$'
+assert_entry "MIME 定义" '\./usr/share/mime/packages/rustgis\.xml$'
 assert_entry "hicolor 图标" '\./usr/share/icons/hicolor/256x256/apps/rustgis\.png$'
+assert_entry "MIME 类型图标" '\./usr/share/icons/hicolor/256x256/mimetypes/application-x-rustgis-project\.png$'
 assert_entry "许可证公告" '\./usr/share/doc/rustgis/THIRD-PARTY-LICENSES\.txt$'
 packed_debs=$(printf '%s\n' "$listing" | grep -c '\./usr/share/rustgis/deps/.*\.deb$' || true)
 if [ "$packed_debs" -lt "$deb_count" ]; then

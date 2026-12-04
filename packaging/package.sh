@@ -66,9 +66,34 @@ case "$os" in
       mkdir -p "$p/usr/share/icons/hicolor/${s}x${s}/apps"
       logo "$p/usr/share/icons/hicolor/${s}x${s}/apps/rustgis.png" "$s"
     done
+    # The file type's icon in a file manager: freedesktop looks a MIME type's icon up under
+    # mimetypes/, named after the type (`application/x-rustgis-project`), and falls back to the
+    # generic text icon when none is there.
+    for s in 16 32 48 64 128 256; do
+      mkdir -p "$p/usr/share/icons/hicolor/${s}x${s}/mimetypes"
+      logo "$p/usr/share/icons/hicolor/${s}x${s}/mimetypes/application-x-rustgis-project.png" "$s"
+    done
     install -Dm644 "$root/LICENSE" "$p/usr/share/doc/rustgis/copyright"
     install -Dm644 "$notices" "$p/usr/share/doc/rustgis/THIRD-PARTY-LICENSES.txt"
     mkdir -p "$p/DEBIAN"
+    # The desktop's caches learn the new MIME type and icons as the package installs; each tool
+    # is skipped when the machine lacks it (every command there is allowed to fail).
+    cat > "$p/DEBIAN/postinst" <<'POSTINST'
+#!/bin/sh
+set -e
+if command -v update-desktop-database > /dev/null 2>&1; then update-desktop-database /usr/share/applications > /dev/null 2>&1 || true; fi
+if command -v update-mime-database > /dev/null 2>&1; then update-mime-database /usr/share/mime > /dev/null 2>&1 || true; fi
+if command -v gtk-update-icon-cache > /dev/null 2>&1; then gtk-update-icon-cache -qf /usr/share/icons/hicolor > /dev/null 2>&1 || true; fi
+if command -v xdg-mime > /dev/null 2>&1; then xdg-mime default rustgis.desktop application/x-rustgis-project > /dev/null 2>&1 || true; fi
+POSTINST
+    cat > "$p/DEBIAN/postrm" <<'POSTRM'
+#!/bin/sh
+set -e
+if command -v update-desktop-database > /dev/null 2>&1; then update-desktop-database /usr/share/applications > /dev/null 2>&1 || true; fi
+if command -v update-mime-database > /dev/null 2>&1; then update-mime-database /usr/share/mime > /dev/null 2>&1 || true; fi
+if command -v gtk-update-icon-cache > /dev/null 2>&1; then gtk-update-icon-cache -qf /usr/share/icons/hicolor > /dev/null 2>&1 || true; fi
+POSTRM
+    chmod 755 "$p/DEBIAN/postinst" "$p/DEBIAN/postrm"
     # Libraries the binaries link against, worked out by dpkg-shlibdeps (it wants a
     # debian/control in the working directory). The windowing and GPU libraries are loaded at
     # run time, so they are listed by hand below.
@@ -141,6 +166,7 @@ cp -a "$p/usr" %{buildroot}/
 /usr/share/applications/rustgis.desktop
 /usr/share/mime/packages/rustgis.xml
 /usr/share/icons/hicolor/*/apps/rustgis.png
+/usr/share/icons/hicolor/*/mimetypes/application-x-rustgis-project.png
 %license /usr/share/doc/rustgis/copyright
 %license /usr/share/doc/rustgis/THIRD-PARTY-LICENSES.txt
 SPEC
