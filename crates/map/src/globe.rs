@@ -71,6 +71,11 @@ impl Projection {
         // Build it, not just look it up: a known code whose method has no implementation would
         // otherwise be accepted and drawn in Web Mercator under its own name (opengeos/RustGIS#208).
         crate::projection::Projector::new(s)?;
+        // A definition the projection dialog built: built above, so this app can draw it, and it
+        // is already canonical (no preset id to look up, no code to tidy).
+        if s.starts_with("+proj=") {
+            return Ok(Projection::Custom(s.to_string()));
+        }
         // A local view keeps its centre.
         if s.starts_with("local:") {
             return Ok(Projection::Custom(s.to_string()));

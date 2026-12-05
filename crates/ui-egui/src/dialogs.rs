@@ -3380,65 +3380,95 @@ fn coordinate_system(app: &mut RustGisApp, ui: &mut egui::Ui, t: &Tokens) -> boo
                 });
             });
         });
+        // A system defined from nothing (a method, a datum, parameters): opens the projection
+        // form's own window; its Apply writes the definition into the selection.
+        if ui.button(tl!("Define…")).on_hover_text(tl!("Name a projection and fill in its parameters")).clicked() {
+            app.ui.projform.open = true;
+        }
         ui.separator();
         ui.vertical(|ui| {
             ui.set_width(340.0);
             egui::ScrollArea::vertical().id_salt("crs_details").max_height(pane_h).show(ui, |ui| {
                 preset_fields(app, ui);
+                // Non-preset systems (EPSG codes, custom definitions) get the full parameter
+                // form: the same slot, the same area.
+                crate::projform::inline(app, ui, t);
                 crs_details(ui, &app.dialogs.text, &current, t);
             });
         });
     });
     // The project's system and the first layer's with one of its own, each picked as a row of the
     // list is (Apply draws the map in it), and off with why when a map can't be drawn in it.
-    ui.horizontal_wrapped(|ui| {
-        use rustgis_engine::cmd::navigate::map_projection_for;
-        let project = app.session.project.coordinate_system;
-        let first =
-            app.session.map().layers.iter().find_map(|l| rustgis_engine::cmd::project::layer_system(l).map(|c| (c, l.name.clone())));
-        let offers = [
-            (tl!("Use the project's"), project.ok_or_else(|| tl!("The project has no coordinate system (Project Properties)").to_string())),
-            (
-                tl!("Use the first layer's"),
-                first.map(|(c, _)| c).ok_or_else(|| tl!("No layer of the map has a coordinate system of its own").to_string()),
-            ),
-        ];
-        for (label, crs) in offers {
-            let projection = crs.and_then(|c| map_projection_for(c).map(|p| (c, p)));
-            let r = ui.add_enabled(projection.is_ok(), egui::Button::new(label));
-            let r = match &projection {
-                Ok((c, _)) => r.on_hover_text(c.label()),
-                Err(why) => r.on_disabled_hover_text(why.as_str()),
-            };
-            if r.clicked()
-                && let Ok((_, p)) = projection
-            {
-                app.dialogs.text = p.code();
-                app.dialogs.a.clear();
+    // 应用/取消居中显示。
+    ui.with_layout(egui::Layout::top_down(egui::Align::Center), |ui| {
+        ui.horizontal_wrapped(|ui| {
+            use rustgis_engine::cmd::navigate::map_projection_for;
+            let project = app.session.project.coordinate_system;
+            let first =
+                app.session.map().layers.iter().find_map(|l| rustgis_engine::cmd::project::layer_system(l).map(|c| (c, l.name.clone())));
+            let offers = [
+                (
+                    tl!("Use the project's"),
+                    project.ok_or_else(|| tl!("The project has no coordinate system (Project Properties)").to_string()),
+                ),
+                (
+                    tl!("Use the first layer's"),
+                    first.map(|(c, _)| c).ok_or_else(|| tl!("No layer of the map has a coordinate system of its own").to_string()),
+                ),
+            ];
+            for (label, crs) in offers {
+                let projection = crs.and_then(|c| map_projection_for(c).map(|p| (c, p)));
+                let r = ui.add_enabled(projection.is_ok(), egui::Button::new(label));
+                let r = match &projection {
+                    Ok((c, _)) => r.on_hover_text(c.label()),
+                    Err(why) => r.on_disabled_hover_text(why.as_str()),
+                };
+                if r.clicked()
+                    && let Ok((_, p)) = projection
+                {
+                    app.dialogs.text = p.code();
+                    app.dialogs.a.clear();
+                }
             }
-        }
+        });
     });
     ui.separator();
     let chosen = app.dialogs.text.clone();
     let check = rustgis_engine::map::Projection::from_code(&chosen);
     let same = check.as_ref().is_ok_and(|p| p.code() == current);
     let mut close = false;
-    ui.horizontal(|ui| {
-        let apply = ui.add_enabled(check.is_ok() && !same, egui::Button::new(tl!("Apply"))).clicked();
-        if apply || (enter_applies && check.is_ok() && !same) {
-            match app.run("map.projection", json!({"type": chosen})) {
-                Ok(_) => {
-                    app.remember_crs_if_listed(&chosen);
-                    let _ = app.run("map.zoomFull", Value::Null);
-                    close = true;
+    ui.with_layout(egui::Layout::top_down(egui::Align::Center), |ui| {
+        ui.horizontal(|ui| {
+            let apply = ui.add_enabled(check.is_ok() && !same, egui::Button::new(tl!("Apply"))).clicked();
+            if apply || (enter_applies && check.is_ok() && !same) {
+                match app.run("map.projection", json!({"type": chosen})) {
+                    Ok(_) => {
+                        app.remember_crs_if_listed(&chosen);
+                        let _ = app.run("map.zoomFull", Value::Null);
+                        close = true;
+                    }
+                    Err(e) => app.session.notify(e, true),
                 }
-                Err(e) => app.session.notify(e, true),
             }
-        }
-        if ui.button(tl!("Cancel")).clicked() {
-            close = true;
-        }
+            if ui.button(tl!("Cancel")).clicked() {
+                close = true;
+            }
+        });
     });
+    // 自定义投影定义窗口（Define… 打开）：Apply 把定义写回选中的文本；坐标系面板关闭时窗口一并收起。
+    match crate::projform::dialog(ui.ctx(), &mut app.ui.projform, t) {
+        crate::projform::Action::Apply(definition) => {
+            app.dialogs.text = definition;
+            app.dialogs.a.clear();
+        }
+        crate::projform::Action::Cancel => {
+            app.ui.projform.open = false;
+        }
+        crate::projform::Action::Stay => {}
+    }
+    if close {
+        app.ui.projform.open = false;
+    }
     close
 }
 

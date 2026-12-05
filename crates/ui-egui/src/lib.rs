@@ -77,6 +77,7 @@ mod mapmenu;
 mod mapview;
 mod markerimages;
 mod markerpick;
+pub(crate) mod projform;
 pub use markerpick::{MarkerImage, marker_file_too_large};
 /// The check that every control and line of text on a surface can be reached, for this crate's
 /// tests and, through the `testing` feature, the phone's.
@@ -1210,6 +1211,8 @@ pub struct UiState {
     /// The coordinate systems last chosen in a coordinate system box, the latest first
     /// (`crspicker::RECENT_PREF`).
     pub recent_crs: Vec<String>,
+    /// 自定义坐标系（Define…）的投影定义窗口：类型、基准与参数，Apply 写回选中的定义。
+    pub(crate) projform: projform::Dialog,
     /// Start-up preference: the extent the map opens on, `[minLon, minLat, maxLon, maxLat]`;
     /// `None` for the full extent.
     pub start_extent: Option<[f64; 4]>,
@@ -1517,6 +1520,7 @@ impl Default for UiState {
             start_projection_input: String::new(),
             graticule_crs_input: String::new(),
             recent_crs: Vec::new(),
+            projform: Default::default(),
             start_extent: None,
             start_view: None,
             ribbon_minimized: false,

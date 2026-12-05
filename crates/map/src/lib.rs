@@ -24,6 +24,7 @@ pub mod palette;
 pub mod paths;
 pub mod planets;
 pub mod presentation;
+pub mod proj_form;
 pub mod projection;
 pub mod qgis;
 pub mod raster;

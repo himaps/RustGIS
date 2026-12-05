@@ -333,10 +333,27 @@ pub fn resolve_vn2000_alias(code: &str) -> Option<f64> {
     resolve_vn2000_province(rest)
 }
 
+/// The longest definition the form makes; `Crs::parse` holds data to the same measure.
+pub const MAX_DEFINITION_BYTES: usize = 1024;
+
 /// The PROJ definition and label of a projection code: a preset id, `EPSG:<code>`, `ESRI:<code>`
 /// or `local:lon,lat`.
 pub fn lookup(code: &str) -> Result<(String, String), String> {
     let code = code.trim();
+    // A definition the projection dialog built (`+proj=tmerc +lat_0=0 +lon_0=104.5 …`): taken as
+    // its own text, under a name read off it. Whether this app can draw it is settled next, in
+    // `Projector::new`, which builds every definition before a map uses it.
+    if let Some(rest) = code.strip_prefix("+proj=") {
+        if code.len() > MAX_DEFINITION_BYTES {
+            return Err(format!("a definition is at most {MAX_DEFINITION_BYTES} bytes"));
+        }
+        // `+proj=tmerc+lat_0=0` is one malformed token, not a method and a parameter.
+        let proj = rest.split_whitespace().next().unwrap_or("");
+        if proj.is_empty() || proj.contains(['+', '=']) {
+            return Err(format!("'{code}' is not a definition"));
+        }
+        return Ok((code.to_string(), describe(code)));
+    }
     // `local:lon,lat`: an azimuthal equidistant projection centred on a point (a local scene).
     if let Some(rest) = code.strip_prefix("local:") {
         // Exactly two finite numbers; anything else is refused rather than half-read.
@@ -406,6 +423,24 @@ pub fn lookup(code: &str) -> Result<(String, String), String> {
         return Err(format!("EPSG:{n} is a grid of zones, not a map projection: pick one zone's system"));
     }
     Ok((def.to_string(), format!("EPSG:{n}")))
+}
+
+/// A name read off a definition: `Gauss-Krüger 104.5°E`, `UTM 48N`, `Lambert Conformal Conic`.
+/// The form's own name is not saved in the definition (`Projection::Custom` holds one string),
+/// so the label is worked out from the parameters that are.
+pub fn describe(def: &str) -> String {
+    let param = |k: &str| def.split_whitespace().find_map(|t| t.strip_prefix(&format!("+{k}=")));
+    let deg = |k: &str| param(k).and_then(|v| v.parse::<f64>().ok());
+    let lon = |v: f64| if v >= 0.0 { format!("{v:.4}°E") } else { format!("{:.4}°W", -v) };
+    match param("proj").unwrap_or("") {
+        "tmerc" | "etmerc" => format!("Gauss-Krüger {}", deg("lon_0").map(lon).unwrap_or_else(|| "0°".into())),
+        "utm" => format!("UTM {}{}", param("zone").unwrap_or("?"), if def.split_whitespace().any(|t| t == "+south") { "S" } else { "N" }),
+        "lcc" => "Lambert Conformal Conic".into(),
+        "aea" => "Albers".into(),
+        "merc" => format!("Mercator {}", deg("lon_0").map(lon).unwrap_or_default()),
+        "eqc" => "Equidistant Cylindrical".into(),
+        other => other.to_string(),
+    }
 }
 
 /// The key a map projection's transformer is kept under, for its grid notes: an ESRI code's
