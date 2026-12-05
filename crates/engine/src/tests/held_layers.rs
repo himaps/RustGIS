@@ -196,6 +196,36 @@ fn zooming_on_a_map_in_the_layers_system_frames_its_own_box() {
     centred(&s, &full, "full extent");
 }
 
+/// On the globe, Full Extent over a world-covering layer (a basemap, the built-in countries)
+/// takes the view to China: the globe's own view extent covers a hemisphere at best, so the
+/// flat map's whole-world test can't see it — the layer's longitude/latitude extent decides.
+#[test]
+fn full_extent_on_the_globe_takes_a_world_covering_map_to_china() {
+    let mut s = session(Crs::LonLat);
+    s.view_size = (800.0, 600.0);
+    let mut world = Dataset::new("World", GeometryType::Polygon, vec![Field::new("name", FieldType::Text)]);
+    let ring = vec![
+        Coord::new(-179.0, -60.0),
+        Coord::new(179.0, -60.0),
+        Coord::new(179.0, 70.0),
+        Coord::new(-179.0, 70.0),
+        Coord::new(-179.0, -60.0),
+    ];
+    world.push(Some(Geometry::Polygon(vec![vec![ring]])), vec![Cell::Text("earth".into())]);
+    s.map_mut().add_dataset(world);
+    s.run("map.projection", &json!({"type": "globe"})).unwrap();
+    s.run("map.zoomFull", &json!({})).unwrap();
+    // The fit centres on the padded, Mercator-converted extent (exactly what the flat map's own
+    // Full Extent does), so the expected centre is computed the same way, not as merc(28°).
+    let padded = crate::cmd::navigate::CHINA_HOME.padded(0.06, 1e-6);
+    let expected = s.map().flat().extent(&padded).center();
+    let c = s.map().camera.center;
+    assert!(
+        (c.x - expected.x).abs() < 1e-6 && (c.y - expected.y).abs() < 1e-6,
+        "globe full extent centred {c:?}, expected {expected:?}"
+    );
+}
+
 /// A layer in the map's system with nothing to frame doesn't make another layer, which the map
 /// can't show, look empty: zooming to both says the map can't show it, as zooming to that layer
 /// alone does.

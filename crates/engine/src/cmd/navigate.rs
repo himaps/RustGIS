@@ -336,7 +336,7 @@ pub(crate) fn follow_renamed_map(s: &mut Session, old: &str, new: &str) {
 
 /// China, framed: the home view a map with no place of its own takes, centred on 106° E, 28° N
 /// and holding the mainland and the islands south of it.
-const CHINA_HOME: Extent = Extent::new(73.0, 2.5, 139.0, 53.5);
+pub(crate) const CHINA_HOME: Extent = Extent::new(73.0, 2.5, 139.0, 53.5);
 
 fn zoom_full(s: &mut Session, _: &Value) -> CmdResult {
     let ids = s.shown_layer_ids();
@@ -345,7 +345,20 @@ fn zoom_full(s: &mut Session, _: &Value) -> CmdResult {
         return Ok(Value::Null);
     }
     // Layers that cover the whole world (a basemap alone) frame no place: the home view instead.
-    if super::workspace::view_extent(s).width() >= 300.0 {
+    // On a flat map the view's own extent says so. On the globe a full-world view is one
+    // hemisphere at best, so the view's extent never reaches 300° — the layers' longitude/latitude
+    // extent is read instead, which says world-covering in any projection.
+    let world_covering = if s.map().projection.is_globe() {
+        let m = s.map();
+        let union = ids
+            .iter()
+            .filter_map(|id| m.layer(*id))
+            .fold(rustgis_geom::Extent::EMPTY, |e, l| e.union(&l.extent_of(rustgis_map::ExtentOf::Shown)));
+        !union.is_empty() && union.width() >= 300.0
+    } else {
+        super::workspace::view_extent(s).width() >= 300.0
+    };
+    if world_covering {
         s.zoom_to(&CHINA_HOME);
     }
     Ok(Value::Null)
