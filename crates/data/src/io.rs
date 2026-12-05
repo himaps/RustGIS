@@ -1058,9 +1058,9 @@ pub fn write_bytes_in(ds: &Dataset, ext: &str, crs: Crs) -> Result<(Vec<u8>, usi
     }
     // From the system the dataset holds its coordinates in: as they are when that is `crs`.
     if crs == ds.coord_crs() {
-        return projected_bytes(ds, &ext, crs);
+        return projected_bytes(ds, &ext, crs, None);
     }
-    projected_bytes(&project(ds, crs)?, &ext, crs)
+    projected_bytes(&project(ds, crs)?, &ext, crs, None)
 }
 
 /// [`write_bytes_in`] for an export (named `name` in its notes): a feature with a place `crs`
@@ -1074,7 +1074,7 @@ pub fn write_bytes_noted(
     crs: Crs,
     name: &str,
 ) -> Result<(Vec<u8>, usize, Vec<crate::loss::Note>, rustgis_geom::Extent)> {
-    write_bytes_noted_within(ds, ext, crs, name, &Limit::none())
+    write_bytes_noted_within(ds, ext, crs, name, &Limit::none(), None)
 }
 
 /// [`write_bytes_noted`] within `limit`: the file, and a zipped format's files before they are
@@ -1088,16 +1088,19 @@ pub fn write_bytes_noted_within(
     crs: Crs,
     name: &str,
     limit: &Limit,
+    geojson: Option<&GeoJsonExportOptions>,
 ) -> Result<(Vec<u8>, usize, Vec<crate::loss::Note>, rustgis_geom::Extent)> {
     let ext = ext.to_ascii_lowercase();
+    // A GeoJSON export with a legacy `crs` member holds its system: the member says which one.
+    let holds = holds_a_system(&ext) || (ext == "geojson" && geojson.is_some_and(|o| o.crs_member.is_some()));
     if crs != Crs::LonLat {
-        if !holds_a_system(&ext) {
+        if !holds {
             return Err(DataError::Unsupported(format!(".{ext} in {} (it holds longitude/latitude only)", crs.label())));
         }
         check_projected(&ext, crs)?;
     }
     if crs == ds.coord_crs() {
-        let (bytes, left_out) = projected_bytes_within(ds, &ext, crs, limit)?;
+        let (bytes, left_out) = projected_bytes_within(ds, &ext, crs, limit, geojson)?;
         let notes = shapefile_export_values_notes(ds, &ext, name, crate::progress::check)?;
         return Ok((bytes, left_out, notes, ds.lonlat_extent()));
     }
@@ -1107,7 +1110,7 @@ pub fn write_bytes_noted_within(
             // A layer of no features never looks at Cancel as it is written.
             crate::progress::check()?;
             let tally = Cell::default();
-            let (bytes, left_out) = walked_bytes_within(ds, &ext, crs, Walk::for_export(ds, &to), &tally, limit)?;
+            let (bytes, left_out) = walked_bytes_within(ds, &ext, crs, Walk::for_export(ds, &to), &tally, limit, geojson)?;
             let Tally { unplaced, placed, .. } = tally.get();
             let notes = unplaced_export_note(name, &ds.name, unplaced, crs).into_iter().collect();
             return Ok((bytes, left_out, notes, lonlat_extent_placed(ds, crs, (!to.is_identity()).then_some(placed))));
@@ -1115,7 +1118,7 @@ pub fn write_bytes_noted_within(
         copy_fits(ds, crs, limit)?;
     }
     let (projected, unplaced, placed) = project_leaving_out_placed(ds, crs)?;
-    let (bytes, left_out) = projected_bytes_within(&projected, &ext, crs, limit)?;
+    let (bytes, left_out) = projected_bytes_within(&projected, &ext, crs, limit, geojson)?;
     let notes = unplaced_export_note(name, &ds.name, unplaced, crs)
         .into_iter()
         .chain(shapefile_export_values_notes(&projected, &ext, name, crate::progress::check)?)
@@ -1133,14 +1136,20 @@ fn lonlat_extent_placed(ds: &Dataset, crs: Crs, placed: Option<rustgis_geom::Ext
 }
 
 /// [`write_bytes_in`] for a dataset already in `crs`'s coordinates.
-fn projected_bytes(ds: &Dataset, ext: &str, crs: Crs) -> Result<(Vec<u8>, usize)> {
-    projected_bytes_within(ds, ext, crs, &Limit::none())
+fn projected_bytes(ds: &Dataset, ext: &str, crs: Crs, geojson: Option<&GeoJsonExportOptions>) -> Result<(Vec<u8>, usize)> {
+    projected_bytes_within(ds, ext, crs, &Limit::none(), geojson)
 }
 
 /// [`projected_bytes`] within `limit` ([`write_bytes_noted_within`]).
-fn projected_bytes_within(ds: &Dataset, ext: &str, crs: Crs, limit: &Limit) -> Result<(Vec<u8>, usize)> {
+fn projected_bytes_within(
+    ds: &Dataset,
+    ext: &str,
+    crs: Crs,
+    limit: &Limit,
+    geojson: Option<&GeoJsonExportOptions>,
+) -> Result<(Vec<u8>, usize)> {
     if goes_a_feature_at_a_time(ext) {
-        return walked_bytes_within(ds, ext, crs, Walk::held(ds), &Cell::default(), limit);
+        return walked_bytes_within(ds, ext, crs, Walk::held(ds), &Cell::default(), limit, geojson);
     }
     crate::progress::begin(ds.features.len());
     let mut out = limit.buffer();
@@ -1203,10 +1212,18 @@ fn goes_a_feature_at_a_time(ext: &str) -> bool {
 
 /// [`projected_bytes_within`] for those formats, its features as `walk` gives them, in `crs`'s
 /// coordinates; `tally` counts what the walk met.
-fn walked_bytes_within(ds: &Dataset, ext: &str, crs: Crs, walk: Walk<'_>, tally: &Cell<Tally>, limit: &Limit) -> Result<(Vec<u8>, usize)> {
+fn walked_bytes_within(
+    ds: &Dataset,
+    ext: &str,
+    crs: Crs,
+    walk: Walk<'_>,
+    tally: &Cell<Tally>,
+    limit: &Limit,
+    geojson: Option<&GeoJsonExportOptions>,
+) -> Result<(Vec<u8>, usize)> {
     crate::progress::begin(ds.features.len());
     let mut out = limit.buffer();
-    let made = write_text(ds, ext, walk, tally, name_field(ds), crs, &mut out).and_then(|()| {
+    let made = write_text(ds, ext, walk, tally, name_field(ds), crs, &mut out, geojson).and_then(|()| {
         let file = out.into_inner();
         Ok(match ext {
             "kmz" => crate::zip::write_within(&[("doc.kml".to_string(), file)], limit)?,
@@ -1232,9 +1249,13 @@ fn write_text(
     name_field: Option<usize>,
     crs: Crs,
     out: &mut impl std::io::Write,
+    geojson: Option<&GeoJsonExportOptions>,
 ) -> Result<()> {
     match format {
-        "geojson" | "json" => write_geojson_of(ds, walk.rows(Some(tally)), false, out),
+        "geojson" | "json" => {
+            let default = GeoJsonExportOptions::default();
+            write_geojson_of(ds, walk.rows(Some(tally)), false, out, geojson.unwrap_or(&default))
+        }
         "csv" => write_csv_of(ds, walk.rows(Some(tally)), crs, out),
         "kml" | "kmz" => crate::interop::write_kml_of(ds, walk.rows(Some(tally)), name_field, out),
         "gpx" => {
@@ -1354,7 +1375,7 @@ fn text_format(format: &str) -> &str {
 /// field `name_field`.
 pub fn text_bytes_within(ds: &Dataset, format: &str, name_field: Option<usize>, limit: &Limit) -> Result<Vec<u8>> {
     let mut out = limit.buffer();
-    let made = write_text(ds, text_format(format), Walk::held(ds), &Cell::default(), name_field, Crs::LonLat, &mut out);
+    let made = write_text(ds, text_format(format), Walk::held(ds), &Cell::default(), name_field, Crs::LonLat, &mut out, None);
     limit.whole(made.map(|()| out.into_inner()))
 }
 
@@ -1378,7 +1399,7 @@ pub fn text_bytes_in_lonlat_within(ds: &Dataset, format: &str, name_field: Optio
     crate::progress::check()?;
     let tally = Cell::default();
     let mut out = limit.buffer();
-    let made = write_text(ds, text_format(format), Walk::in_lonlat(ds, &to), &tally, name_field, Crs::LonLat, &mut out);
+    let made = write_text(ds, text_format(format), Walk::in_lonlat(ds, &to), &tally, name_field, Crs::LonLat, &mut out, None);
     let Tally { unplaced, without_geometry, gpx_left_out, .. } = tally.get();
     limit.whole(made.map(|()| LonLatText { bytes: out.into_inner(), unplaced, without_geometry, gpx_left_out }))
 }
@@ -1454,7 +1475,7 @@ pub struct PathWritten {
 /// [`write_bytes_in`]). Refused on a place `crs` can't hold, naming its feature, as it gives no
 /// notes to say it; [`write_path_to`] writes the feature without its geometry instead, and says so.
 pub fn write_path_in(ds: &Dataset, path: &Path, crs: Crs) -> Result<usize> {
-    write_path_as(ds, path, crs, &GpkgTable::default(), false, false).map(|(written, _)| written.left_out)
+    write_path_as(ds, path, crs, &GpkgTable::default(), false, false, None).map(|(written, _)| written.left_out)
 }
 
 /// As [`write_path_in`], a GeoPackage's table placed as `gpkg` says (other formats ignore it):
@@ -1468,19 +1489,25 @@ pub fn write_path_to(
     crs: Crs,
     gpkg: &GpkgTable,
 ) -> Result<(usize, Option<GpkgWritten>, Vec<crate::loss::Note>)> {
-    write_path_as(ds, path, crs, gpkg, true, false).map(|(written, _)| (written.left_out, written.table, written.notes))
+    write_path_as(ds, path, crs, gpkg, true, false, None).map(|(written, _)| (written.left_out, written.table, written.notes))
 }
 
 /// As [`write_path_to`], also reporting declaration changes when a Shapefile is overwritten.
 pub fn write_path_compared(ds: &Dataset, path: &Path, crs: Crs, gpkg: &GpkgTable) -> Result<PathWritten> {
-    write_path_as(ds, path, crs, gpkg, true, true).map(|(written, _)| written)
+    write_path_as(ds, path, crs, gpkg, true, true, None).map(|(written, _)| written)
 }
 
 /// [`write_path_compared`], also giving the dataset's [`Dataset::lonlat_extent`]: taken from the
 /// places converted for the file when it is written in longitude/latitude from another system,
 /// so each is converted once, and otherwise from the dataset after the write.
-pub fn write_path_placed(ds: &Dataset, path: &Path, crs: Crs, gpkg: &GpkgTable) -> Result<(PathWritten, rustgis_geom::Extent)> {
-    let (written, placed) = write_path_as(ds, path, crs, gpkg, true, true)?;
+pub fn write_path_placed(
+    ds: &Dataset,
+    path: &Path,
+    crs: Crs,
+    gpkg: &GpkgTable,
+    geojson: Option<&GeoJsonExportOptions>,
+) -> Result<(PathWritten, rustgis_geom::Extent)> {
+    let (written, placed) = write_path_as(ds, path, crs, gpkg, true, true, geojson)?;
     Ok((written, lonlat_extent_placed(ds, crs, placed)))
 }
 
@@ -1494,8 +1521,10 @@ fn write_path_as(
     gpkg: &GpkgTable,
     leaving_out: bool,
     compare: bool,
+    geojson: Option<&GeoJsonExportOptions>,
 ) -> Result<(PathWritten, Option<rustgis_geom::Extent>)> {
     let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase();
+    let crs_member = geojson.and_then(|o| o.crs_member);
     if crs != Crs::LonLat && PROJECTED_FORMATS.contains(&ext.as_str()) {
         check_projected(&ext, crs)?;
     }
@@ -1551,11 +1580,12 @@ fn write_path_as(
             notes.extend(kept_backups_note(path, &kept).map(crate::loss::Note::plain));
             Ok((PathWritten { left_out, table: None, notes, declaration_changes }, placed))
         }
-        _ if crs != Crs::LonLat && !holds_a_system(&ext) => {
+        _ if crs != Crs::LonLat && !holds_a_system(&ext) && !(ext == "geojson" && crs_member.is_some()) => {
+            // A GeoJSON export with a legacy `crs` member holds its system: the member says which.
             Err(DataError::Unsupported(format!(".{ext} in {} (it holds longitude/latitude only)", crs.label())))
         }
         _ => {
-            let (bytes, left_out) = projected_bytes(ds, &ext, crs)?;
+            let (bytes, left_out) = projected_bytes(ds, &ext, crs, geojson)?;
             let declaration_changes = if compare && ext == "zip" && path.try_exists().unwrap_or(true) {
                 DeclarationChanges::Unavailable
             } else {
@@ -2176,40 +2206,51 @@ pub fn geometry_from_geojson(mut g: &Json) -> Option<Geometry> {
 /// A geometry as a GeoJSON geometry object.
 pub fn geometry_to_geojson(g: &Geometry) -> Json {
     // Making a value can't fail: every key is text.
-    serde_json::to_value(GeoJsonGeometry(g)).unwrap_or_default()
+    serde_json::to_value(GeoJsonGeometry(g, None)).unwrap_or_default()
+}
+
+/// A coordinate rounded to `precision` decimals (`COORDINATE_PRECISION`); `None` leaves it as
+/// it is. The shortest representation of the rounded number has no trailing zeros, which is
+/// what GDAL's option does after rounding.
+fn rounded(v: f64, precision: Option<u8>) -> f64 {
+    precision.map_or(v, |p| {
+        let f = 10f64.powi(i32::from(p));
+        (v * f).round() / f
+    })
 }
 
 /// A geometry as its GeoJSON object serializes, a coordinate at a time: written to a file, no
 /// copy of it is made. Its members are in sorted order, as a [`Json`] object holds them.
-struct GeoJsonGeometry<'a>(&'a Geometry);
+struct GeoJsonGeometry<'a>(&'a Geometry, Option<u8>);
 
 impl Serialize for GeoJsonGeometry<'_> {
     /// A line or polygon of one part is the single kind, any other number the `Multi` one.
     fn serialize<S: Serializer>(&self, s: S) -> std::result::Result<S::Ok, S::Error> {
+        let precision = self.1;
         let mut object = s.serialize_map(Some(2))?;
         let kind = match self.0 {
             Geometry::Point(p) => {
-                object.serialize_entry("coordinates", &[p.x, p.y])?;
+                object.serialize_entry("coordinates", &[rounded(p.x, precision), rounded(p.y, precision)])?;
                 "Point"
             }
             Geometry::MultiPoint(v) => {
-                object.serialize_entry("coordinates", &Positions(v))?;
+                object.serialize_entry("coordinates", &Positions(v, precision))?;
                 "MultiPoint"
             }
             Geometry::Line(parts) if let [only] = parts.as_slice() => {
-                object.serialize_entry("coordinates", &Positions(only))?;
+                object.serialize_entry("coordinates", &Positions(only, precision))?;
                 "LineString"
             }
             Geometry::Line(parts) => {
-                object.serialize_entry("coordinates", &Rings(parts))?;
+                object.serialize_entry("coordinates", &Rings(parts, precision))?;
                 "MultiLineString"
             }
             Geometry::Polygon(polys) if let [only] = polys.as_slice() => {
-                object.serialize_entry("coordinates", &Rings(only))?;
+                object.serialize_entry("coordinates", &Rings(only, precision))?;
                 "Polygon"
             }
             Geometry::Polygon(polys) => {
-                object.serialize_entry("coordinates", &Polygons(polys))?;
+                object.serialize_entry("coordinates", &Polygons(polys, precision))?;
                 "MultiPolygon"
             }
         };
@@ -2218,30 +2259,30 @@ impl Serialize for GeoJsonGeometry<'_> {
     }
 }
 
-/// A line's or ring's positions, `[x, y]` each.
-struct Positions<'a>(&'a [Coord]);
+/// A line's or ring's positions, `[x, y]` each, rounded to the export's precision.
+struct Positions<'a>(&'a [Coord], Option<u8>);
 
 impl Serialize for Positions<'_> {
     fn serialize<S: Serializer>(&self, s: S) -> std::result::Result<S::Ok, S::Error> {
-        s.collect_seq(self.0.iter().map(|c| [c.x, c.y]))
+        s.collect_seq(self.0.iter().map(|c| [rounded(c.x, self.1), rounded(c.y, self.1)]))
     }
 }
 
 /// The lines of a MultiLineString, or the rings of a polygon.
-struct Rings<'a>(&'a [Vec<Coord>]);
+struct Rings<'a>(&'a [Vec<Coord>], Option<u8>);
 
 impl Serialize for Rings<'_> {
     fn serialize<S: Serializer>(&self, s: S) -> std::result::Result<S::Ok, S::Error> {
-        s.collect_seq(self.0.iter().map(|r| Positions(r)))
+        s.collect_seq(self.0.iter().map(|r| Positions(r, self.1)))
     }
 }
 
 /// The polygons of a MultiPolygon.
-struct Polygons<'a>(&'a [Vec<Vec<Coord>>]);
+struct Polygons<'a>(&'a [Vec<Vec<Coord>>], Option<u8>);
 
 impl Serialize for Polygons<'_> {
     fn serialize<S: Serializer>(&self, s: S) -> std::result::Result<S::Ok, S::Error> {
-        s.collect_seq(self.0.iter().map(|p| Rings(p)))
+        s.collect_seq(self.0.iter().map(|p| Rings(p, self.1)))
     }
 }
 
@@ -2826,7 +2867,7 @@ pub fn to_geojson_text(ds: &Dataset) -> Result<String> {
 /// bytes at a time. The features are written as they are walked, so a sink that refuses a write
 /// ([`crate::capped::Limit::file`]) stops it there.
 pub fn write_geojson(ds: &Dataset, out: &mut (impl std::io::Write + ?Sized)) -> Result<()> {
-    write_geojson_of(ds, Walk::held(ds).rows(None), false, out)
+    write_geojson_of(ds, Walk::held(ds).rows(None), false, out, &GeoJsonExportOptions::default())
 }
 
 /// [`write_geojson`] for the copy of `ds` in longitude/latitude
@@ -2846,7 +2887,7 @@ fn geojson_in_lonlat(ds: &Dataset, items: bool, out: &mut (impl std::io::Write +
     let to = ds.lonlat_conversion().map_err(DataError::of_conversion)?;
     crate::progress::check()?;
     let tally = Cell::default();
-    write_geojson_of(ds, Walk::in_lonlat(ds, &to).rows(Some(&tally)), items, out)?;
+    write_geojson_of(ds, Walk::in_lonlat(ds, &to).rows(Some(&tally)), items, out, &GeoJsonExportOptions::default())?;
     Ok(tally.get().unplaced)
 }
 
@@ -2856,8 +2897,10 @@ fn write_geojson_of<'a>(
     rows: impl Iterator<Item = Row<'a>>,
     items: bool,
     out: &mut (impl std::io::Write + ?Sized),
+    opts: &GeoJsonExportOptions,
 ) -> Result<()> {
-    let mut writer = GeoJsonWriter::new(std::io::BufWriter::new(out), &ds.name, &ds.fields)?;
+    let crs_member = (!items).then_some(opts.crs_member).flatten();
+    let mut writer = GeoJsonWriter::with_options(std::io::BufWriter::new(out), &ds.name, &ds.fields, opts, crs_member)?;
     for row in rows {
         writer.write_row(&row)?;
     }
@@ -2869,7 +2912,33 @@ fn write_geojson_of<'a>(
 /// A feature as a GeoJSON Feature, its attributes named by `fields`.
 fn feature_to_geojson(fields: &[Field], feature: &crate::Feature) -> Json {
     // Making a value can't fail: every key is text.
-    serde_json::to_value(GeoJsonFeature { fields, row: &Row::held(feature) }).unwrap_or_default()
+    serde_json::to_value(GeoJsonFeature { fields, row: &Row::held(feature), precision: None, bbox: None }).unwrap_or_default()
+}
+
+/// The GeoJSON export options QGIS's GeoJSON driver exposes (RFC 7946, WRITE_BBOX and
+/// COORDINATE_PRECISION) plus the collection's `name` member. RFC 7946 itself is the caller's
+/// decision — WGS 84 coordinates and no `crs` member are simply `crs_member: None` here, and a
+/// projected system's legacy member is `crs_member: Some(epsg)` with the coordinates as held.
+#[derive(Clone, Debug)]
+pub struct GeoJsonExportOptions {
+    /// COORDINATE_PRECISION: round every coordinate to this many decimals; the shortest
+    /// representation of the rounded number has no trailing zeros. `None` writes them as they
+    /// are, which is the driver's own default of full precision.
+    pub precision: Option<u8>,
+    /// WRITE_BBOX: a `bbox` member on the collection and on every feature.
+    pub bbox: bool,
+    /// The EPSG code of the legacy `crs` member, when the coordinates are not WGS 84 and
+    /// RFC 7946 compliance is off.
+    pub crs_member: Option<u32>,
+    /// The collection's `name` member (the layer's name), written by default.
+    pub name: bool,
+}
+
+impl Default for GeoJsonExportOptions {
+    /// WGS 84 at full precision, no bbox, the name member on: the driver's own defaults.
+    fn default() -> Self {
+        GeoJsonExportOptions { precision: None, bbox: false, crs_member: None, name: true }
+    }
 }
 
 /// [`feature_to_geojson`]'s object as it serializes, from the row itself: its geometry and text
@@ -2879,6 +2948,10 @@ fn feature_to_geojson(fields: &[Field], feature: &crate::Feature) -> Json {
 struct GeoJsonFeature<'a> {
     fields: &'a [Field],
     row: &'a Row<'a>,
+    /// COORDINATE_PRECISION: `None` writes the coordinates as they are.
+    precision: Option<u8>,
+    /// WRITE_BBOX: this feature's `bbox` member, from its geometry.
+    bbox: Option<[f64; 4]>,
 }
 
 impl Serialize for GeoJsonFeature<'_> {
@@ -2888,8 +2961,13 @@ impl Serialize for GeoJsonFeature<'_> {
         // By name, in order; of two fields with one name, the last one's value.
         let properties: BTreeMap<&str, Property> =
             self.fields.iter().zip(f.attrs).map(|(field, v)| (field.name.as_str(), Property(v))).collect();
-        let mut object = s.serialize_map(Some(4))?;
-        object.serialize_entry("geometry", &f.geometry.as_deref().map(GeoJsonGeometry))?;
+        let entries = 4 + usize::from(self.bbox.is_some());
+        let mut object = s.serialize_map(Some(entries))?;
+        if let Some(b) = self.bbox {
+            let b = b.map(|v| rounded(v, self.precision));
+            object.serialize_entry("bbox", &[b[0], b[1], b[2], b[3]])?;
+        }
+        object.serialize_entry("geometry", &f.geometry.as_deref().map(|g| GeoJsonGeometry(g, self.precision)))?;
         object.serialize_entry("id", &f.id)?;
         object.serialize_entry("properties", &properties)?;
         object.serialize_entry("type", "Feature")?;
@@ -2922,15 +3000,38 @@ pub(crate) struct GeoJsonWriter<W: std::io::Write> {
     out: W,
     fields: Vec<Field>,
     first: bool,
+    opts: GeoJsonExportOptions,
+    /// The collection's `bbox`, accumulated over the features written (WRITE_BBOX).
+    bbox: rustgis_geom::Extent,
 }
 
 impl<W: std::io::Write> GeoJsonWriter<W> {
-    /// Starts the collection named `name`, its features' attributes named by `fields`.
-    pub(crate) fn new(mut out: W, name: &str, fields: &[Field]) -> Result<Self> {
-        out.write_all(br#"{"type":"FeatureCollection","name":"#)?;
-        serde_json::to_writer(&mut out, name).map_err(|e| DataError::Format(e.to_string()))?;
+    /// Starts the collection named `name`, its features' attributes named by `fields`, with the
+    /// default options ([`GeoJsonExportOptions::default`]).
+    pub(crate) fn new(out: W, name: &str, fields: &[Field]) -> Result<Self> {
+        Self::with_options(out, name, fields, &GeoJsonExportOptions::default(), None)
+    }
+
+    /// Starts the collection named `name` (when [`GeoJsonExportOptions::name`]), with the legacy
+    /// `crs` member of `crs_member` when there is one, and its features' attributes named by
+    /// `fields`, written with `opts`.
+    pub(crate) fn with_options(
+        mut out: W,
+        name: &str,
+        fields: &[Field],
+        opts: &GeoJsonExportOptions,
+        crs_member: Option<u32>,
+    ) -> Result<Self> {
+        out.write_all(br#"{"type":"FeatureCollection""#)?;
+        if opts.name {
+            out.write_all(br#","name":"#)?;
+            serde_json::to_writer(&mut out, name).map_err(|e| DataError::Format(e.to_string()))?;
+        }
+        if let Some(epsg) = crs_member {
+            out.write_all(format!(r#","crs":{{"type":"name","properties":{{"name":"urn:ogc:def:crs:EPSG::{epsg}"}}}}"#).as_bytes())?;
+        }
         out.write_all(br#","features":["#)?;
-        Ok(GeoJsonWriter { out, fields: fields.to_vec(), first: true })
+        Ok(GeoJsonWriter { out, fields: fields.to_vec(), first: true, opts: opts.clone(), bbox: rustgis_geom::Extent::EMPTY })
     }
 
     /// Writes the next features.
@@ -2944,12 +3045,27 @@ impl<W: std::io::Write> GeoJsonWriter<W> {
         if !std::mem::take(&mut self.first) {
             self.out.write_all(b",")?;
         }
-        let feature = GeoJsonFeature { fields: &self.fields, row };
+        let extent = self.opts.bbox.then(|| row.geometry.as_deref().map(|g| g.extent())).flatten();
+        if let Some(e) = extent {
+            self.bbox = self.bbox.union(&e);
+        }
+        let bbox = extent.map(|e| [e.min_x, e.min_y, e.max_x, e.max_y]);
+        let feature = GeoJsonFeature { fields: &self.fields, row, precision: self.opts.precision, bbox };
         serde_json::to_writer(&mut self.out, &feature).map_err(|e| DataError::Format(e.to_string()))
     }
 
     /// Closes the collection and gives the writer back.
     pub(crate) fn finish(mut self) -> Result<W> {
+        if self.opts.bbox && !self.bbox.is_empty() {
+            let b = [
+                rounded(self.bbox.min_x, self.opts.precision),
+                rounded(self.bbox.min_y, self.opts.precision),
+                rounded(self.bbox.max_x, self.opts.precision),
+                rounded(self.bbox.max_y, self.opts.precision),
+            ];
+            self.out.write_all(format!(r#"],"bbox":[{},{},{},{}]}}"#, b[0], b[1], b[2], b[3]).as_bytes())?;
+            return Ok(self.out);
+        }
         self.out.write_all(b"]}")?;
         Ok(self.out)
     }
@@ -7440,6 +7556,55 @@ pub(crate) fn group_rings(rings: Vec<(Vec<Coord>, bool)>) -> Geometry {
 mod tests {
     use super::*;
     use std::io::Write;
+
+    /// The GeoJSON export options do what the QGIS driver's three layer options say:
+    /// COORDINATE_PRECISION rounds and strips trailing zeros, WRITE_BBOX writes a bbox on the
+    /// collection and every feature, and a projected system writes a legacy crs member instead
+    /// of WGS 84's absence of one. The defaults are byte-for-byte the previous output.
+    #[test]
+    fn geojson_export_options_apply_precision_bbox_and_crs() {
+        let mut ds = Dataset::new("L", GeometryType::Point, vec![Field::new("name", FieldType::Text)]);
+        ds.push(Some(Geometry::Point(Coord::new(116.9123456789, 39.9876543211))), vec![Value::Text("a".into())]);
+
+        let mut out = Vec::new();
+        write_geojson(&ds, &mut out).unwrap();
+        let plain = String::from_utf8(out).unwrap();
+        eprintln!("plain: {plain}");
+        assert!(plain.contains("[116.9123456789,39.9876543211]"), "{plain}");
+        assert!(!plain.contains("bbox"));
+        assert!(plain.contains("\"name\":\"L\""), "{plain}");
+
+        let mut out = Vec::new();
+        write_geojson_of(
+            &ds,
+            Walk::held(&ds).rows(None),
+            false,
+            &mut out,
+            &GeoJsonExportOptions { precision: Some(5), bbox: true, ..Default::default() },
+        )
+        .unwrap();
+        let text = String::from_utf8(out).unwrap();
+        assert!(text.contains("[116.91235,39.98765]"), "{text}");
+        // One feature: its own bbox member, then the collection's after the features.
+        assert!(text.contains("\"bbox\":[116.91235,39.98765,116.91235,39.98765],\"geometry\""), "{text}");
+        assert!(text.contains("\"type\":\"Feature\"}],\"bbox\":[116.91235,39.98765,116.91235,39.98765]}"), "{text}");
+
+        // A projected system with RFC 7946 off writes its legacy crs member, in its own system.
+        let mut held = ds.clone();
+        held.hold_in(Crs::parse("EPSG:32650").unwrap()).unwrap();
+        let mut out = Vec::new();
+        write_geojson_of(
+            &held,
+            Walk::held(&held).rows(None),
+            false,
+            &mut out,
+            &GeoJsonExportOptions { crs_member: Some(32650), ..Default::default() },
+        )
+        .unwrap();
+        let text = String::from_utf8(out).unwrap();
+        assert!(text.contains(r#""crs":{"type":"name","properties":{"name":"urn:ogc:def:crs:EPSG::32650"}}"#), "{text}");
+        assert!(!text.contains("[116.91"), "{text}: the coordinates stay in the projected system");
+    }
 
     /// CSV and WKT CSV share header protection, including collisions with an existing guarded name.
     #[test]

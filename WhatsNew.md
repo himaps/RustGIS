@@ -170,6 +170,17 @@ fork 在同步中保持自身语义（语言包裁回双语言、移除上游新
 - 激活工具页面重设计并落位 `design/√注册与激活设计/`（见 v0.9.0-fork2 的详细说明；此版
   本之前该页仍在旧样式与旧位置）。
 
+### 数据 · GeoJSON 导出对齐 QGIS
+
+- 导出要素（GeoJSON）新增 QGIS 驱动的三个图层选项：**RFC 7946**（默认开：WGS 84、无
+  `crs` 成员；关闭后写旧式 `crs` 成员并遵循 `crs` 参数在投影坐标系下导出）、
+  **COORDINATE_PRECISION**（0–15 位小数，舍入后去尾随零；RFC 7946 下默认 7，否则 15）、
+  **WRITE_BBOX**（要素集与每个要素写 `bbox` 外包框），外加要素集 `name` 成员开关——
+  即 QGIS 为 GeoJSON 暴露的全部图层选项，再加本产品的扩展位。
+- Export Features 对话框按 QGIS 的分组顺序显示该图层选项组；命令行与脚本经
+  `share.exportLayer` 的 `rfc7946` / `coordinatePrecision` / `writeBbox` / `nameMember`
+  参数使用同一能力。
+
 ---
 
 *本文由维护者按提交史整理；提交哈希以仓库为准。*

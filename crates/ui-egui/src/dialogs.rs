@@ -103,6 +103,12 @@ pub struct Dialogs {
     /// The layer Export Features was opened on (its id and instance), exported whatever is
     /// selected while the dialog stays open.
     pub export_layer: Option<(u32, u64)>,
+    /// Export Features' GeoJSON layer options (the QGIS driver's RFC 7946, WRITE_BBOX and
+    /// COORDINATE_PRECISION, plus the collection's name member).
+    pub export_rfc7946: bool,
+    pub export_precision: u32,
+    pub export_bbox: bool,
+    pub export_name_member: bool,
     /// The standalone table picked in Export Table (its id and instance), refused once those
     /// contents are gone: ids are reused by other projects.
     pub export_table: Option<(u32, u64)>,
@@ -323,6 +329,11 @@ impl Dialogs {
                 self.export_layer = active.map(|l| (l.id, l.instance_id()));
                 // The GeoPackage table's name.
                 self.text = active.map(|l| l.name.clone()).unwrap_or_default();
+                // The GeoJSON layer options (QGIS's driver defaults: RFC 7946 on).
+                self.export_rfc7946 = true;
+                self.export_precision = 7;
+                self.export_bbox = true;
+                self.export_name_member = true;
             }
             // The active layer when it is from PostGIS, else the first that is.
             "pgSave" | "pgDiscard" => {
@@ -1249,6 +1260,24 @@ fn export_data(app: &mut RustGisApp, ui: &mut egui::Ui, table: bool) -> bool {
     if app.dialogs.mode == "shp" && web {
         ui.label(egui::RichText::new(tl!("The Shapefile's files download as one zip.")).small().weak());
     }
+    // The GeoJSON layer options, in QGIS's driver order (RFC 7946, coordinate precision, bbox).
+    if app.dialogs.mode == "geojson" && !table {
+        ui.separator();
+        ui.label(egui::RichText::new(tl!("Layer options — GeoJSON")).strong().small());
+        ui.checkbox(&mut app.dialogs.export_rfc7946, tl!("RFC 7946 (WGS 84, no crs member)"));
+        ui.horizontal(|ui| {
+            let precision_label = ui.label(tl!("Coordinate precision"));
+            ui.add(egui::DragValue::new(&mut app.dialogs.export_precision).range(0..=15).suffix(if app.dialogs.export_rfc7946 {
+                " (RFC 7946: 7)"
+            } else {
+                ""
+            }))
+            .labelled_by(precision_label.id);
+            ui.label(egui::RichText::new(tl!("0–15 digits per coordinate")).small().weak());
+        });
+        ui.checkbox(&mut app.dialogs.export_bbox, tl!("Write a bbox member (WRITE_BBOX)"));
+        ui.checkbox(&mut app.dialogs.export_name_member, tl!("Write the collection's name member"));
+    }
     let into_existing = app.dialogs.mode == "gpkg" && !web && !matches!(app.dialogs.gpkg_mode, "" | "newFile");
     if into_existing {
         ui.label(egui::RichText::new(tl!("Pick the GeoPackage next. Its other tables are kept.")).small().weak());
@@ -1267,6 +1296,12 @@ fn export_data(app: &mut RustGisApp, ui: &mut egui::Ui, table: bool) -> bool {
         if into_existing {
             p["mode"] = json!(app.dialogs.gpkg_mode);
             p["tableName"] = json!(app.dialogs.text);
+        }
+        if app.dialogs.mode == "geojson" && !table {
+            p["rfc7946"] = json!(app.dialogs.export_rfc7946);
+            p["coordinatePrecision"] = json!(app.dialogs.export_precision);
+            p["writeBbox"] = json!(app.dialogs.export_bbox);
+            p["nameMember"] = json!(app.dialogs.export_name_member);
         }
         app.run(command, p).map(|_| ())
     })

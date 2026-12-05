@@ -64,7 +64,7 @@ pub fn commands() -> Vec<C> {
         C::new("share.exportLayer", "Export Features", "Publish › Output", |s, p| super::exports::write_here(s, p, "share.exportLayer")).inputs(layer_inputs).roles(&[]).effects(crate::policy::Effects::NONE.with(crate::policy::Effect::Files))
             .view()
             .when(need_layer)
-            .params(r#"{"layer"?, "path": "*.geojson|*.csv|*.fgb|*.gpkg|*.parquet|*.shp|*.zip|*.kml|*.kmz|*.gpx", "crs"?: "EPSG:… (or WKT) for a GeoPackage, Shapefile or FlatGeobuf, EPSG:… for a GeoParquet (default: the system the layer was read in, else EPSG:4326), or for a CSV's coordinate columns, x and y in a projected one (default: EPSG:4326)", "mode"?: "newFile (default: refuses an existing file) | addTable | replaceTable, for a GeoPackage", "tableName"?: "the GeoPackage table (default: the layer's name)"} Applies the layer's definition query and reports how many features it leaves out."#),
+            .params(r#"{"layer"?, "path": "*.geojson|*.csv|*.fgb|*.gpkg|*.parquet|*.shp|*.zip|*.kml|*.kmz|*.gpx", "crs"?: "EPSG:… (or WKT) for a GeoPackage, Shapefile or FlatGeobuf, EPSG:… for a GeoParquet (default: the system the layer was read in, else EPSG:4326), or for a CSV's coordinate columns, x and y in a projected one (default: EPSG:4326)", "mode"?: "newFile (default: refuses an existing file) | addTable | replaceTable, for a GeoPackage", "tableName"?: "the GeoPackage table (default: the layer's name)", "rfc7946"?: "bool, GeoJSON: RFC 7946 compliance (default on): WGS 84, no crs member; turning it off writes a legacy crs member and honors crs", "coordinatePrecision"?: "integer 0-15, GeoJSON: digits per coordinate, trailing zeros stripped (default: 7 under RFC 7946, else 15)", "writeBbox"?: "bool, GeoJSON (default on): a bbox member on the collection and every feature", "nameMember"?: "bool, GeoJSON (default on): the collection's name member"} Applies the layer's definition query and reports how many features it leaves out."#),
         C::new("share.exportTable", "Export Table", "Publish › Output", |s, p| super::exports::write_here(s, p, "share.exportTable")).roles(&[]).effects(crate::policy::Effects::NONE.with(crate::policy::Effect::Files))
         .params(
             r#"{"table": name|id (a standalone table), "path": "*.geojson|*.csv|*.fgb|*.gpkg|*.parquet|*.shp|*.zip|*.kml|*.kmz|*.gpx", "mode"?: "newFile (default: refuses an existing file) | addTable | replaceTable, for a GeoPackage", "tableName"?: "the GeoPackage table (default: the table's name)", "sort"?: [{"field": name, "descending"?: false}], "limit"?: "nonnegative integer: keep the first N rows after sorting"}"#,
@@ -782,6 +782,29 @@ pub(crate) fn layer_work(s: &Session, p: &Value) -> Result<Work, String> {
     // Checked now, so a bad table option is refused before the export starts.
     let ext = Path::new(&path).extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase();
     let gpkg = gpkg_table(p, &ext)?;
+    // The GeoJSON export options (QGIS's GeoJSON driver's three layer options, plus the
+    // collection's name member). Defaults follow the driver: RFC 7946 on (WGS 84, precision 7),
+    // bbox on, the name member on.
+    let geojson = (ext == "geojson")
+        .then(|| -> Result<rustgis_data::io::GeoJsonExportOptions, String> {
+            let rfc7946 = p.get("rfc7946").and_then(Value::as_bool).unwrap_or(true);
+            let precision = match p.get("coordinatePrecision").and_then(Value::as_u64) {
+                Some(v) if v > 15 => return Err("coordinatePrecision is 0–15".into()),
+                v => v.unwrap_or(if rfc7946 { 7 } else { 15 }) as u8,
+            };
+            let mut crs_member = None;
+            if !rfc7946 {
+                let crs = asked.unwrap_or_else(|| l.dataset.coord_crs());
+                crs_member = (crs.epsg() != 4326).then(|| u32::from(crs.epsg()));
+            }
+            Ok(rustgis_data::io::GeoJsonExportOptions {
+                precision: Some(precision),
+                bbox: p.get("writeBbox").and_then(Value::as_bool).unwrap_or(true),
+                crs_member,
+                name: p.get("nameMember").and_then(Value::as_bool).unwrap_or(true),
+            })
+        })
+        .transpose()?;
     let compatibility = ps(p, "crs").and_then(|text| asked.and_then(|crs| rustgis_data::raster::wkt::typed_crs_note(text, crs)));
     let (boxes, map) = (s.constructions.clone(), s.map().instance_id());
     let project = s.project.coordinate_system;
@@ -799,7 +822,7 @@ pub(crate) fn layer_work(s: &Session, p: &Value) -> Result<Work, String> {
     }
     Ok(Box::new(move || {
         let note = boxes.export_notes(map, &l)?;
-        let mut wrote = write_layer(&l, &path, asked, project, gpkg, download)?;
+        let mut wrote = write_layer(&l, &path, asked, project, gpkg, download, geojson)?;
         wrote.notes.extend(note);
         if let Some(note) = compatibility {
             wrote.notes.insert(0, format!("crs: {note}"));
@@ -873,6 +896,7 @@ fn write_layer(
     project: Option<Crs>,
     gpkg: GpkgTable,
     download: Option<Room>,
+    geojson: Option<rustgis_data::io::GeoJsonExportOptions>,
 ) -> Result<Wrote, String> {
     let ext = Path::new(&path).extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase();
     // A layer read in place from the GeoPackage it goes into is read whole first: SQLite can't
@@ -968,11 +992,11 @@ fn write_layer(
             // converted for the file when it is written there, so each is converted once.
             let (written, lonlat) = if let Some(room) = download {
                 let (bytes, left_out, notes, lonlat) =
-                    room.encode(path, |limit| rustgis_data::io::write_bytes_noted_within(ds, &ext, crs, path, limit))?;
+                    room.encode(path, |limit| rustgis_data::io::write_bytes_noted_within(ds, &ext, crs, path, limit, geojson.as_ref()))?;
                 held = Some(std::sync::Arc::new(bytes));
                 (PathWritten { left_out, table: None, notes, declaration_changes: DeclarationChanges::Unchanged }, lonlat)
             } else {
-                rustgis_data::io::write_path_placed(ds, Path::new(&path), crs, &gpkg).map_err(|e| e.to_string())?
+                rustgis_data::io::write_path_placed(ds, Path::new(&path), crs, &gpkg, geojson.as_ref()).map_err(|e| e.to_string())?
             };
             lonlat_extent = Some(lonlat);
             let PathWritten { left_out, table, notes, declaration_changes: changes } = written;

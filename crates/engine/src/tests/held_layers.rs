@@ -220,10 +220,7 @@ fn full_extent_on_the_globe_takes_a_world_covering_map_to_china() {
     let padded = crate::cmd::navigate::CHINA_HOME.padded(0.06, 1e-6);
     let expected = s.map().flat().extent(&padded).center();
     let c = s.map().camera.center;
-    assert!(
-        (c.x - expected.x).abs() < 1e-6 && (c.y - expected.y).abs() < 1e-6,
-        "globe full extent centred {c:?}, expected {expected:?}"
-    );
+    assert!((c.x - expected.x).abs() < 1e-6 && (c.y - expected.y).abs() < 1e-6, "globe full extent centred {c:?}, expected {expected:?}");
 }
 
 /// A layer in the map's system with nothing to frame doesn't make another layer, which the map
