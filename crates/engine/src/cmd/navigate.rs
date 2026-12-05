@@ -338,10 +338,24 @@ pub(crate) fn follow_renamed_map(s: &mut Session, old: &str, new: &str) {
 /// and holding the mainland and the islands south of it.
 pub(crate) const CHINA_HOME: Extent = Extent::new(73.0, 2.5, 139.0, 53.5);
 
+/// The web-map zoom level (MapLibre's 512-pixel-tile count) the home view settles at, and the
+/// camera resolution that produces it at the view centre (`zoom = log2(τR / (512·merc))`).
+const HOME_ZOOM: f64 = 1.8;
+
+/// Sets the camera resolution so [`view_of`] reports exactly `level`, keeping the centre.
+fn set_zoom_level(map: &mut Map, level: f64) {
+    let Some((c, _)) = view_of(map) else { return };
+    let ground_per_unit = map.flat().ground_per_unit(map.camera.center);
+    let merc = std::f64::consts::TAU * rustgis_geom::MERCATOR_R / (512.0 * level.exp2());
+    let lat = c.y.clamp(-rustgis_geom::MAX_LAT, rustgis_geom::MAX_LAT).to_radians().cos().abs().max(1e-9);
+    map.camera.res = merc * lat / ground_per_unit;
+}
+
 fn zoom_full(s: &mut Session, _: &Value) -> CmdResult {
     let ids = s.shown_layer_ids();
     if s.zoom_to_layers(&ids, rustgis_map::ExtentOf::Shown).is_none() {
         s.zoom_to(&CHINA_HOME);
+        set_zoom_level(s.map_mut(), HOME_ZOOM);
         return Ok(Value::Null);
     }
     // Layers that cover the whole world (a basemap alone) frame no place: the home view instead.
@@ -360,6 +374,7 @@ fn zoom_full(s: &mut Session, _: &Value) -> CmdResult {
     };
     if world_covering {
         s.zoom_to(&CHINA_HOME);
+        set_zoom_level(s.map_mut(), HOME_ZOOM);
     }
     Ok(Value::Null)
 }

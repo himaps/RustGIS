@@ -109,6 +109,8 @@ pub struct Dialogs {
     pub export_precision: u32,
     pub export_bbox: bool,
     pub export_name_member: bool,
+    /// The RustGIS extension: pretty-print the file (each feature on its own line).
+    pub export_pretty: bool,
     /// The standalone table picked in Export Table (its id and instance), refused once those
     /// contents are gone: ids are reused by other projects.
     pub export_table: Option<(u32, u64)>,
@@ -334,6 +336,7 @@ impl Dialogs {
                 self.export_precision = 7;
                 self.export_bbox = true;
                 self.export_name_member = true;
+                self.export_pretty = false;
             }
             // The active layer when it is from PostGIS, else the first that is.
             "pgSave" | "pgDiscard" => {
@@ -1277,6 +1280,7 @@ fn export_data(app: &mut RustGisApp, ui: &mut egui::Ui, table: bool) -> bool {
         });
         ui.checkbox(&mut app.dialogs.export_bbox, tl!("Write a bbox member (WRITE_BBOX)"));
         ui.checkbox(&mut app.dialogs.export_name_member, tl!("Write the collection's name member"));
+        ui.checkbox(&mut app.dialogs.export_pretty, tl!("Pretty-print the file"));
     }
     let into_existing = app.dialogs.mode == "gpkg" && !web && !matches!(app.dialogs.gpkg_mode, "" | "newFile");
     if into_existing {
@@ -1302,6 +1306,7 @@ fn export_data(app: &mut RustGisApp, ui: &mut egui::Ui, table: bool) -> bool {
             p["coordinatePrecision"] = json!(app.dialogs.export_precision);
             p["writeBbox"] = json!(app.dialogs.export_bbox);
             p["nameMember"] = json!(app.dialogs.export_name_member);
+            p["pretty"] = json!(app.dialogs.export_pretty);
         }
         app.run(command, p).map(|_| ())
     })

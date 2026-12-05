@@ -1934,6 +1934,8 @@ pub fn command_search(app: &mut RustGisApp, ctx: &egui::Context) {
                 .event_filter(egui::EventFilter { horizontal_arrows: true, vertical_arrows: true, escape: true, ..Default::default() })
                 .hint_text(tl!("Search commands — e.g. buffer, basemap, labels"))
                 .desired_width(width - 56.0)
+                .min_size(vec2(width - 56.0, 40.0))
+                .align(egui::Align2::LEFT_CENTER)
                 .frame(egui::Frame::NONE)
                 .show(ui);
             // A deletion may remove the preedit without a corresponding IME event.

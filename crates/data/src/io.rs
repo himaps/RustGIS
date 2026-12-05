@@ -2932,12 +2932,15 @@ pub struct GeoJsonExportOptions {
     pub crs_member: Option<u32>,
     /// The collection's `name` member (the layer's name), written by default.
     pub name: bool,
+    /// Pretty-print: members and features on their own lines, two-space indents. The file grows
+    /// about 30%; features are still written one at a time, so big layers stream as before.
+    pub pretty: bool,
 }
 
 impl Default for GeoJsonExportOptions {
     /// WGS 84 at full precision, no bbox, the name member on: the driver's own defaults.
     fn default() -> Self {
-        GeoJsonExportOptions { precision: None, bbox: false, crs_member: None, name: true }
+        GeoJsonExportOptions { precision: None, bbox: false, crs_member: None, name: true, pretty: false }
     }
 }
 
@@ -3022,15 +3025,42 @@ impl<W: std::io::Write> GeoJsonWriter<W> {
         opts: &GeoJsonExportOptions,
         crs_member: Option<u32>,
     ) -> Result<Self> {
-        out.write_all(br#"{"type":"FeatureCollection""#)?;
-        if opts.name {
-            out.write_all(br#","name":"#)?;
-            serde_json::to_writer(&mut out, name).map_err(|e| DataError::Format(e.to_string()))?;
+        if opts.pretty {
+            out.write_all(
+                br#"{
+  "type": "FeatureCollection""#,
+            )?;
+            if opts.name {
+                out.write_all(
+                    br#",
+  "name": "#,
+                )?;
+                serde_json::to_writer(&mut out, name).map_err(|e| DataError::Format(e.to_string()))?;
+            }
+            if let Some(epsg) = crs_member {
+                out.write_all(
+                    format!(
+                        r#",
+  "crs": {{"type": "name", "properties": {{"name": "urn:ogc:def:crs:EPSG::{epsg}"}}}}"#
+                    )
+                    .as_bytes(),
+                )?;
+            }
+            out.write_all(
+                br#",
+  "features": ["#,
+            )?;
+        } else {
+            out.write_all(br#"{"type":"FeatureCollection""#)?;
+            if opts.name {
+                out.write_all(br#","name":"#)?;
+                serde_json::to_writer(&mut out, name).map_err(|e| DataError::Format(e.to_string()))?;
+            }
+            if let Some(epsg) = crs_member {
+                out.write_all(format!(r#","crs":{{"type":"name","properties":{{"name":"urn:ogc:def:crs:EPSG::{epsg}"}}}}"#).as_bytes())?;
+            }
+            out.write_all(br#","features":["#)?;
         }
-        if let Some(epsg) = crs_member {
-            out.write_all(format!(r#","crs":{{"type":"name","properties":{{"name":"urn:ogc:def:crs:EPSG::{epsg}"}}}}"#).as_bytes())?;
-        }
-        out.write_all(br#","features":["#)?;
         Ok(GeoJsonWriter { out, fields: fields.to_vec(), first: true, opts: opts.clone(), bbox: rustgis_geom::Extent::EMPTY })
     }
 
@@ -3043,7 +3073,12 @@ impl<W: std::io::Write> GeoJsonWriter<W> {
     fn write_row(&mut self, row: &Row<'_>) -> Result<()> {
         crate::progress::step(1)?;
         if !std::mem::take(&mut self.first) {
-            self.out.write_all(b",")?;
+            self.out.write_all(if self.opts.pretty {
+                b",
+"
+            } else {
+                b","
+            })?;
         }
         let extent = self.opts.bbox.then(|| row.geometry.as_deref().map(|g| g.extent())).flatten();
         if let Some(e) = extent {
@@ -3051,7 +3086,12 @@ impl<W: std::io::Write> GeoJsonWriter<W> {
         }
         let bbox = extent.map(|e| [e.min_x, e.min_y, e.max_x, e.max_y]);
         let feature = GeoJsonFeature { fields: &self.fields, row, precision: self.opts.precision, bbox };
-        serde_json::to_writer(&mut self.out, &feature).map_err(|e| DataError::Format(e.to_string()))
+        if self.opts.pretty {
+            self.out.write_all(b"    ")?;
+            serde_json::to_writer_pretty(&mut self.out, &feature).map_err(|e| DataError::Format(e.to_string()))
+        } else {
+            serde_json::to_writer(&mut self.out, &feature).map_err(|e| DataError::Format(e.to_string()))
+        }
     }
 
     /// Closes the collection and gives the writer back.
@@ -3063,7 +3103,26 @@ impl<W: std::io::Write> GeoJsonWriter<W> {
                 rounded(self.bbox.max_x, self.opts.precision),
                 rounded(self.bbox.max_y, self.opts.precision),
             ];
+            if self.opts.pretty {
+                self.out.write_all(
+                    format!(
+                        r#"]],
+  "bbox": [{}, {}, {}, {}]
+}}"#,
+                        b[0], b[1], b[2], b[3]
+                    )
+                    .as_bytes(),
+                )?;
+                return Ok(self.out);
+            }
             self.out.write_all(format!(r#"],"bbox":[{},{},{},{}]}}"#, b[0], b[1], b[2], b[3]).as_bytes())?;
+            return Ok(self.out);
+        }
+        if self.opts.pretty {
+            self.out.write_all(
+                b"]
+}",
+            )?;
             return Ok(self.out);
         }
         self.out.write_all(b"]}")?;
@@ -7588,6 +7647,48 @@ mod tests {
         // One feature: its own bbox member, then the collection's after the features.
         assert!(text.contains("\"bbox\":[116.91235,39.98765,116.91235,39.98765],\"geometry\""), "{text}");
         assert!(text.contains("\"type\":\"Feature\"}],\"bbox\":[116.91235,39.98765,116.91235,39.98765]}"), "{text}");
+
+        // Pretty-print: the collection's members and the feature land on their own lines, and the
+        // numbers keep the same rounding.
+        let mut out = Vec::new();
+        write_geojson_of(
+            &ds,
+            Walk::held(&ds).rows(None),
+            false,
+            &mut out,
+            &GeoJsonExportOptions { precision: Some(5), bbox: true, pretty: true, ..Default::default() },
+        )
+        .unwrap();
+        let pretty = String::from_utf8(out).unwrap();
+        assert!(
+            pretty.starts_with(
+                "{
+  \"type\": \"FeatureCollection\",
+  \"name\": \"L\""
+            ),
+            "{pretty}"
+        );
+        assert!(pretty.contains("\"features\": [    {"), "{pretty}");
+        assert!(
+            pretty.contains(
+                "
+  \"bbox\": [
+    116.91235,
+    39.98765,
+    116.91235,
+    39.98765
+  ]"
+            ),
+            "{pretty}"
+        );
+        assert!(
+            pretty.contains(
+                "
+  \"bbox\": [116.91235, 39.98765, 116.91235, 39.98765]
+}"
+            ),
+            "{pretty}"
+        );
 
         // A projected system with RFC 7946 off writes its legacy crs member, in its own system.
         let mut held = ds.clone();
