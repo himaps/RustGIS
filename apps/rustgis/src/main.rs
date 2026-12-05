@@ -520,6 +520,22 @@ impl eframe::App for App {
     fn logic(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
         // The GPU map backend draws inside egui's wgpu pass; hand over the render state.
         self.0.set_render_state(frame.wgpu_render_state().cloned());
+        // Which GPU stack the window landed on, once: a silent wrong backend (景嘉微 mwv206 的
+        // GL 呈现链首帧后冻结) was undiagnosable without this line in the log.
+        if let Some(rs) = frame.wgpu_render_state() {
+            static ADAPTER_LOGGED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+            if !ADAPTER_LOGGED.swap(true, std::sync::atomic::Ordering::Relaxed) {
+                let info = rs.adapter.get_info();
+                log::info!("GPU: {:?} adapter {} ({:?}), driver {}", info.backend, info.name, info.device_type, info.driver);
+                let name = info.name.to_ascii_uppercase();
+                if name.contains("MWV206") || name.starts_with("JM") {
+                    log::warn!(
+                        "GPU {}: 景嘉微显卡的 GL 呈现链在 wgpu 下可能首帧后冻结；创建 /etc/rustgis/gpu-env-mwv206 并重启即可自动走软渲染",
+                        info.name
+                    );
+                }
+            }
+        }
         #[cfg(target_os = "macos")]
         {
             let titlebar = macos::titlebar();
@@ -724,6 +740,22 @@ fn unified_titlebar() -> bool {
     std::env::var("RUSTGIS_UNIFIED_TITLEBAR").map(|v| v != "0").unwrap_or(true)
 }
 
+/// A Jingjiwei mwv206 (JM72 series) has no Vulkan and its GL presentation freezes after the
+/// first frame under wgpu; the installer leaves a marker on such machines and the run restarts
+/// itself once with Mesa's software rendering, which draws correctly (the marker check keeps the
+/// re-exec from looping). design/景嘉威7201显卡适配/ has the analysis.
+#[cfg(target_os = "linux")]
+fn restart_on_software_render_for_mwv206() {
+    const MARKER: &str = "/etc/rustgis/gpu-env-mwv206";
+    if !std::path::Path::new(MARKER).exists() || std::env::var_os("LIBGL_ALWAYS_SOFTWARE").is_some() {
+        return;
+    }
+    use std::os::unix::process::CommandExt;
+    let exe = std::env::current_exe().unwrap_or_else(|_| std::path::PathBuf::from("rustgis"));
+    let err = std::process::Command::new("/usr/bin/env").arg("LIBGL_ALWAYS_SOFTWARE=1").arg(exe).args(std::env::args_os().skip(1)).exec();
+    eprintln!("rustgis: 软渲染重启失败 ({err})；继续以硬件路径运行（景嘉微显卡可能首帧后冻结）");
+}
+
 /// Run the desktop event loop, retaining native document callbacks and the crash marker until exit.
 fn main() -> eframe::Result {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -735,6 +767,10 @@ fn main() -> eframe::Result {
     // an activation lets on; otherwise the gate window waits for 先试用 or the code, and a
     // closed gate quits the app.
     gate::enforce();
+    // A Jingjiwei mwv206 machine (marked by the installer) restarts on software rendering:
+    // this must happen before any EGL/GPU initialization, which is why it re-execs.
+    #[cfg(target_os = "linux")]
+    restart_on_software_render_for_mwv206();
     // Datum grids: RustGIS's own folder, then those PROJ uses on this computer (#2032 A4).
     rustgis_engine::data::raster::crs::use_grid_folders();
     // What an earlier session left, before this one can write a new log.

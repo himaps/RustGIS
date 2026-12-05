@@ -35,6 +35,12 @@ fi
 if command -v xdg-mime >/dev/null 2>&1; then
   xdg-mime default rustgis.desktop application/x-rustgis-project >/dev/null 2>&1 || true
 fi
+# 景嘉微 mwv206（JM72 系）无 Vulkan，其 GL 呈现链在 wgpu 下首帧后冻结：检测到即写标记，
+# 启动时据此自动改走 Mesa 软渲染（适配分析见源码库 design/景嘉威7201显卡适配/）。
+if command -v lsmod >/dev/null 2>&1 && lsmod 2>/dev/null | grep -q mwv206; then
+  mkdir -p /etc/rustgis
+  : > /etc/rustgis/gpu-env-mwv206
+fi
 
 # dpkg 全程持锁：延迟 10 秒在锁外补装缺失依赖；结果: journalctl -u rustgis-deps
 # systemd-run 不可用（无 systemd / 容器 / 单元名占用）时回退为打印手动命令。

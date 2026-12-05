@@ -85,6 +85,7 @@ if command -v update-desktop-database > /dev/null 2>&1; then update-desktop-data
 if command -v update-mime-database > /dev/null 2>&1; then update-mime-database /usr/share/mime > /dev/null 2>&1 || true; fi
 if command -v gtk-update-icon-cache > /dev/null 2>&1; then gtk-update-icon-cache -qf /usr/share/icons/hicolor > /dev/null 2>&1 || true; fi
 if command -v xdg-mime > /dev/null 2>&1; then xdg-mime default rustgis.desktop application/x-rustgis-project > /dev/null 2>&1 || true; fi
+if command -v lsmod > /dev/null 2>&1 && lsmod 2>/dev/null | grep -q mwv206; then mkdir -p /etc/rustgis && : > /etc/rustgis/gpu-env-mwv206; fi
 POSTINST
     cat > "$p/DEBIAN/postrm" <<'POSTRM'
 #!/bin/sh
@@ -92,6 +93,7 @@ set -e
 if command -v update-desktop-database > /dev/null 2>&1; then update-desktop-database /usr/share/applications > /dev/null 2>&1 || true; fi
 if command -v update-mime-database > /dev/null 2>&1; then update-mime-database /usr/share/mime > /dev/null 2>&1 || true; fi
 if command -v gtk-update-icon-cache > /dev/null 2>&1; then gtk-update-icon-cache -qf /usr/share/icons/hicolor > /dev/null 2>&1 || true; fi
+rm -f /etc/rustgis/gpu-env-mwv206
 POSTRM
     chmod 755 "$p/DEBIAN/postinst" "$p/DEBIAN/postrm"
     # Libraries the binaries link against, worked out by dpkg-shlibdeps (it wants a
