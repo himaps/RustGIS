@@ -1,16 +1,20 @@
 #!/usr/bin/env python3
-"""Build the maintainer's activation page (share/activation/rustgis-activation-tool.html) from
-the single source of truth, crates/engine/activation/vectors.json: the 64-word table, the
+"""Build the maintainer's activation page (design/√注册与激活设计/rustgis-activation-tool.html)
+from the single source of truth, crates/engine/activation/vectors.json: the 64-word table, the
 constants and the golden vectors all come from that one file, so the page's SHA-256 can never
 drift from the client's (spec §2: the table is loaded from one source, one copy in the repo).
 
 The page derives activation codes, so it is for the maintainer only: it is not shipped with
-any installer and `share/activation/` is git-ignored — keep it out of packages and commits.
+any installer and the `design/` folder is git-ignored — keep it out of packages and commits.
 
 The page is fully offline: its SHA-256 is a small pure-JS implementation (FIPS 180-4, the
 padding done as ceil((len+9)/64)*64 blocks — the trap the spec's appendix describes), and on
 load it re-derives every golden vector and shows whether each word matches. Regenerate after
 vectors.json changes: `python scripts/build-activation-tool.py`.
+
+The look is the maintainer-side 生成器 card of the design prototype ("RustGIS 离线激活 ——
+界面设计原型.html", view 06): the 640pt tool-card, the gold 生成 button, the dashed green
+output box and the gold warnbar.
 """
 
 import json
@@ -19,7 +23,7 @@ import pathlib
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 SPEC = ROOT / "crates" / "engine" / "activation" / "vectors.json"
-OUT = ROOT / "share" / "activation" / "rustgis-activation-tool.html"
+OUT = ROOT / "design" / "√注册与激活设计" / "rustgis-activation-tool.html"
 
 
 def fips_constants() -> str:
@@ -75,84 +79,138 @@ TEMPLATE = r"""<!DOCTYPE html>
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>RustGIS 激活码生成器</title>
 <style>
-:root { --base: #0B1B1D; --card: #102428; --gold: #E3A93C; --good: #4FBF8B; --bad: #E2585E; --dim: #8AA0A3; }
-* { box-sizing: border-box; }
-body { margin: 0; background: var(--base); color: #DCE5E4; font: 15px/1.6 "Segoe UI", "Microsoft YaHei", sans-serif; }
-main { max-width: 760px; margin: 0 auto; padding: 48px 24px 64px; }
-h1 { color: var(--gold); font-size: 26px; margin: 0 0 4px; }
-.sub { color: var(--dim); margin: 0 0 24px; }
-.card { background: var(--card); border: 1px solid rgba(227, 169, 60, 0.35); border-radius: 10px; padding: 24px; margin-bottom: 20px; }
-.card h2 { font-size: 17px; margin: 0 0 12px; color: var(--gold); }
-label { display: block; color: var(--dim); font-size: 13px; margin: 14px 0 4px; }
-input { width: 100%; background: #0D1E21; border: 1px solid rgba(227, 169, 60, 0.25); border-radius: 6px; color: #DCE5E4;
-        font: 15px/1.4 "Consolas", "Courier New", monospace; padding: 10px 12px; }
-.out { font: 26px/1.4 "Consolas", "Courier New", monospace; color: var(--gold); letter-spacing: 1px; min-height: 40px; margin: 12px 0; }
-.row { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
-button { background: var(--gold); color: #0B1B1D; border: 0; border-radius: 6px; font: 600 14px/1 inherit; padding: 10px 18px; cursor: pointer; }
-button.plain { background: transparent; color: var(--dim); border: 1px solid rgba(227, 169, 60, 0.35); }
-.err { color: var(--bad); font-size: 13px; min-height: 18px; margin-top: 6px; }
-.ok { color: var(--good); font-size: 13px; }
-table { border-collapse: collapse; width: 100%; font: 13px/1.5 "Consolas", "Courier New", monospace; }
-th, td { text-align: left; padding: 5px 8px; border-bottom: 1px solid rgba(138, 160, 163, 0.15); vertical-align: top; }
-th { color: var(--dim); font-weight: 600; }
-td.ok { color: var(--good); white-space: nowrap; }
-td.bad { color: var(--bad); white-space: nowrap; }
-.badge { display: inline-block; padding: 2px 10px; border-radius: 10px; font-size: 13px; }
-.badge.ok { background: rgba(79, 191, 139, 0.15); color: var(--good); }
-.badge.bad { background: rgba(226, 88, 94, 0.15); color: var(--bad); }
-.notes { color: var(--dim); font-size: 13px; }
-.notes li { margin: 6px 0; }
+:root{
+  --ink:#0B1B1D; --deep:#0E2225; --card:#17322F;
+  --line:rgba(255,255,255,.10); --line-strong:rgba(255,255,255,.16);
+  --gold:#E3A93C; --gold-dim:rgba(227,169,60,.14); --gold-line:rgba(227,169,60,.32);
+  --green:#4FBF8B; --green-dim:rgba(79,191,139,.12);
+  --red:#E2585E; --red-dim:rgba(226,88,94,.12);
+  --text:#E9EFEA; --muted:#8FA5A1; --faint:#5E7370;
+  --font:-apple-system,BlinkMacSystemFont,"Segoe UI","HarmonyOS Sans SC","Source Han Sans SC","Noto Sans CJK SC","Microsoft YaHei",sans-serif;
+  --mono:"JetBrains Mono","SF Mono",ui-monospace,Menlo,Consolas,monospace;
+}
+*{box-sizing:border-box;margin:0;padding:0}
+body{
+  min-height:100vh;display:flex;justify-content:center;align-items:flex-start;padding:56px 20px 72px;
+  color:var(--text);font:15px/1.65 var(--font);
+  background:radial-gradient(1100px 480px at 50% -140px, rgba(227,169,60,.08), transparent 62%), var(--ink);
+}
+.wrap{width:640px;max-width:100%}
+.eyebrow{font-size:11px;letter-spacing:.16em;font-weight:700;color:var(--gold)}
+h1{font-size:24px;font-weight:600;margin-top:10px;display:flex;align-items:center;gap:10px}
+h1 svg{flex:0 0 auto}
+.desc{font-size:11.5px;color:var(--faint);margin-top:6px;line-height:1.7}
+
+.card{background:var(--card);border:1px solid var(--line-strong);border-radius:16px;padding:24px 26px 20px;margin-top:16px}
+.card h4{font-size:15px;font-weight:600;color:var(--text);display:flex;align-items:center;gap:8px}
+.card .desc{margin-top:5px}
+.tool-row{display:flex;gap:10px;align-items:stretch;margin-top:16px}
+input{
+  flex:1;height:42px;background:rgba(9,22,24,.7);border:1px solid var(--line-strong);border-radius:9px;
+  color:var(--gold);font-family:var(--mono);font-size:15px;letter-spacing:.06em;padding:0 13px;outline:none;
+}
+input:focus{border-color:var(--gold-line);box-shadow:0 0 0 3px rgba(227,169,60,.1)}
+.gen{all:unset;cursor:pointer;padding:0 20px;border-radius:9px;font-size:13px;font-weight:600;color:#132022;
+  background:linear-gradient(180deg,#EFB94F,#DC9E2F)}
+.gen:hover{filter:brightness(1.06)}
+.out{
+  margin-top:16px;border:1px dashed rgba(79,191,139,.35);background:rgba(9,22,24,.6);border-radius:10px;
+  padding:12px 16px;display:flex;align-items:center;justify-content:space-between;gap:12px;min-height:52px;
+}
+.out .code{font-family:var(--mono);font-size:17px;font-weight:600;letter-spacing:.1em;color:var(--green);word-break:break-all}
+.out .code.empty{color:#4E6561;font-weight:400;letter-spacing:.02em;font-size:12.5px;font-family:var(--font)}
+.btn-sm{
+  all:unset;cursor:pointer;flex:0 0 auto;height:30px;padding:0 13px;border-radius:8px;
+  border:1px solid var(--line-strong);color:var(--muted);font-size:12px;font-family:var(--font);
+}
+.btn-sm:hover{color:var(--text);border-color:rgba(255,255,255,.3)}
+.msg{margin-top:8px;font-size:12px;color:var(--red);min-height:18px}
+.meta{display:flex;gap:22px;margin-top:14px;font-size:11px;color:var(--faint);font-family:var(--mono);flex-wrap:wrap}
+.warnbar{margin-top:16px;font-size:11px;line-height:1.75;color:#B08A4E;background:rgba(227,169,60,.07);
+  border:1px solid rgba(227,169,60,.18);border-radius:8px;padding:10px 12px}
+.badge{display:inline-block;padding:2px 12px;border-radius:999px;font-size:12.5px;font-weight:600}
+.badge.ok{background:var(--green-dim);color:var(--green)}
+.badge.bad{background:var(--red-dim);color:var(--red)}
+.selftest-text{font-size:12px;color:var(--muted)}
+table{border-collapse:collapse;width:100%;font:12.5px/1.6 var(--mono);margin-top:14px}
+th,td{text-align:left;padding:6px 8px;border-bottom:1px solid var(--line);vertical-align:top}
+th{color:var(--faint);font-weight:600;font-family:var(--font);font-size:11.5px}
+td.ok{color:var(--green);white-space:nowrap}
+td.bad{color:var(--red);white-space:nowrap}
+td:first-child{font-family:var(--font);color:var(--muted)}
+.duo{display:grid;grid-template-columns:1fr;gap:12px;margin-top:16px}
+.duo .lab{font-size:11.5px;color:var(--faint);margin-bottom:6px}
 </style>
 </head>
 <body>
-<main>
-  <h1>RustGIS 激活码生成器</h1>
-  <p class="sub">纯静态离线页面，不联网。算法与客户端逐字节一致：同一机器码在 RustGIS 与其他产品中生成不同激活码。</p>
+<div class="wrap">
+  <div class="eyebrow">维护者工具 · 离线 · 不联网</div>
+  <h1>
+    <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="#E3A93C" stroke-width="1.8" stroke-linecap="round"><path d="M14.7 6.3a4 4 0 0 0 5 5l-9.4 9.4a2.1 2.1 0 0 1-3-3z"></path><path d="M9 3l3 3"></path></svg>
+    RustGIS 激活码生成器
+  </h1>
+  <p class="desc">纯静态离线页面，不联网。算法与客户端逐字节一致：同一机器码在 RustGIS 与其他产品中生成不同激活码。打开本页先看自检——全部一致才可信。</p>
 
   <div class="card">
-    <h2>自检</h2>
-    <div class="row">
-      <span id="selftest-badge" class="badge">…</span>
-      <span id="selftest-text" class="ok"></span>
+    <h4>
+      <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#E3A93C" stroke-width="1.8" stroke-linecap="round"><path d="M14.7 6.3a4 4 0 0 0 5 5l-9.4 9.4a2.1 2.1 0 0 1-3-3z"></path><path d="M9 3l3 3"></path></svg>
+      机器码 → 激活码
+    </h4>
+    <div class="tool-row">
+      <input id="machine-code" placeholder="粘贴用户机器码，如：高原-河流-湖泊-平原" autocomplete="off" spellcheck="false">
+      <button class="gen" onclick="generate()">生成</button>
     </div>
-    <table id="selftest-table" style="margin-top: 12px">
+    <div class="out">
+      <span class="code empty" id="result">生成后出现在这里</span>
+      <button class="btn-sm" id="copyBtn" onclick="copyResult()">复制</button>
+    </div>
+    <div class="msg" id="error"></div>
+    <div class="meta">
+      <span>词表 64 · 固定 4 词</span>
+      <span>APP_ID = rustgis</span>
+      <span>SHA-256 · 离线派生</span>
+    </div>
+  </div>
+
+  <div class="card">
+    <h4>
+      <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#E3A93C" stroke-width="1.8" stroke-linecap="round"><rect x="4" y="10" width="16" height="10" rx="2"></rect><path d="M8 10V7a4 4 0 0 1 8 0v3"></path></svg>
+      机器标识 → 机器码 / 激活码
+    </h4>
+    <p class="desc">UUID / machine-id / MachineGuid 原值；自动去空白并转小写，一步出两码。</p>
+    <div class="tool-row">
+      <input id="machine-id" placeholder="如 3f2504e0-4f89-11d3-9a0c-0305e82c3301" autocomplete="off" spellcheck="false">
+      <button class="gen" onclick="generateFromId()">生成</button>
+    </div>
+    <div class="duo">
+      <div>
+        <div class="lab">机器码</div>
+        <div class="out"><span class="code empty" id="id-machine-code">生成后出现在这里</span></div>
+      </div>
+      <div>
+        <div class="lab">激活码</div>
+        <div class="out"><span class="code empty" id="id-activation-code">生成后出现在这里</span></div>
+      </div>
+    </div>
+  </div>
+
+  <div class="card">
+    <h4>
+      <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#E3A93C" stroke-width="1.8" stroke-linecap="round"><path d="M20 6L9 17l-5-5"></path></svg>
+      自检（金向量对拍）
+    </h4>
+    <p class="desc" style="margin-top:5px">每次打开本页，逐词重推 crates/engine/activation/vectors.json 的每条向量；任何一条不一致，下面的码都不能用。</p>
+    <div style="display:flex;gap:12px;align-items:center;margin-top:12px">
+      <span id="selftest-badge" class="badge">…</span>
+      <span id="selftest-text" class="selftest-text"></span>
+    </div>
+    <table id="selftest-table">
       <thead><tr><th>向量</th><th>机器码</th><th>激活码</th><th>结果</th></tr></thead>
       <tbody></tbody>
     </table>
+    <div class="warnbar">KEY 随分发物一起发布，门禁定位是「正版提示 + 防误用」，不是抗逆向机制。若要提高强度，改用 Ed25519 许可证签名（私钥只在维护者手里）。获取激活码：把本机机器码发至 license@fangyu.dev；试用期不延长。</div>
   </div>
-
-  <div class="card">
-    <h2>机器码 → 激活码</h2>
-    <label>机器码（4 个词语，用短横线分隔）</label>
-    <input id="machine-code" placeholder="如 森林-坐标-沙漠-平原">
-    <div class="row">
-      <button onclick="generate()">生成</button>
-      <button class="plain" onclick="copyResult()">复制激活码</button>
-    </div>
-    <div class="out" id="result"></div>
-    <div class="err" id="error"></div>
-  </div>
-
-  <div class="card">
-    <h2>机器标识 → 机器码 / 激活码</h2>
-    <label>机器标识（UUID / machine-id / MachineGuid 原值；自动去空白并转小写）</label>
-    <input id="machine-id" placeholder="如 3C6F-xxxx-xxxx-xxxx 或 /etc/machine-id 的内容">
-    <div class="row"><button onclick="generateFromId()">生成</button></div>
-    <label>机器码</label>
-    <div class="out" id="id-machine-code" style="font-size: 20px"></div>
-    <label>激活码</label>
-    <div class="out" id="id-activation-code" style="font-size: 20px"></div>
-  </div>
-
-  <div class="card notes">
-    <h2>说明</h2>
-    <ul>
-      <li>词表 64 · 固定 4 词；APP_ID = rustgis；SHA-256 · 离线派生。</li>
-      <li>KEY 随分发物一起发布，门禁定位是「正版提示 + 防误用」，不是抗逆向机制。若要提高强度，改用 Ed25519 许可证签名（私钥只在维护者手里）。</li>
-      <li>获取激活码：把本机机器码发至 license@fangyu.dev，回传四个词即可激活；试用期不延长。</li>
-    </ul>
-  </div>
-</main>
+</div>
 <script>
 "use strict";
 // --- The single source of truth (crates/engine/activation/vectors.json), embedded by the generator.
@@ -272,27 +330,40 @@ function selfTest() {
 }
 
 // --- The page's two entries.
+function setOut(id, text) {
+  const el = document.getElementById(id);
+  el.textContent = text || "生成后出现在这里";
+  el.classList.toggle("empty", !text);
+}
 function generate() {
   const code = document.getElementById("machine-code").value;
+  const error = document.getElementById("error");
   try {
     const midx = indicesOfCode(code);
-    document.getElementById("result").textContent = render(activationIndices(midx));
-    document.getElementById("error").textContent = "";
+    setOut("result", render(activationIndices(midx)));
+    error.textContent = "";
   } catch (e) {
-    document.getElementById("result").textContent = "";
-    document.getElementById("error").textContent = e.message;
+    setOut("result", "");
+    error.textContent = e.message;
   }
 }
 function copyResult() {
-  const text = document.getElementById("result").textContent;
-  if (text && navigator.clipboard) navigator.clipboard.writeText(text);
+  const el = document.getElementById("result");
+  if (!el.textContent || el.classList.contains("empty") || !navigator.clipboard) return;
+  navigator.clipboard.writeText(el.textContent);
+  const btn = document.getElementById("copyBtn");
+  btn.textContent = "已复制";
+  setTimeout(() => { btn.textContent = "复制"; }, 1200);
 }
 function generateFromId() {
   const id = document.getElementById("machine-id").value;
   if (!id.trim()) return;
-  document.getElementById("id-machine-code").textContent = render(machineIndices(id));
-  document.getElementById("id-activation-code").textContent = render(activationIndices(machineIndices(id)));
+  setOut("id-machine-code", render(machineIndices(id)));
+  setOut("id-activation-code", render(activationIndices(machineIndices(id))));
 }
+// Enter in either input runs its own generation.
+document.getElementById("machine-code").addEventListener("keydown", (e) => { if (e.key === "Enter") generate(); });
+document.getElementById("machine-id").addEventListener("keydown", (e) => { if (e.key === "Enter") generateFromId(); });
 selfTest();
 </script>
 </body>

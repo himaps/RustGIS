@@ -346,8 +346,8 @@ The maintainer's offline page, `rustgis-activation-tool.html`, turns a machine c
 activation code (byte-identical to the client, re-checking every golden vector on load). It
 is **not shipped with any installer and not in the repository** — it derives activation
 codes, so it stays with the maintainer. Generate it locally when needed:
-`python scripts/build-activation-tool.py` writes it to `share/activation/` (a local,
-git-ignored folder).
+`python scripts/build-activation-tool.py` writes it to `design/√注册与激活设计/` (a local,
+git-ignored folder, next to the activation design prototype).
 
 ## Settings, data and cache folders
 
