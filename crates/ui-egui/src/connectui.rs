@@ -893,7 +893,7 @@ mod tests {
         assert!(!h.state().assistant.settings);
         h.get_by_label("Connect my agent").click();
         h.run_steps(3);
-        assert!(h.query_by_label("Let your Agents Control RustGIS").is_some());
+        assert!(h.query_by_label("Let your Agents Control PandaGIS").is_some());
         assert!(h.query_by_label("Test connection").is_none(), "nothing to test while nothing listens");
         assert!(h.state().relay.is_none(), "opening the view turns nothing on");
         h.state_mut().run("ui.mcpRelay", json!({"port": 0})).unwrap();

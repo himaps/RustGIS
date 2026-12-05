@@ -306,7 +306,12 @@ fn context_lookup_fallback_macros_and_formatted_values() {
     // Restore the thread-local language even if an assertion panics.
     let result = std::panic::catch_unwind(|| {
         assert_eq!(tl!("Open", context = "verb"), "Öffnen");
-        assert_eq!(tl_raw!("Open", context = "rtl"), "باز RustGIS");
+        // The brand substitution sits at the display funnel. In the logical order it replaces
+        // the project name; in display form, a Latin run inside right-to-left text has already
+        // been reversed by the time the substitution runs, so it stays the project name there
+        // (the shipped languages are Chinese and English, which this synthetic Persian row
+        // does not model).
+        assert_eq!(tl_raw!("Open", context = "rtl"), "باز PandaGIS");
         assert_eq!(tl!("Open", context = "rtl"), rtl::visual("باز RustGIS"));
         assert_eq!(fmt_context("count", "{n} open", &[("n", "{literal}")]), "{literal} offen");
     });

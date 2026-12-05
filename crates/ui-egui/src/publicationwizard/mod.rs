@@ -1150,7 +1150,7 @@ mod tests {
     #[test]
     fn default_credit_matches_the_engines_constant() {
         use rustgis_engine::cmd::layout::PUBLICATION_DEFAULT_CREDIT;
-        assert_eq!(PUBLICATION_DEFAULT_CREDIT, "Made with RustGIS · {date}");
+        assert_eq!(PUBLICATION_DEFAULT_CREDIT, "Made with PandaGIS · {date}");
         assert_eq!(default_credit(), PUBLICATION_DEFAULT_CREDIT.replace("{date}", "today's date"));
     }
 

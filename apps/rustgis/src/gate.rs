@@ -90,7 +90,7 @@ pub fn enforce() {
     set_language();
     let gate = GateApp::new();
     let _ = eframe::run_native(
-        "RustGIS",
+        "PandaGIS",
         eframe::NativeOptions {
             viewport: egui::ViewportBuilder::default().with_inner_size([820.0, 640.0]).with_min_inner_size([656.0, 480.0]),
             wgpu_options: eframe::WgpuConfiguration::default(),

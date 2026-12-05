@@ -334,9 +334,30 @@ pub fn current() -> Lang {
     CURRENT.get()
 }
 
+/// The product name the interface shows: the fork ships as PandaGIS while the project, the
+/// crates, the packages and the file names keep the RustGIS name. Applied at the display
+/// funnel ([`t`], [`t_raw`], [`fmt`], …), once per distinct string, so every label, menu,
+/// dialog, gate line and message reads PandaGIS — in either language, catalog rows included.
+const DISPLAY_NAME: &str = "PandaGIS";
+
+thread_local! {
+    /// Brand-substituted strings, leaked once each: the set of distinct labels that name the
+    /// product is bounded by the interface's own strings, the established [`leak_once`] pattern.
+    static BRAND_STRINGS: std::cell::RefCell<std::collections::HashSet<&'static str>> = Default::default();
+}
+
+/// The interface's name for the product, substituted into a display string that mentions the
+/// project name.
+fn branded(s: &str) -> &str {
+    if !s.contains("RustGIS") {
+        return s;
+    }
+    BRAND_STRINGS.with(|seen| leak_once(&mut seen.borrow_mut(), s.replace("RustGIS", DISPLAY_NAME)))
+}
+
 /// `s` in the current language.
 pub fn t(s: &str) -> &str {
-    tr(current(), s)
+    branded(tr(current(), s))
 }
 
 /// `s` in `lang`, in display form: a line of right-to-left text has its Latin runs
@@ -368,13 +389,13 @@ pub fn tr_context<'a>(lang: Lang, context: &str, s: &'a str) -> &'a str {
 
 /// Contextual translation in the current language, in display form.
 pub fn t_context<'a>(context: &str, s: &'a str) -> &'a str {
-    tr_context(current(), context, s)
+    branded(tr_context(current(), context, s))
 }
 
 /// Contextual translation in logical order, for fragments inserted into a formatted message.
 pub fn t_raw_context<'a>(context: &str, s: &'a str) -> &'a str {
     let lang = current();
-    lang.0.lookup(context, s, false).unwrap_or_else(|| tr_raw(lang, s))
+    branded(lang.0.lookup(context, s, false).unwrap_or_else(|| tr_raw(lang, s)))
 }
 
 /// `s` in `lang`, in logical order: [`tr`] without the display form, for a message whose
@@ -399,7 +420,7 @@ pub fn tr_raw(lang: Lang, s: &str) -> &str {
 /// value filled into [`fmt`], which shows the finished message in display form:
 /// `tl_raw!` instead of `tl!` inside `fmt`'s arguments.
 pub fn t_raw(s: &str) -> &str {
-    tr_raw(current(), s)
+    branded(tr_raw(current(), s))
 }
 
 /// Lookups kept before the plugin translation cache starts over (dynamic text, such as layer
@@ -488,7 +509,7 @@ pub(crate) fn location_raw(loc: &str) -> String {
 /// logical order — [`t_raw`] (`tl_raw!`) for translated fragments, raw data as it is —
 /// for the finished message is transformed as a whole.
 pub fn fmt(template: &str, args: &[(&str, &str)]) -> String {
-    rtl::visual(&fmt_raw(template, args))
+    rtl::visual(branded(&fmt_raw(template, args)))
 }
 
 /// An AI Assistant note (a transcript line, a picture refused), translated and filled in as
@@ -578,7 +599,7 @@ impl egui::Plugin for LogicalOutput {
 /// [`paragraph`], which fits a right-to-left message to its rows and puts each row in
 /// display form itself.
 pub fn fmt_raw(template: &str, args: &[(&str, &str)]) -> String {
-    fill_placeholders(tr_raw(current(), template), args)
+    branded(&fill_placeholders(tr_raw(current(), template), args)).to_string()
 }
 
 /// Translates a whole-file size refusal, keeping the file name and limit as literal arguments.
@@ -602,7 +623,7 @@ pub(crate) fn file_size_error(error: &str, format: impl FnOnce(&str, &[(&str, &s
 
 /// Translates a template in its context, then fills placeholders before RTL display conversion.
 pub fn fmt_context(context: &str, template: &str, args: &[(&str, &str)]) -> String {
-    rtl::visual(&fill_placeholders(t_raw_context(context, template), args))
+    rtl::visual(branded(&fill_placeholders(t_raw_context(context, template), args)))
 }
 
 /// Fills placeholders once, keeping inserted data literal, and leaves the line in logical
