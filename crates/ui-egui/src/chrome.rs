@@ -439,6 +439,10 @@ pub(crate) fn advance_history_jump(app: &mut RustGisApp, ctx: &egui::Context) {
 }
 
 /// Shows map readouts and progress controls for work the user can cancel.
+/// The status bar's controls' height: the scale box, the coordinate and projection pills and the
+/// Messages button all match it, so the row reads as one strip instead of hugging its text.
+const STATUS_CONTROL_H: f32 = 22.0;
+
 pub fn status_bar(app: &mut RustGisApp, ui: &mut Ui) {
     let t = Tokens::get(ui.ctx());
     egui::Panel::bottom("status")
@@ -552,7 +556,11 @@ pub fn status_bar(app: &mut RustGisApp, ui: &mut Ui) {
                         }
                         sep(ui, &t);
                     }
-                    if ui.small_button(tl!("Messages")).on_hover_text(tl!("Review messages and failed network requests")).clicked() {
+                    if ui
+                        .add(egui::Button::new(tl!("Messages")).small().min_size(vec2(0.0, STATUS_CONTROL_H)))
+                        .on_hover_text(tl!("Review messages and failed network requests"))
+                        .clicked()
+                    {
                         app.ui.open_right(crate::RightPane::DiagnosticLog);
                     }
                     // What the readouts leave room for: this group without the notice, which is cut to fit.
@@ -618,7 +626,8 @@ fn readouts(app: &mut RustGisApp, ui: &mut Ui, t: &Tokens) {
     let scale = app.session.scale();
     let shown = rustgis_engine::map::graphics::scale_ratio(scale);
     let mut text = app.ui.scale_text.take().unwrap_or_else(|| shown.clone());
-    let mut edit = egui::TextEdit::singleline(&mut text).id_salt("status_scale").desired_width(96.0).show(ui);
+    let mut edit =
+        egui::TextEdit::singleline(&mut text).id_salt("status_scale").desired_width(96.0).min_size(vec2(96.0, STATUS_CONTROL_H)).show(ui);
     // Clicking in selects the scale, so typing replaces it.
     if edit.response.gained_focus() {
         let end = edit.galley.text().chars().count();
@@ -692,7 +701,9 @@ fn readouts(app: &mut RustGisApp, ui: &mut Ui, t: &Tokens) {
     }
     // Dimmed, not disabled: in its frame, disabled text would look like a button that is off.
     let color = if live { t.text } else { t.text_dim };
-    let resp = ui.add(egui::Button::new(egui::RichText::new(text).monospace().size(11.5).color(color)).small());
+    let resp = ui.add(
+        egui::Button::new(egui::RichText::new(text).monospace().size(11.5).color(color)).small().min_size(vec2(0.0, STATUS_CONTROL_H)),
+    );
     if resp.on_hover_text(format.hover()).clicked() {
         let _ = app.run("ui.coordinateFormat", Value::Null);
     }
@@ -701,7 +712,7 @@ fn readouts(app: &mut RustGisApp, ui: &mut Ui, t: &Tokens) {
         rustgis_engine::map::Projection::WebMercator => tl!("WGS 84 / Web Mercator").to_string(),
         p => tl!(p.label().as_str()).to_string(),
     };
-    let resp = ui.add(egui::Button::new(egui::RichText::new(projection).size(11.0)).small());
+    let resp = ui.add(egui::Button::new(egui::RichText::new(projection).size(11.0)).small().min_size(vec2(0.0, STATUS_CONTROL_H)));
     if resp.on_hover_text(tl!("Change the map's coordinate system")).clicked() {
         let _ = app.run("ui.dialog", json!({"name": "coordinateSystem"}));
     }

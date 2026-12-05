@@ -17,6 +17,8 @@ pub struct Chooser {
     layers: Vec<(String, bool)>,
     filter: String,
     encoding: String,
+    /// The user picked "Custom…" for the encoding: the text box shows until a preset is chosen.
+    encoding_custom: bool,
     /// Whether its layers are chosen (Ask Which Layers to Add on, and a file that lists them).
     pick: bool,
     /// Copy into the project or link to the file, for a file Add Data can link (`"link"`).
@@ -123,6 +125,7 @@ pub fn add_file(app: &mut RustGisApp, path: &str) -> Result<Value, String> {
         layers: Vec::new(),
         filter: String::new(),
         encoding: String::new(),
+        encoding_custom: false,
         pick,
         link: None,
         opened,
@@ -268,11 +271,64 @@ pub fn show(app: &mut RustGisApp, ctx: &egui::Context) {
             {
                 link_choice(ui, link, &t);
                 if c.path.to_ascii_lowercase().ends_with(".shp") {
-                    ui.horizontal_wrapped(|ui| {
+                    ui.horizontal(|ui| {
                         let label = ui.label(tl!("dBASE encoding"));
-                        ui.add(egui::TextEdit::singleline(&mut c.encoding).hint_text(tl!("Automatic")).desired_width(144.0))
-                            .labelled_by(label.id)
-                            .on_hover_text(tl!("Enter a code page name or number, such as Shift_JIS or 932."));
+                        // 自动（检测结果）加常用编码，从下拉里挑；下拉的选项在父窗体之外弹出，
+                        // 不撑高窗体。不在列表里的编码，选“自定义…”后手输名称或代码页编号。
+                        const PRESETS: [(&str, &str); 7] = [
+                            ("UTF-8", "UTF-8"),
+                            ("GBK (936)", "GBK"),
+                            ("GB18030", "GB18030"),
+                            ("Big5 (950)", "Big5"),
+                            ("Shift_JIS (932)", "Shift_JIS"),
+                            ("EUC-KR (949)", "EUC-KR"),
+                            ("Windows-1252", "windows-1252"),
+                        ];
+                        let typed = c.encoding.trim();
+                        let custom =
+                            c.encoding_custom || (!typed.is_empty() && !PRESETS.iter().any(|(_, v)| v.eq_ignore_ascii_case(typed)));
+                        let selected = if custom {
+                            tl!("Custom…").to_string()
+                        } else {
+                            PRESETS
+                                .iter()
+                                .find(|(_, v)| v.eq_ignore_ascii_case(typed))
+                                .map(|(l, _)| (*l).to_string())
+                                .unwrap_or_else(|| tl!("Auto (detected)").to_string())
+                        };
+                        let mut picked: Option<&str> = None;
+                        let mut went_custom = false;
+                        let combo = egui::ComboBox::from_id_salt("dbase_encoding")
+                            .width(144.0)
+                            .selected_text(selected)
+                            .show_ui(ui, |ui| {
+                                if ui.selectable_label(!custom && typed.is_empty(), tl!("Auto (detected)")).clicked() {
+                                    picked = Some("");
+                                }
+                                for (l, v) in &PRESETS {
+                                    if ui.selectable_label(!custom && v.eq_ignore_ascii_case(typed), *l).clicked() {
+                                        picked = Some(v);
+                                    }
+                                }
+                                if ui.selectable_label(custom, tl!("Custom…")).clicked() {
+                                    went_custom = true;
+                                }
+                            })
+                            .response;
+                        combo.labelled_by(label.id).on_hover_text(tl!(
+                            "Read the file's text in this encoding; automatic takes it from the file's own code page marker"
+                        ));
+                        if went_custom {
+                            c.encoding_custom = true;
+                        }
+                        if let Some(v) = picked {
+                            c.encoding_custom = false;
+                            c.encoding = v.to_string();
+                        }
+                        if c.encoding_custom {
+                            ui.add(egui::TextEdit::singleline(&mut c.encoding).hint_text(tl!("Automatic")).desired_width(110.0))
+                                .on_hover_text(tl!("Enter a code page name or number, such as Shift_JIS or 932."));
+                        }
                     });
                 }
                 ui.horizontal(|ui| {
@@ -421,6 +477,7 @@ mod tests {
             layers: Vec::new(),
             filter: String::new(),
             encoding: String::new(),
+            encoding_custom: false,
             pick: true,
             link: None,
             opened,

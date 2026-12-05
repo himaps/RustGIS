@@ -107,6 +107,10 @@ pub fn tab_exists(app: &RustGisApp, tab: &str) -> bool {
     }
 }
 
+/// Space the ribbon panel gives around the groups, on top of `CONTENT_H + LABEL_H`:
+/// the top pad (4), the 1px between a group's controls and its label, and the bottom pad (2).
+const RIBBON_EXTRA: f32 = 7.0;
+
 pub fn show(app: &mut RustGisApp, ui: &mut Ui) {
     let t = Tokens::get(ui.ctx());
     // A tab whose plugin or extension was turned off or removed.
@@ -125,13 +129,19 @@ pub fn show(app: &mut RustGisApp, ui: &mut Ui) {
     // Popups opened from the ribbon (menus, combos, colour pickers) draw outside it, so a click in
     // one must not close it.
     let peek_started = app.ui.ribbon_peek && ui.input(|i| i.pointer.any_click()) && !egui::Popup::is_any_open(ui.ctx());
+    // The panel gives the groups the top pad, the 1px between a group's controls and its label,
+    // and the bottom pad, on top of `CONTENT_H + LABEL_H`: the identity
+    // `exact_size = CONTENT_H + LABEL_H + RIBBON_EXTRA` has to hold exactly, or egui clips the
+    // group labels without a word (4 + 1 + 2 + 0). The strip this leaves under the labels is
+    // 12 less than it was, and the map gains the room.
     let ribbon = egui::Panel::top("ribbon")
-        .exact_size(CONTENT_H + LABEL_H + 12.0)
+        .exact_size(CONTENT_H + LABEL_H + RIBBON_EXTRA)
         .show_separator_line(false)
-        .frame(egui::Frame::NONE.fill(t.ribbon).inner_margin(egui::Margin { left: 8, right: 8, top: 5, bottom: 3 }))
+        .frame(egui::Frame::NONE.fill(t.ribbon).inner_margin(egui::Margin { left: 8, right: 8, top: 4, bottom: 2 }))
         .show(ui, |ui| {
             let r = ui.max_rect();
-            let full = Rect::from_min_max(pos2(r.min.x - 8.0, r.max.y + 3.0), pos2(r.max.x + 8.0, r.max.y + 4.0));
+            // r.max.y sits the bottom pad above the panel's edge, so the line keeps to the edge.
+            let full = Rect::from_min_max(pos2(r.min.x - 8.0, r.max.y + 2.0), pos2(r.max.x + 8.0, r.max.y + 3.0));
             ui.painter().rect_filled(full, 0.0, t.border);
             let tips = [tl!("Scroll the ribbon left"), tl!("Scroll the ribbon right")];
             arrow_scroll_area(ui, &t, "ribbon_groups", egui::ScrollArea::horizontal(), tips, |ui| {

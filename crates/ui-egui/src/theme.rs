@@ -1017,12 +1017,13 @@ pub fn semibold(size: f32) -> FontId {
     FontId::new(size, FontFamily::Name("semibold".into()))
 }
 
-/// A face from an installed collection. egui centres fallback line boxes, which can lift the
-/// Han glyphs above neighbouring SF digits on macOS. Move only the ink, preserving row height.
+/// A face from an installed collection. egui centres fallback line boxes, which can lift or drop
+/// the Han glyphs beside the interface face's digits, on any platform. Move only the ink,
+/// preserving row height.
 pub(crate) fn installed_face(bytes: &'static [u8], index: u32, is_cjk: bool) -> FontData {
     let mut face = FontData::from_static(bytes);
     face.index = index;
-    if cfg!(target_os = "macos") && is_cjk {
+    if is_cjk {
         face.tweak.y_offset_factor = rustgis_engine::render::fonts::cjk_ui_baseline_offset(bytes, index);
     }
     face

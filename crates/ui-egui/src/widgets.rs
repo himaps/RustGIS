@@ -9,7 +9,9 @@ use crate::{RustGisApp, icons};
 
 /// Height of the ribbon's control area (without group labels).
 pub const CONTENT_H: f32 = 72.0;
-pub const LABEL_H: f32 = 18.0;
+/// The ribbon group's caption band under the controls: an 11 pt label (line box ~13.2) keeps
+/// about a pixel of air above and below in 15.
+pub const LABEL_H: f32 = 15.0;
 
 /// The least width of a ribbon button's menu.
 pub const MENU_MIN_W: f32 = 200.0;
@@ -923,7 +925,7 @@ pub fn group(ui: &mut Ui, title: &str, add: impl FnOnce(&mut Ui)) {
     });
     let w = inner.inner;
     ui.painter().text(
-        pos2(start.x + w / 2.0, start.y + CONTENT_H + LABEL_H / 2.0 - 1.0),
+        pos2(start.x + w / 2.0, start.y + CONTENT_H + LABEL_H / 2.0),
         Align2::CENTER_CENTER,
         title,
         regular(11.0),
@@ -931,7 +933,7 @@ pub fn group(ui: &mut Ui, title: &str, add: impl FnOnce(&mut Ui)) {
     );
     ui.add_space(6.0);
     let x = ui.cursor().min.x;
-    ui.painter().line_segment([pos2(x, start.y + 6.0), pos2(x, start.y + CONTENT_H + LABEL_H - 4.0)], Stroke::new(1.0, t.border));
+    ui.painter().line_segment([pos2(x, start.y + 6.0), pos2(x, start.y + CONTENT_H + LABEL_H - 1.0)], Stroke::new(1.0, t.border));
     ui.add_space(7.0);
 }
 

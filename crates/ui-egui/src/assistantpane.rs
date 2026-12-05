@@ -3335,7 +3335,8 @@ pub(crate) mod tests {
         finish(&mut app, Some(warning.clone()));
         finish(&mut app, Some(warning));
         assert_eq!(app.session.notices.len(), 1);
-        assert!(app.session.notices[0].text.contains("newer RustGIS"));
+        // The notice goes through the display funnel, so the project name reads as the fork's brand.
+        assert!(app.session.notices[0].text.contains("newer PandaGIS"));
         assert!(app.assistant.login_error.as_ref().unwrap().detail.contains("newer RustGIS"));
         let mut other = plan_app();
         other.assistant.agent.as_mut().unwrap().config = Config::from_env("custom");

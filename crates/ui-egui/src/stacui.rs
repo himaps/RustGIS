@@ -4229,7 +4229,8 @@ mod tests {
             let Some(JsonView { raw: Raw::Shown { text, note, .. }, .. }) = &app.ui.stac.json else { panic!("landed") };
             assert!(text.contains("scene-1") && !text.contains("alternate"));
             let note = note.as_deref().unwrap_or("");
-            assert!(note.contains("was not read") && note.contains("what RustGIS read"), "{note}");
+            // The note reads through the display funnel: the project name is the fork's brand there.
+            assert!(note.contains("was not read") && note.contains("what PandaGIS read"), "{note}");
         }
     }
 

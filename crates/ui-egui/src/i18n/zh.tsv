@@ -45,6 +45,7 @@
 18TWL8395907350 · 2600000 mE 1200000 mN EPSG:2056	18TWL8395907350 · 2600000 mE 1200000 mN EPSG:2056
 3010, lv95	3010, lv95
 3D mesh	三维网格
+3° zone {three}, 6° zone {six}	3°带 {three}，6°带 {six}
 40.7128 · 40°42′46″N	40.7128 · 40°42′46″N
 <None>	<无>
 <null>	<null>
@@ -124,6 +125,7 @@ A result the model keeps, under a name	模型以某个名称保留的结果
 A rustgis-cli command, for a POSIX shell (macOS, Linux, WSL, Git Bash)	rustgis-cli 命令，用于 POSIX shell（macOS、Linux、WSL、Git Bash）
 A saved key could not be read. A key entered now will be kept for this session only.	无法读取已保存的密钥。现在输入的密钥仅在本次会话中保留。
 A search area holds at most {n} shapes: Clear it to start again	搜索区域最多容纳 {n} 个形状：清除后重新开始
+a semi-major axis over 0, and a semi-minor axis between 0 and it	长半轴应大于 0，短半轴应在 0 到长半轴之间
 A service import or refresh is already running.	服务导入或刷新已在进行中。
 A service's layers stay in their service group.	服务的图层保留在其服务分组中。
 A sign-in is remembered on this computer: it signs in when a file needs it.	此计算机已记住登录信息，读取需要登录的文件时会自动登录。
@@ -145,6 +147,7 @@ A token is set.	已设置令牌。
 A value of {field}	{field} 的值
 a vector a pixel	每个像素一个向量
 a vector an image patch	每个影像块一个向量
+a UTM zone is 1 to 60	UTM 带号应为 1 到 60
 A WGS 84 UTM zone for MGRS labels, by its EPSG code (32632); empty: the map's when it is one, else the zone at the frame's centre.	用于 MGRS 标注的 WGS 84 UTM 分带，以其 EPSG 代码表示（32632）；留空：地图坐标系为 UTM 分带时使用它，否则使用框架中心所在的分带。
 A Zarr store (format 2 or 3) by its web address, with consolidated metadata, or a folder on this computer. A variable's map is read for the steps picked of its other dimensions, such as time.	通过网址指定的 Zarr 存储（格式 2 或 3，需含合并元数据），或本机上的文件夹。变量的地图按其他维度（如时间）中所选的步长读取。
 A Zarr variable's values through time at points clicked on the map.	在地图上单击的点处 Zarr 变量随时间变化的值。
@@ -376,6 +379,7 @@ AI	AI
 AI Assistant	AI 助手
 AI provider	AI 提供商
 AI\nAssistant	AI\n助手
+Albers Equal Area	阿尔伯斯等积圆锥投影
 Albers Equal Area Conic	阿尔伯斯等积圆锥投影
 Alignment	对齐
 All	全部
@@ -520,6 +524,7 @@ Attributes	属性
 Attribution	署名
 Aurora	极光
 Auto	自动
+Auto (detected)	自动（检测结果）
 Auto Cache	自动缓存
 Auto-complete (2 clicks)	自动完成（2 次单击）
 Auto-complete Profile	自动完成剖面
@@ -578,6 +583,7 @@ Below	下方
 Below 1:5,000,000 show everything; beyond it only what matches:	比例尺小于 1:5,000,000 时显示全部；超出后仅显示匹配项：
 Below Left	左下方
 Below Right	右下方
+Bessel 1841	贝塞尔 1841
 Best	最佳
 Between cells (bilinear)	像元之间（双线性）
 Bevel	斜接角
@@ -724,6 +730,8 @@ Center X	中心 X
 Center Y	中心 Y
 Centered	居中
 Central meridian	中央经线
+central meridian is a longitude between -180 and 180	中央经线应为 -180 到 180 之间的经度
+CGCS2000 (GRS 80)	CGCS2000（GRS 80）
 Chain functions	串联函数
 Chain raster functions.	串联栅格函数。
 Change dataset	更改数据集
@@ -827,6 +835,7 @@ Circle	圆形
 Circle Construction	圆形构造
 Circle Radius (km)	圆半径（km）
 Cities	城市
+Clarke 1866	克拉克 1866
 Class	类
 Class color	类颜色
 Class Fields	类字段
@@ -1150,9 +1159,11 @@ Current: {action}	当前：{action}
 Curve	曲线
 Curved	曲线
 Custom	自定义
+Custom ellipsoid	自定义椭球
 Custom Min/Max	自定义最小值/最大值
 Customize	自定义
 Customize keyboard shortcuts.	自定义键盘快捷键。
+Custom…	自定义…
 Cut	剪切
 Cut a raster into web map tiles	将栅格切分为 Web 地图瓦片
 Cut a raster into web map tiles (XYZ PNG) with a viewer page.	将栅格切分为 Web 地图瓦片（XYZ PNG），并附带查看器页面。
@@ -1191,6 +1202,7 @@ Database connections are used by the desktop app	数据库连接由桌面应用�
 Database user	数据库用户
 databases are read through DuckDB, a program the browser can't run	数据库通过 DuckDB 读取，而浏览器无法运行该程序
 Database…	数据库…
+dBASE encoding	数据源编码
 Dataset	数据集
 Datasets on Hugging Face by name or owner/name; browse a dataset's files and add GeoTIFFs, GeoParquet, PMTiles, LiDAR and other files.	按名称或 owner/name 查找 Hugging Face 上的数据集；浏览数据集的文件并添加 GeoTIFF、GeoParquet、PMTiles、LiDAR 等文件。
 Date	日期
@@ -1201,6 +1213,7 @@ Dates	日期
 Dates a cell needs	单元所需日期数
 Dates a cell needs is a whole number, or empty for half	单元所需日期数应为整数，留空则为一半
 DateTime	日期时间
+Datum	大地基准
 Datum Grids	基准转换格网
 Day	日
 Day and night shading for a time.	某一时刻的昼夜阴影。
@@ -1219,6 +1232,7 @@ Default Border	默认边框
 Default can't be removed. You can rename or hide it.	无法移除“默认”。您可以将其重命名或隐藏。
 Define Projection	定义投影
 Define Projection…	定义投影…
+Define…	自定义坐标系
 Definition Query	定义查询
 Definition query	定义查询
 Definition\nQuery	定义\n查询
@@ -1563,6 +1577,7 @@ End Offset	终点偏移
 Endpoint	端点
 Enhancement	增强
 Enter	Enter
+Enter a code page name or number, such as Shift_JIS or 932.	输入编码名称或代码页编号，如 Shift_JIS 或 932。
 Enter a positive distance in m, km, ft or mi.	请输入以 m、km、ft 或 mi 为单位的正距离。
 Enter a valid query parameter name before testing this connection.	测试此连接前，请输入有效的查询参数名称。
 Enter an activation code	请输入激活码
@@ -1596,6 +1611,7 @@ EPSG:4326	EPSG:4326
 Equal	Equal
 Equal Earth	Equal Earth 等积投影
 Equal Interval	相等间隔
+Equidistant Cylindrical	等距圆柱投影
 Equirectangular (Plate Carrée)	等距圆柱投影（Plate Carrée）
 Erase	擦除
 Erase Features	擦除要素
@@ -1722,6 +1738,9 @@ Fallback	后备字体
 fallback font	后备字体
 FALSE	FALSE
 False color urban	城市假彩色
+False easting	假东坐标
+false easting and northing are numbers of metres	假东坐标与假北坐标应为以米为单位的数值
+False northing	假北坐标
 Farthest	最远距离
 Faster drawing: no antialiasing.	更快绘制：不进行抗锯齿。
 Favourite Arrangement	收藏的排列方式
@@ -1904,6 +1923,7 @@ Function Editor	函数编辑器
 Functions ▾	函数 ▾
 Gamma	伽马
 Ganymede	木卫三
+Gauss-Krüger (Transverse Mercator)	高斯-克吕格投影（横轴墨卡托）
 Gemini stopped the reply ({reason}).	Gemini 停止了回复（{reason}）。
 General	常规
 Generalization	综合
@@ -2254,6 +2274,7 @@ Interface font: {font}	界面字体：{font}
 Interface Scale	界面缩放
 Interface scale held to {percent}%	界面缩放已限制为 {percent}%
 Interpolate a surface from points (IDW)	由点插值生成表面（IDW）
+International 1924 (Hayford)	国际 1924 椭球（海福德）
 Interpolates a 2-band raster surface (Prediction and Variance) from point features using Ordinary Kriging.	使用普通克里金法根据点要素插值生成双波段栅格表面（预测值和方差）。
 Interpolates a raster surface from feature values by inverse distance weighting, as QGIS does.	与 QGIS 相同，使用反距离加权法根据要素值插值生成栅格表面。
 Interpolation	插值
@@ -2378,6 +2399,7 @@ Kind	类型
 kind is required	需要提供 kind
 KML	KML
 KMZ	KMZ
+Krassowsky 1940 (SK-42)	克拉索夫斯基 1940（SK-42）
 Label	标注
 Label Class	标注类
 Label Distance Range	标注距离范围
@@ -2416,6 +2438,10 @@ Later	稍后
 latest	最新
 Latitude	纬度
 Latitude (Y)	纬度（Y）
+Latitude and Longitude	经纬网
+Latitude of origin	原点纬度
+latitude of origin is between -90 and 90	原点纬度应为 -90 到 90 之间的数值
+Latitude of true scale	真尺度纬线
 Lay the nodes out along the flow	沿流程布置节点
 Layer	图层
 layer	图层
@@ -2696,12 +2722,14 @@ Measure Distance	测量距离
 Measure geodesic distances and areas on the map.	在地图上测量测地距离和面积。
 Measure on this body, with one of its basemaps.	在此天体上使用其某个底图进行测量。
 Measure with an elevation raster	使用高程栅格测量
+Measured Grid	量测格网
 Measured grid	量测格网
 Measured grid's coordinate system	量测格网的坐标系
 Measurement units	测量单位
 Measurement units must be metric or imperial	测量单位必须为公制或英制
 Measurements so far.	迄今为止的测量结果。
 Measures the cost and length of the cheapest way along a line network from each origin to each destination.	沿线网络测量从每个起点到每个目的地的最低成本路径的成本和长度。
+Mercator	墨卡托
 Mensuration	量测
 Mensuration Tools	量测工具
 Mercury	水星
@@ -2823,6 +2851,7 @@ MySQL/MariaDB	MySQL/MariaDB
 N/S/E/W	N/S/E/W
 Name	名称
 Name (optional)	名称（可选）
+Name a projection and fill in its parameters	为投影命名并填写其参数
 name or code	名称或代码
 name the plugin whose panel to open: {"id": plugin id}	请指定要打开其面板的插件：{"id": plugin id}
 Name uses a text field named name. Leave it blank if the selected layer has no such field.	名称使用名为 name 的文本字段。如果所选图层没有该字段，请留空。
@@ -2946,6 +2975,7 @@ no date in the name	名称中没有日期
 No diagnostic entries match this filter.	没有符合此筛选条件的诊断条目。
 No edits since the project was saved	自工程保存以来没有编辑
 no element is selected	未选择元素
+no EPSG code: kept as a custom system	无 EPSG 码：按自定义坐标系保存
 No features are selected in this layer.	此图层中没有选中的要素。
 No field of this layer holds dates.	此图层没有包含日期的字段。
 No fields match	没有匹配的字段
@@ -3297,6 +3327,7 @@ Panel	面板
 Paper	纸张
 Parallel	平行
 Parameter name	参数名称
+Parameters	参数
 Parent folder	上级文件夹
 parks, bike lanes, flood zones…	公园、自行车道、洪水区…
 Password	密码
@@ -3563,6 +3594,7 @@ Read and write files on this computer	读写此计算机上的文件
 Read Connection File	读取连接文件
 Read error	读取错误
 Read the bands picked for the view (at most about 6 km a side)	读取为视图选定的波段（每边最多约 6 km）
+Read the file's text in this encoding; automatic takes it from the file's own code page marker	按此编码读取文件文本；选择“自动（检测结果）”时取自文件自带的代码页标记
 Read the map's layers and features	读取地图的图层和要素
 Read the points in the view, coloured by their principal components	读取视图中的点，按其主成分着色
 Read the selected layer's local source again. Folders reload only when you choose Reload Data; they are not watched. Undo restores in-memory data and configuration, not overwritten files or historical streamed contents.	重新读取所选图层的本地数据源。文件夹只有在您选择重新加载数据时才会重新加载；不会被监视。撤销会恢复内存中的数据和配置，但不会恢复被覆盖的文件或历史流式内容。
@@ -3956,6 +3988,8 @@ Scale (×)	缩放 (×)
 scale 0.9996	比例因子 0.9996
 Scale 1:	比例尺 1:
 Scale and rotate entered distances and directions to the grid.	将输入的距离和方向缩放并旋转到格网。
+Scale factor	比例因子
+scale factor is a number over 0 and at most 10	比例因子应为大于 0 且不超过 10 的数值
 Scale ×2	缩放 ×2
 Scale ×½	缩放 ×½
 Scale\nBar	比例\n尺
@@ -4336,6 +4370,7 @@ Source Key Field	源键字段
 Source Table / Layer	源表/图层
 Source-layer Name	源图层名称
 South	南
+south	南半球
 South Korea	韩国
 South Polar Stereographic	南极球面投影
 Space or middle-drag pans; releasing Space returns to the active drawing tool. Undo/Redo use the existing commands.	按住 Space 或用中键拖动可平移；松开 Space 返回当前绘制工具。撤销/重做使用现有命令。
@@ -4422,6 +4457,10 @@ Stack on the current basemaps	叠加在当前底图之上
 Standalone Tables	独立表
 Standard Deviation	标准差
 Standard deviation	标准差
+Standard parallel 1	标准纬线 1
+Standard parallel 2	标准纬线 2
+standard parallels are latitudes between -89 and 89	标准纬线应为 -89 到 89 之间的纬度
+standard parallels average within 0.5° of the equator, which makes no cone	标准纬线的平均值在赤道 0.5° 以内，无法构成圆锥
 Star	星形
 Stars	星空
 Start	开始
@@ -4865,6 +4904,7 @@ The system keychain is unavailable, so this sign-in won't be remembered: it last
 The system keychain is unavailable.	系统钥匙串不可用。
 The system refused a thread to do this on ({error}); try again	系统拒绝为此操作提供线程（{error}）；请重试
 the system refused a thread to read them on ({error})	系统拒绝提供读取它们的线程（{error}）
+the system needs a name	该坐标系需要名称
 The task's steps changed, so the step being edited was closed: edit it again.	任务的步骤已更改，因此正在编辑的步骤已关闭：请重新编辑。
 The tile URL has an unsupported placeholder.	瓦片 URL 包含不支持的占位符。
 The time series couldn't start: {error}	无法启动时间序列：{error}
@@ -5254,6 +5294,9 @@ USGS The National Map's map services (topographic maps, imagery, elevation, hydr
 Using ChatGPT plan	正在使用 ChatGPT 套餐
 Utilities	公用设施
 UTM	UTM
+UTM (6° zones)	UTM（6° 分带）
+UTM zone	UTM 带号
+UTM Zones	UTM 分带
 Valid combinations, one per line: a, b	有效组合，每行一个：a, b
 Valid expression · {n} matching rows	有效表达式 · {n} 个匹配行
 Valid: {n} of {of} features match	有效：{of} 个要素中有 {n} 个匹配
@@ -5357,6 +5400,7 @@ Weights	权重
 Welcome to RustGIS	欢迎使用 RustGIS
 West	西
 WFS	WFS
+WGS 84	WGS 84
 WGS 84 / Globe	WGS 84 / 地球仪
 WGS 84 / Web Mercator	WGS 84 / Web Mercator
 What each slice or bar says beside it: its value, its share in percent, or both	在每个扇区或条形旁显示的内容：数值、百分比或两者
@@ -5494,6 +5538,7 @@ Zarr…	Zarr…
 Zonal Statistics	分区统计
 Zone Field	区域字段
 Zone Fields	分区字段
+zone in front	带号在前
 Zone Polygons	分区多边形
 Zoom	缩放
 Zoom about the pointer	围绕指针缩放
