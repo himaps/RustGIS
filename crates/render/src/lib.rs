@@ -8259,13 +8259,17 @@ fn render_frame(
                             }
                             None => (l.x as f32, l.y as f32),
                         };
+                        // The labels' own color, else the lines' (opaque, however transparent the
+                        // lines draw); the halo takes it too, when the style asks for one.
+                        let color = style.label_color.map_or(color, |c| Rgba::rgb(c.r(), c.g(), c.b()));
+                        let halo = style.halo.then(|| halo_for(color));
                         labels.push(PlacedLabel {
                             text: l.text,
                             x,
                             y,
                             size: style.label_pt() as f32,
                             color,
-                            halo: Some(halo_for(color)),
+                            halo,
                             halo_width: None,
                             bold: false,
                             icon: None,

@@ -21084,10 +21084,20 @@ fn the_graticule_goes_on_top_in_a_color_of_its_own() {
 fn the_graticule_takes_a_type_and_a_measured_grids_system() {
     use rustgis_map::graticule::GraticuleType;
     // The style half of the answer, as the keys given leave it.
-    fn style(step: f64, width: f64, labels: bool, label_size: f64, format: &str, hemisphere: bool, edges: &str) -> Value {
+    fn style(
+        step: f64,
+        width: f64,
+        labels: bool,
+        label_size: f64,
+        label_color: Value,
+        halo: bool,
+        format: &str,
+        hemisphere: bool,
+        edges: &str,
+    ) -> Value {
         json!({
             "step": step, "width": width, "labels": labels, "labelSize": label_size,
-            "format": format, "hemisphere": hemisphere, "edges": edges,
+            "labelColor": label_color, "halo": halo, "format": format, "hemisphere": hemisphere, "edges": edges,
         })
     }
     let mut s = world();
@@ -21096,7 +21106,7 @@ fn the_graticule_takes_a_type_and_a_measured_grids_system() {
     let r = s.run("map.graticule", &json!({"type": "UTM"})).unwrap();
     assert_eq!(
         r,
-        json!({"on": true, "type": "utm", "crs": null, "onTop": false, "color": null, "style": style(0.0, 0.0, true, 10.0, "decimal", true, "bottomLeft")})
+        json!({"on": true, "type": "utm", "crs": null, "onTop": false, "color": null, "style": style(0.0, 0.0, true, 10.0, Value::Null, true, "decimal", true, "bottomLeft")})
     );
     // No parameters: toggled, the type kept.
     s.run("map.graticule", &json!({})).unwrap();
@@ -21104,14 +21114,14 @@ fn the_graticule_takes_a_type_and_a_measured_grids_system() {
     let r = s.run("map.graticule", &json!({"type": "measured", "crs": " EPSG:2056 "})).unwrap();
     assert_eq!(
         r,
-        json!({"on": true, "type": "measured", "crs": "EPSG:2056", "onTop": false, "color": null, "style": style(0.0, 0.0, true, 10.0, "decimal", true, "bottomLeft")})
+        json!({"on": true, "type": "measured", "crs": "EPSG:2056", "onTop": false, "color": null, "style": style(0.0, 0.0, true, 10.0, Value::Null, true, "decimal", true, "bottomLeft")})
     );
     // MGRS (#1042), named in any case, and kept with the project; it takes no system either.
     let r = s.run("map.graticule", &json!({"type": " Mgrs "})).unwrap();
     // (The measured grid's system is kept for when it is picked again.)
     assert_eq!(
         r,
-        json!({"on": true, "type": "mgrs", "crs": "EPSG:2056", "onTop": false, "color": null, "style": style(0.0, 0.0, true, 10.0, "decimal", true, "bottomLeft")})
+        json!({"on": true, "type": "mgrs", "crs": "EPSG:2056", "onTop": false, "color": null, "style": style(0.0, 0.0, true, 10.0, Value::Null, true, "decimal", true, "bottomLeft")})
     );
     let back = crate::Project::from_json(&serde_json::to_string(&s.project).unwrap()).unwrap();
     assert_eq!(back.map().graticule_type, GraticuleType::Mgrs);
@@ -21120,7 +21130,7 @@ fn the_graticule_takes_a_type_and_a_measured_grids_system() {
     let r = s.run("map.graticule", &json!({"type": "measured", "crs": " EPSG:2056 "})).unwrap();
     assert_eq!(
         r,
-        json!({"on": true, "type": "measured", "crs": "EPSG:2056", "onTop": false, "color": null, "style": style(0.0, 0.0, true, 10.0, "decimal", true, "bottomLeft")})
+        json!({"on": true, "type": "measured", "crs": "EPSG:2056", "onTop": false, "color": null, "style": style(0.0, 0.0, true, 10.0, Value::Null, true, "decimal", true, "bottomLeft")})
     );
     for (p, e) in [
         (json!({"type": "ups"}), "type must be one of degrees, measured, utm, mgrs, not \"ups\""),
@@ -21190,12 +21200,16 @@ fn the_graticule_takes_a_type_and_a_measured_grids_system() {
     let r = s
         .run(
             "map.graticule",
-            &json!({"step": 0.5, "width": 1.5, "labels": true, "labelSize": 12.0, "format": "dms", "hemisphere": false, "edges": "top,right"}),
+            &json!({"step": 0.5, "width": 1.5, "labels": true, "labelSize": 12.0, "labelColor": "#FF4000", "halo": false, "format": "dms", "hemisphere": false, "edges": "top,right"}),
         )
         .unwrap();
-    assert_eq!(r["style"], style(0.5, 1.5, true, 12.0, "dms", false, "custom"));
+    assert_eq!(r["style"], style(0.5, 1.5, true, 12.0, json!("#FF4000"), false, "dms", false, "custom"));
     assert!(s.map().graticule);
     assert!(!s.map().graticule_style.hemisphere);
+    // The label's color follows the lines again when "" or null is given.
+    s.run("map.graticule", &json!({"labelColor": ""})).unwrap();
+    assert_eq!(s.map().graticule_style.label_color, None);
+    assert!(!s.map().graticule_style.halo, "the halo keeps what was given");
     // A default style is not written into the project; this one is (the map's keys snake_case, as
     // the graticule's other keys are), and reads back.
     let text = serde_json::to_string(&s.project).unwrap();
@@ -21211,6 +21225,9 @@ fn the_graticule_takes_a_type_and_a_measured_grids_system() {
         (json!({"width": 9.0}), "width must be 0 (the theme's) or 0.1 to 4 points, not 9"),
         (json!({"labelSize": 99.0}), "labelSize must be 0 (the theme's) or 4 to 24 points, not 99"),
         (json!({"labels": 2}), "labels must be true or false"),
+        (json!({"labelColor": "#0G00"}), "labelColor must be #RRGGBB or #RRGGBBAA"),
+        (json!({"labelColor": 3}), "labelColor must be a color or \"\""),
+        (json!({"halo": "maybe"}), "halo must be true or false"),
         (json!({"format": "utm"}), "format must be \"decimal\" or \"dms\", not \"utm\""),
         (json!({"edges": "sideways"}), "edges must be one of bottomLeft, all, bottomLeftRight, none, topBottomLeft"),
     ] {

@@ -79,7 +79,7 @@ pub fn commands() -> Vec<C> {
         C::new("map.basemap", "Basemap", "Home › Add", basemap).roles(&[]).effects(crate::policy::Effects::NONE)
             .params(r##"{"name": "paper"|"midnight"|"ocean"|"atlas"|"blank", "keepTiles"?: bool (keeps the web tile basemaps over it), "color"?: "#RRGGBB" (blank: the paper's colour, drawn where a blank map draws white, the tilted view's sky included; null or #FFFFFF: white; default: as it was. Another basemap takes the paper off and keeps its own colours; a color given with it is said as a warning)}"##),
         C::new("map.graticule", "Graticule", "View › Display", graticule).roles(&[]).effects(crate::policy::Effects::NONE)
-        .params(r##"{"on"?: bool (toggles when omitted, on when a type, crs or style is given, kept as it is when only onTop or color is given), "type"?: "degrees"|"measured"|"utm"|"mgrs", "crs"?: a projected system for the measured grid (EPSG:2056, WKT or a PROJ string; "" or null: the map's own when projected, else the UTM zone at the view's centre), "onTop"?: bool (the lines over the layers, under the labels; false or null: with the basemap, under the layers), "color"?: "#RRGGBB"|"#RRGGBBAA" ("" or null: the basemap's), "step"?: degrees between the degrees graticule's lines (0 or null: one picked for the view), "width"?: points (0: the theme's), "labels"?: bool (latitude and longitude labels at the view's edges), "labelSize"?: points (0: the theme's), "format"?: "decimal"|"dms", "hemisphere"?: bool (112.5°W rather than -112.5°), "edges"?: "bottomLeft"|"all"|"bottomLeftRight"|"none"|"topBottomLeft" or a list such as "top,right" (style keys are the degrees graticule's; the other types step by their own algorithms)}"##),
+        .params(r##"{"on"?: bool (toggles when omitted, on when a type, crs or style is given, kept as it is when only onTop or color is given), "type"?: "degrees"|"measured"|"utm"|"mgrs", "crs"?: a projected system for the measured grid (EPSG:2056, WKT or a PROJ string; "" or null: the map's own when projected, else the UTM zone at the view's centre), "onTop"?: bool (the lines over the layers, under the labels; false or null: with the basemap, under the layers), "color"?: "#RRGGBB"|"#RRGGBBAA" ("" or null: the basemap's), "step"?: degrees between the degrees graticule's lines (0 or null: one picked for the view), "width"?: points (0: the theme's), "labels"?: bool (latitude and longitude labels at the view's edges), "labelSize"?: points (0: the theme's), "labelColor"?: "#RRGGBB"|"#RRGGBBAA" ("" or null: the lines' color), "halo"?: bool (the labels' halo, default on), "format"?: "decimal"|"dms", "hemisphere"?: bool (112.5°W rather than -112.5°), "edges"?: "bottomLeft"|"all"|"bottomLeftRight"|"none"|"topBottomLeft" or a list such as "top,right" (style keys are the degrees graticule's; the other types step by their own algorithms)}"##),
         C::new("map.reloadWebLayers", "Reload Web Layers", "View › Display", |_, _| {
             // The map view draws again when the tile cache's generation moves.
             crate::render::rustgis_tiles::cache::clear();
@@ -1358,6 +1358,22 @@ fn graticule(s: &mut Session, p: &Value) -> CmdResult {
         style.labels = super::bool_value(v).ok_or_else(|| format!("labels must be true or false, not {v}"))?;
         restyled = true;
     }
+    if let Some(v) = p.get("labelColor") {
+        style.label_color = match v {
+            Value::Null => None,
+            Value::String(c) if c.trim().is_empty() => None,
+            Value::String(c) => Some(
+                rustgis_map::Rgba::from_hex(c)
+                    .ok_or_else(|| format!("labelColor must be #RRGGBB or #RRGGBBAA (\"\" or null to follow the lines), not {v}"))?,
+            ),
+            other => return Err(format!("labelColor must be a color or \"\", not {other}")),
+        };
+        restyled = true;
+    }
+    if let Some(v) = p.get("halo") {
+        style.halo = super::bool_value(v).ok_or_else(|| format!("halo must be true or false, not {v}"))?;
+        restyled = true;
+    }
     if let Some(v) = p.get("hemisphere") {
         style.hemisphere = super::bool_value(v).ok_or_else(|| format!("hemisphere must be true or false, not {v}"))?;
         restyled = true;
@@ -1419,6 +1435,8 @@ fn graticule(s: &mut Session, p: &Value) -> CmdResult {
             "width": m.graticule_style.width,
             "labels": m.graticule_style.labels,
             "labelSize": m.graticule_style.label_size,
+            "labelColor": m.graticule_style.label_color.map(rustgis_map::Rgba::hex),
+            "halo": m.graticule_style.halo,
             "format": m.graticule_style.format.code(),
             "hemisphere": m.graticule_style.hemisphere,
             "edges": m.graticule_style.edges.code(),

@@ -2062,69 +2062,89 @@ fn graticule_menu(ui: &mut Ui, app: &mut RustGisApp) {
     let current = app.session.map().graticule_rgba();
     ui.horizontal(|ui| {
         let name = ui.label(tl!("Grid color"));
-        // Named by its label, for a screen reader. The saved color's RGB is kept at no opacity
-        // (`rgba_button`), so raising only the opacity keeps the color.
-        let (resp, picked) = crate::widgets::rgba_button(ui, current);
-        let resp = resp.on_hover_text(tl!("The grid's color and opacity")).labelled_by(name.id);
-        if let Some(picked) = picked {
-            crate::widgets::one_step_per_press(app, &resp);
-            if let Err(e) = app.run("map.graticule", json!({"color": picked.hex8()})) {
-                app.session.notify(e, true);
-            }
-        }
-        if ui
-            .add_enabled(set, egui::Button::new(tl!("Default")))
-            .on_hover_text(tl!("The basemap's grid color"))
-            .on_disabled_hover_text(tl!("The grid already has the basemap's color"))
-            .clicked()
-            && let Err(e) = app.run("map.graticule", json!({"color": null}))
-        {
-            app.session.notify(e, true);
-        }
+        // The picker is a submenu with the picker drawn straight into it, not a free popup: a
+        // popup would sit outside this menu's rect, and a click in it would close this menu
+        // before the picker took it, where a submenu is egui's own child and holds the menu open.
+        let chip = egui::RichText::new("⬤").size(13.0).color(egui::Color32::from_rgb(current.r(), current.g(), current.b()));
+        let menu = ui
+            .menu_button(chip, |ui| {
+                let picker = ui.scope_id().with("grid_color_picker");
+                let mut hsva = ui.data(|d| d.get_temp::<egui::ecolor::Hsva>(picker)).unwrap_or_else(|| {
+                    let mut hsva = egui::ecolor::Hsva::from_srgb([current.r(), current.g(), current.b()]);
+                    hsva.a = f32::from(current.a()) / 255.0;
+                    hsva
+                });
+                let before = hsva;
+                if egui::color_picker::color_picker_hsva_2d(ui, &mut hsva, egui::color_picker::Alpha::OnlyBlend) {
+                    let picked = crate::widgets::picked_colour(hsva, before, current);
+                    if let Err(e) = app.run("map.graticule", json!({"color": picked.hex8()})) {
+                        app.session.notify(e, true);
+                    }
+                }
+                ui.data_mut(|d| d.insert_temp(picker, hsva));
+                if ui
+                    .add_enabled(set, egui::Button::new(tl!("Default")))
+                    .on_hover_text(tl!("The basemap's grid color"))
+                    .on_disabled_hover_text(tl!("The grid already has the basemap's color"))
+                    .clicked()
+                    && let Err(e) = app.run("map.graticule", json!({"color": null}))
+                {
+                    app.session.notify(e, true);
+                    ui.close();
+                }
+            })
+            .response;
+        // Named by its label, for a screen reader.
+        menu.on_hover_text(tl!("The grid's color and opacity")).labelled_by(name.id);
     });
     ui.separator();
     // The interval, the width and the edge labels are the degrees graticule's: a measured grid,
     // the UTM zones and MGRS step by their own algorithms, so the controls stand grey rather than
-    // hidden, where hiding them would read as the feature being gone.
+    // hidden, where hiding them would read as the feature being gone. Each control shares its
+    // row's center line with its label.
     let style = app.session.map().graticule_style;
     ui.add_enabled_ui(kind == GraticuleType::Degrees, |ui| {
-        let name = ui.label(tl!("Interval"));
-        let mut step = style.step;
-        let resp = ui
-            .add(
-                egui::DragValue::new(&mut step)
-                    .update_while_editing(false)
-                    .range(0.0..=MAX_STEP)
-                    .speed(0.05)
-                    .max_decimals(4)
-                    .custom_formatter(|v, _| if v <= 0.0 { tl!("Auto").to_string() } else { format!("{v}°") }),
-            )
-            .on_hover_text(tl!("Degrees between the grid's lines; Auto picks one for the view"))
-            .labelled_by(name.id);
-        crate::widgets::one_step_per_press(app, &resp);
-        if resp.changed()
-            && let Err(e) = app.run("map.graticule", json!({"step": step}))
-        {
-            app.session.notify(e, true);
-        }
-        let name = ui.label(tl!("Line width"));
-        let mut width = style.width_pt();
-        let resp = ui
-            .add(
-                egui::DragValue::new(&mut width)
-                    .update_while_editing(false)
-                    .range(0.1..=MAX_WIDTH)
-                    .speed(0.05)
-                    .max_decimals(2)
-                    .suffix(" pt"),
-            )
-            .labelled_by(name.id);
-        crate::widgets::one_step_per_press(app, &resp);
-        if resp.changed()
-            && let Err(e) = app.run("map.graticule", json!({"width": width}))
-        {
-            app.session.notify(e, true);
-        }
+        ui.horizontal(|ui| {
+            let name = ui.label(tl!("Interval"));
+            let mut step = style.step;
+            let resp = ui
+                .add(
+                    egui::DragValue::new(&mut step)
+                        .update_while_editing(false)
+                        .range(0.0..=MAX_STEP)
+                        .speed(0.05)
+                        .max_decimals(4)
+                        .custom_formatter(|v, _| if v <= 0.0 { tl!("Auto").to_string() } else { format!("{v}°") }),
+                )
+                .on_hover_text(tl!("Degrees between the grid's lines; Auto picks one for the view"))
+                .labelled_by(name.id);
+            crate::widgets::one_step_per_press(app, &resp);
+            if resp.changed()
+                && let Err(e) = app.run("map.graticule", json!({"step": step}))
+            {
+                app.session.notify(e, true);
+            }
+        });
+        ui.horizontal(|ui| {
+            let name = ui.label(tl!("Line width"));
+            let mut width = style.width_pt();
+            let resp = ui
+                .add(
+                    egui::DragValue::new(&mut width)
+                        .update_while_editing(false)
+                        .range(0.1..=MAX_WIDTH)
+                        .speed(0.05)
+                        .max_decimals(2)
+                        .suffix(" pt"),
+                )
+                .labelled_by(name.id);
+            crate::widgets::one_step_per_press(app, &resp);
+            if resp.changed()
+                && let Err(e) = app.run("map.graticule", json!({"width": width}))
+            {
+                app.session.notify(e, true);
+            }
+        });
         ui.add_space(2.0);
         let mut labels = style.labels;
         if ui.checkbox(&mut labels, tl!("Labels at the edges")).changed()
@@ -2133,46 +2153,48 @@ fn graticule_menu(ui: &mut Ui, app: &mut RustGisApp) {
             app.session.notify(e, true);
         }
         ui.add_enabled_ui(style.labels, |ui| {
-            egui::Grid::new("graticule_labels").num_columns(2).spacing([8.0, 6.0]).show(ui, |ui| {
-                let name = ui.label(tl!("Edges"));
-                egui::ComboBox::from_id_salt("graticule_edges_pick")
-                    .selected_text(tl!(style.edges.label()))
-                    .show_ui(ui, |ui| {
-                        for edges in GridEdges::ALL {
-                            if ui.selectable_label(style.edges == edges, tl!(edges.label())).clicked()
-                                && style.edges != edges
+            // The dropdowns are submenus, not combo boxes: a combo's list is a popup outside this
+            // menu's rect, and a click in it would close this menu before the list took it, where
+            // a submenu is egui's own child and holds the menu open.
+            ui.horizontal(|ui| {
+                ui.label(tl!("Edges"));
+                submenu(ui, tl!(style.edges.label()), |ui| {
+                    for edges in GridEdges::ALL {
+                        if ui.add(egui::Button::selectable(style.edges == edges, tl!(edges.label()))).clicked() {
+                            if style.edges != edges
                                 && let Err(e) = app.run("map.graticule", json!({"edges": edges.code()}))
                             {
                                 app.session.notify(e, true);
                             }
+                            ui.close();
                         }
-                    })
-                    .response
-                    .labelled_by(name.id);
-                ui.end_row();
-                let name = ui.label(tl!("Format"));
-                egui::ComboBox::from_id_salt("graticule_format")
-                    .selected_text(tl!(style.format.label()))
-                    .show_ui(ui, |ui| {
-                        for f in CoordFormat::ALL {
-                            if ui.selectable_label(style.format == f, tl!(f.label())).clicked()
-                                && style.format != f
+                    }
+                });
+            });
+            ui.horizontal(|ui| {
+                ui.label(tl!("Format"));
+                submenu(ui, tl!(style.format.label()), |ui| {
+                    for f in CoordFormat::ALL {
+                        if ui.add(egui::Button::selectable(style.format == f, tl!(f.label()))).clicked() {
+                            if style.format != f
                                 && let Err(e) = app.run("map.graticule", json!({"format": f.code()}))
                             {
                                 app.session.notify(e, true);
                             }
+                            ui.close();
                         }
-                    })
-                    .response
-                    .labelled_by(name.id);
-                ui.end_row();
+                    }
+                });
+            });
+            ui.horizontal(|ui| {
                 let mut hemi = style.hemisphere;
                 if ui.checkbox(&mut hemi, tl!("Hemisphere letters")).on_hover_text(tl!("112.5°W, off: -112.5°")).changed()
                     && let Err(e) = app.run("map.graticule", json!({"hemisphere": hemi}))
                 {
                     app.session.notify(e, true);
                 }
-                ui.end_row();
+            });
+            ui.horizontal(|ui| {
                 let name = ui.label(tl!("Label size"));
                 let mut pt = style.label_pt();
                 let resp = ui
@@ -2191,8 +2213,50 @@ fn graticule_menu(ui: &mut Ui, app: &mut RustGisApp) {
                 {
                     app.session.notify(e, true);
                 }
-                ui.end_row();
             });
+            ui.horizontal(|ui| {
+                let name = ui.label(tl!("Label color"));
+                // The picker is a submenu with the picker drawn into it, as the grid color's is.
+                // The swatch shows the color the labels draw in: the one given, else the lines'.
+                let shown = style.label_color.unwrap_or(current);
+                let chip = egui::RichText::new("⬤").size(13.0).color(egui::Color32::from_rgb(shown.r(), shown.g(), shown.b()));
+                let menu = ui
+                    .menu_button(chip, |ui| {
+                        let picker = ui.scope_id().with("label_color_picker");
+                        let mut hsva = ui.data(|d| d.get_temp::<egui::ecolor::Hsva>(picker)).unwrap_or_else(|| {
+                            let mut hsva = egui::ecolor::Hsva::from_srgb([shown.r(), shown.g(), shown.b()]);
+                            hsva.a = f32::from(shown.a()) / 255.0;
+                            hsva
+                        });
+                        let before = hsva;
+                        if egui::color_picker::color_picker_hsva_2d(ui, &mut hsva, egui::color_picker::Alpha::OnlyBlend) {
+                            let picked = crate::widgets::picked_colour(hsva, before, shown);
+                            if let Err(e) = app.run("map.graticule", json!({"labelColor": picked.hex8()})) {
+                                app.session.notify(e, true);
+                            }
+                        }
+                        ui.data_mut(|d| d.insert_temp(picker, hsva));
+                        if ui
+                            .add_enabled(style.label_color.is_some(), egui::Button::new(tl!("Default")))
+                            .on_hover_text(tl!("The lines' color"))
+                            .on_disabled_hover_text(tl!("The labels already follow the lines' color"))
+                            .clicked()
+                            && let Err(e) = app.run("map.graticule", json!({"labelColor": null}))
+                        {
+                            app.session.notify(e, true);
+                            ui.close();
+                        }
+                    })
+                    .response;
+                // Named by its label, for a screen reader.
+                menu.on_hover_text(tl!("The labels' color; none follows the lines")).labelled_by(name.id);
+            });
+            let mut halo = style.halo;
+            if ui.checkbox(&mut halo, tl!("Halo")).on_hover_text(tl!("A halo keeps a label readable over the lines and the map")).changed()
+                && let Err(e) = app.run("map.graticule", json!({"halo": halo}))
+            {
+                app.session.notify(e, true);
+            }
         });
     });
     ui.separator();

@@ -6242,7 +6242,15 @@ impl RustGisApp {
                 rustgis_engine::cmd::share::gpkg_table(p, &ext)?;
                 let name = self.export_file_name(id, if ext == "shp" { "zip" } else { &ext }, table, annotation_export)?;
                 let (command, target) = if table { ("share.exportTable", "table") } else { ("share.exportLayer", "layer") };
-                return self.run_offering(command, &name, json!({target: id}), None);
+                let mut args = json!({target: id});
+                if ext == "geojson" {
+                    for key in ["rfc7946", "coordinatePrecision", "writeBbox", "nameMember", "pretty"] {
+                        if let Some(v) = p.get(key) {
+                            args[key] = v.clone();
+                        }
+                    }
+                }
+                return self.run_offering(command, &name, args, None);
             }
             "ui.exportRaster" if self.services.download.is_some() => {
                 // The web app: encode once and download. A tile layer is fetched on a thread of
@@ -6339,7 +6347,9 @@ impl RustGisApp {
                 let arguments = |path: String| {
                     let mut args = json!({"path": path});
                     args[target_key] = json!(id);
-                    for key in ["mode", "tableName"] {
+                    // The GeoJSON options ride along: the dialog read them from the user, and the
+                    // command takes them (they mean nothing to the other formats, which ignore them).
+                    for key in ["mode", "tableName", "rfc7946", "coordinatePrecision", "writeBbox", "nameMember", "pretty"] {
                         if let Some(v) = p.get(key) {
                             args[key] = v.clone();
                         }

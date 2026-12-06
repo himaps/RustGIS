@@ -2,6 +2,7 @@
 //! and northings in one projected system, the UTM zones with each zone's own grid, or the MGRS
 //! grid with its grid zone designations and 100 km squares named.
 
+use crate::Rgba;
 use serde::{Deserialize, Serialize};
 
 /// The lines of the map's graticule (View › Display › Graticule).
@@ -218,12 +219,17 @@ impl GridEdges {
 pub struct GraticuleStyle {
     /// The interval between lines, degrees; 0 picks one for the view.
     pub step: f64,
-    /// The line width, points; 0 is the theme's ([`DEFAULT_WIDTH`]).
+    /// The line width, points; 0 = 主题默认（[`DEFAULT_WIDTH`]）.
     pub width: f64,
     /// Whether the edges are labelled.
     pub labels: bool,
     /// The label size, points.
     pub label_size: f64,
+    /// The labels' color; none follows the lines' (opaque, however transparent they draw).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub label_color: Option<Rgba>,
+    /// Whether the labels draw with a halo (the map's own, against what is under them).
+    pub halo: bool,
     pub format: CoordFormat,
     /// `112.5°W`, rather than `-112.5°`.
     pub hemisphere: bool,
@@ -239,6 +245,8 @@ impl Default for GraticuleStyle {
             // this false to keep an older project's look to itself until its user asks.
             labels: true,
             label_size: DEFAULT_LABEL_PT,
+            label_color: None,
+            halo: true,
             format: CoordFormat::Decimal,
             hemisphere: true,
             edges: GridEdges::default(),

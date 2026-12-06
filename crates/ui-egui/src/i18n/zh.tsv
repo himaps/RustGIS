@@ -2057,8 +2057,10 @@ Harbour (qualitative)	港湾（定性）
 Hash marks	短线标记
 Hatch lines	阴影线
 Hazards	灾害
+Halo	描边
 Haze	霾
 Haze, fog, rain or snow over the map.	地图上的霾、雾、雨或雪。
+A halo keeps a label readable over the lines and the map	描边让标注压在线条与底图上仍清晰可读
 Head/Tail Breaks	头尾分割
 Header name	请求头名称
 Height	高度
@@ -2410,6 +2412,7 @@ KMZ	KMZ
 Krassowsky 1940 (SK-42)	克拉索夫斯基 1940（SK-42）
 Label	标注
 Label Class	标注类
+Label color	注记颜色
 Label Distance Range	标注距离范围
 Label features in this layer	标注此图层中的要素
 Label Field	标注字段
@@ -4717,6 +4720,9 @@ The graphics card ran out of memory, so the map is now drawn without it (CPU), w
 The graphics card reported an error, so the map may be drawn wrongly. Clicking GPU in the status bar draws it on the CPU instead.	显卡报告错误，地图可能显示异常。单击状态栏中的 GPU 可切换为 CPU 绘制。
 The graphics card reported an error, so the window may be drawn wrongly.	显卡报告错误，窗口可能显示异常。
 The grid already has the basemap's color	格网已是底图的颜色
+The labels already follow the lines' color	注记已跟随线色
+The labels' color; none follows the lines	注记颜色；默认跟随线色
+The lines' color	线色
 the grid digits must be an even count of 0 to 10, half for the easting and half for the northing	格网数字必须是 0 到 10 的偶数位，一半为东坐标，一半为北坐标
 The grid's color and opacity	格网的颜色和不透明度
 the hash stopped	哈希计算已停止

@@ -667,9 +667,11 @@ fn readouts(app: &mut RustGisApp, ui: &mut Ui, t: &Tokens) {
         &[("z", &zoom), ("b", &format!("{:.0}", cam.bearing.round() + 0.0)), ("p", &format!("{:.0}", cam.pitch.round() + 0.0))],
     );
     let level = cam.bearing.round() == 0.0 && cam.pitch.round() == 0.0;
+    // The interface face, not the monospace one: the digits and the translated words then share
+    // one font's baseline (the monospace face's CJK fallback rides the interface face's metrics,
+    // which sat the digits off the words' bottoms).
     let resp = ui.add(
-        egui::Label::new(egui::RichText::new(text).monospace().size(11.5).color(if level { t.text_dim } else { t.accent_text }))
-            .sense(Sense::click()),
+        egui::Label::new(egui::RichText::new(text).size(11.5).color(if level { t.text_dim } else { t.accent_text })).sense(Sense::click()),
     );
     let resp = resp.on_hover_text(tl!(
         "Zoom: the map's zoom level, as web maps count it. Bearing: the direction the top of the map faces, clockwise from north. Pitch: the tilt from looking straight down. Click to reset bearing and pitch."
