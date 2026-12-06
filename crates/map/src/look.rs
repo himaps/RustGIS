@@ -385,7 +385,7 @@ fn same_dataset(a: &Dataset, b: &Dataset) -> bool {
 /// Whether two layer groups apply alike to their layers: whether the Layers pane shows a group
 /// open doesn't change the map.
 fn same_group(a: &crate::LayerGroup, b: &crate::LayerGroup) -> bool {
-    let crate::LayerGroup { id, name, visible, expanded: _, transparency, min_scale, max_scale, children, parent } = a;
+    let crate::LayerGroup { id, name, visible, expanded: _, transparency, min_scale, max_scale, children, parent, credit } = a;
     *id == b.id
         && *name == b.name
         && *visible == b.visible
@@ -394,6 +394,7 @@ fn same_group(a: &crate::LayerGroup, b: &crate::LayerGroup) -> bool {
         && *max_scale == b.max_scale
         && *children == b.children
         && *parent == b.parent
+        && *credit == b.credit
 }
 
 /// What a frame draws from a map apart from its layers: its basemap, tile layers, groups,
@@ -680,6 +681,7 @@ mod tests {
             max_scale: None,
             children: Vec::new(),
             parent: None,
+            credit: None,
         });
         let grouped = MapLook::of(&map);
         if let Some(g) = map.groups.first_mut() {

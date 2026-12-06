@@ -14,6 +14,7 @@ pub fn commands() -> Vec<C> {
         // that manage `dirty` and the history themselves.
         C::new("project.new", "New Project", "Project", new).roles(&[]).effects(crate::policy::Effects::NONE.with(crate::policy::Effect::Replaces)).key("Mod+N").view().params(r#"{"name"?: string}"#),
         C::new("project.sample", "World Atlas Sample", "Project", sample).roles(&[]).effects(crate::policy::Effects::NONE.with(crate::policy::Effect::Replaces)).view(),
+        C::new("project.china", "China Standard Map", "Project", china).roles(&[]).effects(crate::policy::Effects::NONE.with(crate::policy::Effect::Replaces)).view(),
         C::new("project.open", "Open Project", "Project", open).roles(&[]).effects(crate::policy::Effects::NONE.with(crate::policy::Effect::Replaces).with(crate::policy::Effect::Files)).key("Mod+O").view().params(r#"{"path": string}"#),
         C::new("project.openText", "Open Project (from text)", "Project", open_text).roles(&[crate::ParamRole { key: "text", role: crate::Role::Document(crate::Document::Project) }]).effects(crate::policy::Effects::NONE.with(crate::policy::Effect::Replaces).with(crate::policy::Effect::Network)).view().params(r#"{"text": project JSON, "fileName"?: string, "package"?: "true for package contents: never restore saved layer secrets"}"#),
         C::new("project.save", "Save Project", "Project", save).inputs(save_inputs).roles(&[]).effects(crate::policy::Effects::NONE.with(crate::policy::Effect::Files)).key("Mod+S").view().params(r#"{"path"?: string}"#),
@@ -722,6 +723,20 @@ fn sample(s: &mut Session, _: &Value) -> CmdResult {
     reset(s, crate::sample::world_project());
     s.active_layer = s.map().layer_by_name("Countries").map(|l| l.id);
     s.path = None;
+    Ok(Value::Null)
+}
+
+/// A new project holding only the bundled China standard map: province, city and county
+/// boundaries with their approval number travelling on the group as a credit. The bundle is
+/// read from the installation's china folder; a project with unsaved changes asks first, as
+/// `project.new` does (the command replaces, which the policy reads from `Effect::Replaces`).
+fn china(s: &mut Session, _: &Value) -> CmdResult {
+    reset(
+        s,
+        crate::Project::new(crate::bundled::manifest("china-admin-2026").map_or_else(|| "中国标准地图".to_string(), |m| m.name.clone())),
+    );
+    s.path = None;
+    s.run("layer.addBundle", &json!({ "id": "china-admin-2026" }))?;
     Ok(Value::Null)
 }
 

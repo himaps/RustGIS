@@ -7,6 +7,7 @@
 
 pub mod activation;
 pub mod box_edit;
+pub mod bundled;
 pub mod circle_edit;
 pub mod cmd;
 pub mod connections;

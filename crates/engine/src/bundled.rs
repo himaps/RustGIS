@@ -1,0 +1,137 @@
+//! The bundled standard maps the installation carries (`china/` beside the executable, or
+//! `/usr/share/rustgis/china` in the deb): each bundle is a `manifest.json` naming its GeoPackage,
+//! its approval number and the tables to read, and `layer.addBundle` turns one into a layer group
+//! whose credit shows at the map's bottom right while the group is visible.
+
+use std::path::PathBuf;
+
+/// One bundled standard map, read from its `manifest.json`.
+#[derive(serde::Deserialize)]
+pub struct Manifest {
+    pub id: String,
+    pub name: String,
+    /// The approval number the map was published under ("GS(2026)4921号"): the credit's head.
+    pub approval: String,
+    pub source: String,
+    /// The GeoPackage file name inside the bundle's folder.
+    pub geometry: String,
+    #[serde(default)]
+    pub crs: Option<String>,
+    pub layers: Vec<BundleLayer>,
+    #[serde(default)]
+    pub license: Option<String>,
+}
+
+/// One table of a bundled GeoPackage: the name the layer shows and the name the reader asks for.
+#[derive(serde::Deserialize)]
+pub struct BundleLayer {
+    /// The layer's name in the panel: 省级行政区界.
+    pub name: String,
+    /// The GeoPackage table: 中国_省_A_审图号GS（2026）4921号.
+    pub table: String,
+}
+
+impl Manifest {
+    /// The bundle's GeoPackage, inside its folder.
+    pub fn file(&self) -> PathBuf {
+        dir().join(&self.geometry)
+    }
+
+    /// The credit line a group built from this bundle carries: approval first, then the source.
+    pub fn credit_line(&self) -> String {
+        format!("{} · {}", self.approval, self.source)
+    }
+}
+
+/// Where the bundles live: `RUSTGIS_BUNDLES` says so for a test or a portable arrangement;
+/// otherwise the `china/` folder beside the executable (the source tree, the portable zip and
+/// the NSIS install all have it there), else the deb's folder.
+fn dir() -> PathBuf {
+    // A test points this at the repository's own packaging/china (setting an environment
+    // variable needs unsafe, which this crate forbids).
+    #[cfg(test)]
+    if let Some(p) = test_dir().lock().unwrap_or_else(|e| e.into_inner()).clone() {
+        return p;
+    }
+    if let Some(d) = std::env::var_os("RUSTGIS_BUNDLES") {
+        return PathBuf::from(d);
+    }
+    if let Ok(exe) = std::env::current_exe()
+        && let Some(p) = exe.parent().map(|p| p.join("china"))
+        && p.is_dir()
+    {
+        return p;
+    }
+    if cfg!(windows) { PathBuf::from(r"C:\Program Files\RustGIS\china") } else { PathBuf::from("/usr/share/rustgis/china") }
+}
+
+/// The folder a test's bundles are read from, over everything else.
+#[cfg(test)]
+fn test_dir() -> &'static std::sync::Mutex<Option<PathBuf>> {
+    use std::sync::Mutex;
+    static DIR: Mutex<Option<PathBuf>> = Mutex::new(None);
+    &DIR
+}
+
+/// The bundle named `id`, if the installation carries it.
+pub fn manifest(id: &str) -> Option<Manifest> {
+    let m: Manifest = serde_json::from_str(&std::fs::read_to_string(dir().join("manifest.json")).ok()?).ok()?;
+    (m.id == id).then_some(m)
+}
+
+/// Every bundle the installation carries, in name order. The menu lists what this returns, so a
+/// bundle added to the folder appears there without a code change.
+pub fn installed() -> Vec<Manifest> {
+    let mut out: Vec<Manifest> = std::fs::read_dir(dir())
+        .into_iter()
+        .flatten()
+        .filter_map(|e| e.ok())
+        .filter(|e| e.path().extension().is_some_and(|x| x == "json"))
+        .filter_map(|e| std::fs::read_to_string(e.path()).ok())
+        .filter_map(|text| serde_json::from_str(&text).ok())
+        .collect();
+    out.sort_by(|a, b| a.name.cmp(&b.name));
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{Project, Session};
+    use serde_json::json;
+
+    /// The repository's own payload, as the installers ship it.
+    fn repo_china() -> PathBuf {
+        let mut p = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+        p.pop();
+        p.pop();
+        p.join("packaging").join("china")
+    }
+
+    #[test]
+    fn the_china_bundle_becomes_one_credited_group() {
+        *test_dir().lock().unwrap_or_else(|e| e.into_inner()) = Some(repo_china());
+        assert_eq!(installed().len(), 1, "the payload carries one manifest");
+        let m = manifest("china-admin-2026").expect("the china bundle");
+        assert_eq!(m.credit_line(), "GS(2026)4921号 · 自然资源部标准地图服务系统");
+
+        let mut s = Session::new(Project::default());
+        let r = s.run("layer.addBundle", &json!({ "id": "china-admin-2026" })).unwrap();
+        assert_eq!(r["added"], json!(3), "province, city and county tables");
+        let g = &s.map().groups[0];
+        assert_eq!(g.name, "中国标准地图（2026）");
+        assert_eq!(g.credit.as_deref(), Some("GS(2026)4921号 · 自然资源部标准地图服务系统"));
+        assert_eq!(g.children.len(), 3);
+        // A second add shows the group it already made, rather than duplicating it.
+        let r2 = s.run("layer.addBundle", &json!({ "id": "china-admin-2026" })).unwrap();
+        assert_eq!(r2["added"], json!(0));
+        assert_eq!(s.map().groups.len(), 1);
+        // project.china replaces the project and adds the bundle into the fresh one.
+        s.run("project.china", &serde_json::Value::Null).unwrap();
+        assert_eq!(s.project.name, "中国标准地图（2026）");
+        assert_eq!(s.map().groups.len(), 1);
+        assert_eq!(s.map().groups[0].children.len(), 3);
+        // An unknown id is refused, naming itself.
+        assert!(s.run("layer.addBundle", &json!({ "id": "world" })).is_err());
+    }
+}

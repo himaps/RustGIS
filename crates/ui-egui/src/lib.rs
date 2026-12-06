@@ -4189,7 +4189,12 @@ impl RustGisApp {
         }
         // A project replacing this one hasn't been saved in the browser yet (opening a file
         // names it again, including when deferred through the save prompt).
-        if r.is_ok() && matches!(id, "project.new" | "project.sample" | "project.open" | "project.openText" | "project.fromTemplate") {
+        if r.is_ok()
+            && matches!(
+                id,
+                "project.new" | "project.sample" | "project.china" | "project.open" | "project.openText" | "project.fromTemplate"
+            )
+        {
             self.reset_replaced_project();
             // Only a file the user opened names the browser file, not project text a script,
             // Command Search or the Assistant opened.

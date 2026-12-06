@@ -322,6 +322,8 @@ SPEC
     # The user guide, read offline by Help › Learning Resources. (The maintainer's activation
     # page is not shipped: it derives activation codes and stays with the maintainer.)
     cp -R "$root/share/user-guide" "$d/user-guide"
+    # The bundled standard maps (the China standard map), read in place by layer.addBundle.
+    cp -R "$root/packaging/china" "$d/china"
     (cd "$work" && 7z a -tzip -bso0 "$dist/$name-portable.zip" "$name")
     fi
 
@@ -335,6 +337,8 @@ SPEC
     # The user guide, read offline by Help › Learning Resources. (The maintainer's activation
     # page is not shipped: it derives activation codes and stays with the maintainer.)
     cp -R "$root/share/user-guide" "$s/user-guide"
+    # The bundled standard maps (the China standard map), read in place by layer.addBundle.
+    cp -R "$root/packaging/china" "$s/china"
     "$bin/rustgis-cli.exe" logo "$s/rustgis.ico"
     "$bin/rustgis-cli.exe" logo "$s/sidebar.bmp" --size 128 --canvas 164x314
     "$bin/rustgis-cli.exe" logo "$s/banner.bmp" --size 44 --canvas 493x58 --at 440,7

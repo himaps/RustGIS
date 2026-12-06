@@ -2,6 +2,7 @@
 
 pub mod arcgis;
 pub(crate) mod block_model;
+pub mod bundle;
 pub mod catalogs;
 pub mod clipboard;
 pub mod connections;
@@ -97,6 +98,7 @@ pub fn all() -> Vec<CommandSpec> {
     v.extend(sources::commands());
     v.extend(connections::commands());
     v.extend(layer::commands());
+    v.extend(bundle::commands());
     v.extend(diagram::commands());
     v.extend(group::commands());
     v.extend(layer_copy::commands());

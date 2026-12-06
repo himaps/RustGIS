@@ -108,6 +108,9 @@ Section "安装"
   ; The user guide, read offline by Help › Learning Resources.
   SetOutPath "$INSTDIR\user-guide"
   File /r "${STAGE}\user-guide\*"
+  ; The bundled standard maps (the China standard map), read in place by layer.addBundle.
+  SetOutPath "$INSTDIR\china"
+  File /r "${STAGE}\china\*"
   SetOutPath "$INSTDIR"
   WriteUninstaller "$INSTDIR\uninstall.exe"
 
@@ -182,6 +185,7 @@ Section "卸载"
   Delete "$INSTDIR\LICENSE.txt"
   Delete "$INSTDIR\THIRD-PARTY-LICENSES.txt"
   RMDir /r "$INSTDIR\user-guide"
+  RMDir /r "$INSTDIR\china"
   RMDir /r "$INSTDIR\activation"
   Delete "$INSTDIR\uninstall.exe"
   RMDir "$INSTDIR"

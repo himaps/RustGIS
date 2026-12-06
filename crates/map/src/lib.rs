@@ -2324,6 +2324,11 @@ pub struct LayerGroup {
     /// The group this one is in (#836); `None` at the top level.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub parent: Option<u32>,
+    /// The map-atlas credit shown while the group is visible, at the map's bottom right: an
+    /// approval number with its source ("GS(2026)4921号 · 自然资源部标准地图服务系统"), for a
+    /// group that IS a map as published. None for ordinary groups, which claim nothing.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub credit: Option<String>,
 }
 
 impl LayerGroup {
@@ -2338,6 +2343,7 @@ impl LayerGroup {
             max_scale: None,
             children: Vec::new(),
             parent: None,
+            credit: None,
         }
     }
 

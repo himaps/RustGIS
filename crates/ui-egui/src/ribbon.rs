@@ -595,6 +595,10 @@ fn home_tab(app: &mut RustGisApp, ui: &mut Ui) {
                 }
                 ui.separator();
                 sample_data_gallery(ui, app);
+                // The bundled standard maps the installation carries: one click adds the whole
+                // group to the map in view, project untouched. Nothing there, nothing shown.
+                ui.separator();
+                bundled_gallery(ui, app);
             },
         );
         big(
@@ -771,6 +775,20 @@ pub(crate) fn sample_data_gallery(ui: &mut Ui, app: &mut RustGisApp) {
         [("countries", "World Countries"), ("cities", "Populated Places"), ("rivers", "Major Rivers"), ("lakes", "Major Lakes")]
     {
         menu_item(ui, app, sample_icon(name), label, "layer.addSample", json!({"name": name}));
+    }
+}
+
+/// The bundled standard maps the installation carries, one menu row each: a click adds the whole
+/// group (boundaries and their approval number) to the map in view. Nothing installed, nothing
+/// shown — the section appears only when there is something to add.
+pub(crate) fn bundled_gallery(ui: &mut Ui, app: &mut RustGisApp) {
+    let bundles = rustgis_engine::bundled::installed();
+    if bundles.is_empty() {
+        return;
+    }
+    ui.label(egui::RichText::new(tl!("Bundled standard maps")).small().weak());
+    for m in bundles {
+        menu_item(ui, app, "basemap", &m.name, "layer.addBundle", json!({ "id": m.id }));
     }
 }
 

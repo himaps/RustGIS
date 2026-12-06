@@ -70,6 +70,17 @@ cp -R "$REPO_ROOT/share/user-guide/." "$STAGING/usr/share/rustgis/user-guide/"
 chmod -R a+r "$STAGING/usr/share/rustgis/user-guide"
 # 维护者的激活码生成页不随包分发（能派生激活码，留在维护者手里）。
 
+# ---- 随包标准地图（中国标准地图）----
+# layer.addBundle 从 /usr/share/rustgis/china 就地读取（manifest.json + china.gpkg + 许可说明）。
+# 缺载荷时跳过（deb 仍可装，只是没有随包标准地图条目），不视为构建失败。
+if [ -d "$REPO_ROOT/packaging/china" ]; then
+  install -d -m 0755 "$STAGING/usr/share/rustgis/china"
+  cp -R "$REPO_ROOT/packaging/china/." "$STAGING/usr/share/rustgis/china/"
+  chmod -R a+r "$STAGING/usr/share/rustgis/china"
+else
+  echo "W: 缺少 $REPO_ROOT/packaging/china（随包标准地图不随本 deb 分发）" >&2
+fi
+
 # ---- 离线依赖闭包 ----
 deb_count=0
 for deb in "$CLOSURE_DIR"/*.deb; do

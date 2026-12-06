@@ -2255,7 +2255,7 @@ pub(crate) fn takes_dbf_encoding(name: &str) -> bool {
 /// their style together. In the desktop app the style is read on a read thread, after the file's
 /// own read where it has one ([`with_style_beside_ahead`]); in the browser a picked file has no
 /// folder to look in, so nothing is applied there.
-fn add_data(s: &mut Session, p: &Value) -> CmdResult {
+pub(crate) fn add_data(s: &mut Session, p: &Value) -> CmdResult {
     #[cfg(target_arch = "wasm32")]
     {
         // A picked file has no folder, so there is no style beside it to read: said when asked.

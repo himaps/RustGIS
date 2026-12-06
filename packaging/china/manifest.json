@@ -1,0 +1,33 @@
+{
+  "id": "china-admin-2026",
+  "name": "中国标准地图（2026）",
+  "approval": "GS(2026)4921号",
+  "source": "自然资源部标准地图服务系统",
+  "edition": "2026",
+  "geometry": "china.gpkg",
+  "crs": "EPSG:4490",
+  "layers": [
+    {
+      "name": "省级行政区界",
+      "table": "中国_省_A_审图号GS（2026）4921号",
+      "features": 34
+    },
+    {
+      "name": "市级行政区界",
+      "table": "中国_市_A_审图号GS（2026）4921号",
+      "features": 375
+    },
+    {
+      "name": "县级行政区界",
+      "table": "中国_县_A_审图号GS（2026）4921号",
+      "features": 2890
+    }
+  ],
+  "fields": [
+    "name",
+    "gb"
+  ],
+  "license": "LICENSE-china.txt",
+  "sha256": "0eae5055cd4faa444ca2189007fbc86ca3db905033a91ea1bae70342a2f68b96",
+  "built": "2026-12-06"
+}

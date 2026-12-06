@@ -214,6 +214,7 @@ labels.resetMoved layer? class? all?
 labels.scaleRange layer? class? min? max? clear?
 labels.style layer? class? size? color? halo? haloColor? haloWidth? spacing? stretch? bold? italic? font? background? wrapChar? wrapLength? lineAlign?
 labels.viewUnplaced on?
+layer.addBundle id
 layer.addData path name? layer? pdfLayers? paperSpace? blocks? stream? as? crs? encoding? x? y? wkt? delimiter? fields? qgisStyle?
 layer.addDataBytes fileName data zoom? layer? name? x? y? wkt? crs? encoding? delimiter? paperSpace? blocks? stream? as? pdfLayers? fields? qgisStyleText? qgisStyleFile?
 layer.addDataText fileName text name? x? y? wkt? crs? delimiter? layer? paperSpace? blocks? qgisStyleText? qgisStyleFile?
@@ -440,6 +441,7 @@ profile.autoComplete layer samples? points
 profile.create layer points samples?
 profile.crossSection layer samples? points at? width?
 project.addFolder path
+project.china
 project.clearLog
 project.connections
 project.coordinateSystem crs? fromFirstLayer?

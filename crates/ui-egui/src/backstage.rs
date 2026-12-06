@@ -8,7 +8,7 @@ use crate::theme::{BRAND, Tokens, regular, semibold};
 use crate::{RustGisApp, TitlebarMetrics, icons};
 
 const PAGES: [(&str, &str, &str); 6] = [
-    ("open", "Start", "logo"),
+    ("open", "Start", "start"),
     ("new", "New", "new"),
     ("openfile", "Open", "open"),
     ("save", "Save", "save"),
@@ -49,15 +49,13 @@ pub fn show(app: &mut RustGisApp, ui: &mut Ui) {
                 } else if resp.hovered() {
                     ui.painter().rect_filled(r, 0.0, egui::Color32::from_white_alpha(22));
                 }
-                if icon != "logo" {
-                    icons::paint(
-                        ui.painter(),
-                        Rect::from_center_size(pos2(r.min.x + 30.0, r.center().y), vec2(18.0, 18.0)),
-                        icon,
-                        egui::Color32::WHITE,
-                        egui::Color32::from_rgb(0xFF, 0xD3, 0x6E),
-                    );
-                }
+                icons::paint(
+                    ui.painter(),
+                    Rect::from_center_size(pos2(r.min.x + 30.0, r.center().y), vec2(18.0, 18.0)),
+                    icon,
+                    egui::Color32::WHITE,
+                    egui::Color32::from_rgb(0xFF, 0xD3, 0x6E),
+                );
                 ui.painter().text(
                     pos2(r.min.x + 50.0, r.center().y),
                     Align2::LEFT_CENTER,
@@ -117,6 +115,17 @@ fn start(app: &mut RustGisApp, ui: &mut Ui, t: &Tokens) {
         }
         if card(ui, t, "World Atlas", "Countries, cities, rivers and lakes", "basemap") {
             let _ = app.run_by_user("project.sample", Value::Null);
+            if !crate::saveprompt::waiting(app) {
+                app.ui.backstage = false;
+                app.map.invalidate();
+            }
+        }
+        // The bundled China standard map, when the installation carries it: the card replaces
+        // the project (with the save prompt), as the two above do.
+        if !rustgis_engine::bundled::installed().is_empty()
+            && card(ui, t, "China Standard Map", "2026 edition · province, city and county boundaries, approval number shown", "basemap")
+        {
+            let _ = app.run_by_user("project.china", Value::Null);
             if !crate::saveprompt::waiting(app) {
                 app.ui.backstage = false;
                 app.map.invalidate();

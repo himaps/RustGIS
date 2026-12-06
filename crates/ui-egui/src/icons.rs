@@ -434,6 +434,11 @@ pub fn paint(painter: &Painter, r: Rect, name: &str, ink: Color32, accent: Color
             paint(painter, r, "label", ink, accent);
             p.line(&[(3.0, 21.0), (21.0, 3.0)], 1.8, red);
         }
+        "start" => {
+            // The start page's flag: a pole with a pennant, matching the other page glyphs.
+            p.line(&[(6.0, 21.0), (6.0, 3.0)], 1.6, ink);
+            p.fill(&[(7.6, 4.0), (19.0, 7.0), (7.6, 10.0)], accent);
+        }
         "new_map" | "map" => {
             p.fill(&[(2.0, 5.0), (8.0, 3.0), (16.0, 5.0), (22.0, 3.0), (22.0, 19.0), (16.0, 21.0), (8.0, 19.0), (2.0, 21.0)], p.tint(50));
             p.closed(&[(2.0, 5.0), (8.0, 3.0), (16.0, 5.0), (22.0, 3.0), (22.0, 19.0), (16.0, 21.0), (8.0, 19.0), (2.0, 21.0)], 1.3, ink);

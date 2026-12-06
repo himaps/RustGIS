@@ -40,6 +40,7 @@
 1 line isn't drawn: a text draws 200 at most	有 1 行未绘制：文本最多绘制 200 行
 1 more class isn't listed: the list's limit doesn't change how it's drawn	还有 1 个类未列出：列表的数量上限不影响其绘制方式
 112.5°W, off: -112.5°	112.5°W；关闭后为 -112.5°
+2026 edition · province, city and county boundaries, approval number shown	2026 版 · 省/市/县境界，标注审图号
 12:00 UTC	12:00 UTC
 16 imported Zarr stores are already queued	16 个已导入的 Zarr 存储已在队列中
 18:00 UTC	18:00 UTC
@@ -614,6 +615,7 @@ Both ends	两端
 Bottom	底部
 Bottom and left	下边和左边
 Bottom, left and right	下、左和右边
+Bundled standard maps	随包标准地图
 Bound to the time slider	已绑定到时间滑块
 Boundaries…	边界…
 Bounding\nGeometry	边界\n几何
@@ -775,6 +777,8 @@ Checking linked files for changes on disk couldn't start ({error}); it is tried 
 Checking linked files for changes on disk is waiting for a file that doesn't answer (a network drive?). Changes aren't reported until it does, and reloading, saving or exporting a file there may wait for it too.	正在等待一个无响应的文件（可能位于网络驱动器上）。在它响应之前，无法报告关联文件的变化；在该位置重新加载、保存或导出文件也可能需要等待。
 Checking rows: {done} of {total}	正在检查行：{done}/{total}
 China	中国
+China Standard Map	中国标准地图
+China Standard Map (2026)	中国标准地图（2026）
 Choice Test	Choice Test
 Choose a band combination to display the raster layer.	选择用于显示栅格图层的波段组合。
 Choose a contrast stretch for the raster layer.	为栅格图层选择对比度拉伸。

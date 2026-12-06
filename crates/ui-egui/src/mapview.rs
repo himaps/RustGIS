@@ -3989,6 +3989,20 @@ pub fn finish_graphic(app: &mut RustGisApp, shape: &str, pts: Vec<Coord>) {
 
 /// The credit in the map's corner: Natural Earth's where the built-in world outline is drawn, then
 /// the sources drawn.
+/// The map-atlas credits of the groups that carry one and are visible, in group order: an
+/// approval number travels with its group, so a group the eyes turned off (or whose parent is
+/// hidden) takes its credit off the map with it. Scale ranges don't apply — the credit isn't
+/// part of the drawing, it names the whole map.
+fn group_credits(map: &rustgis_engine::map::Map) -> Vec<String> {
+    map.groups
+        .iter()
+        .filter(|g| g.credit.is_some())
+        .filter(|g| map.group_chain(g.id).iter().all(|c| c.visible))
+        .filter_map(|g| g.credit.as_deref())
+        .map(|c| crate::i18n::fmt("Approval: {c}", &[("c", c)]))
+        .collect()
+}
+
 fn attribution(map: &rustgis_engine::map::Map, sources: &[String]) -> String {
     map.draws_world_outline()
         .then_some("Natural Earth")
@@ -4349,13 +4363,25 @@ fn overlays(app: &mut RustGisApp, ui: &mut Ui, p: &egui::Painter, rect: Rect, t:
         }
     }
     north_arrow(p, rect, t, bearing, pitch);
-    // Attribution.
+    // Attribution, then the map-atlas credits of the visible groups (an approval number travels
+    // with its group: group off, credit off), stacked bottom-up over it. Both drawn in the
+    // overlays, so zoom level and scale ranges don't move or hide them.
     let att = attribution(app.session.map(), &app.map.attribution);
+    let mut bottom = rect.max.y - 6.0;
     if !att.is_empty() {
         let g = p.layout(att, regular(10.5), t.text_dim, (rect.width() - 240.0).max(120.0));
         let r = Rect::from_min_size(pos2(rect.max.x - g.size().x - 14.0, rect.max.y - g.size().y - 6.0), g.size() + vec2(10.0, 4.0));
         p.rect_filled(r, CornerRadius::same(3), t.ribbon.gamma_multiply(0.75));
         p.galley(r.min + vec2(5.0, 2.0), g, t.text_dim);
+        bottom = r.min.y - 3.0;
+    }
+    for text in group_credits(app.session.map()).iter().rev() {
+        let g = p.layout(text.clone(), regular(10.5), t.text, (rect.width() - 240.0).max(120.0));
+        let r = Rect::from_min_size(pos2(rect.max.x - g.size().x - 14.0, bottom - g.size().y - 4.0), g.size() + vec2(10.0, 4.0));
+        p.rect_filled(r, CornerRadius::same(3), t.ribbon.gamma_multiply(0.9));
+        p.rect_stroke(r, CornerRadius::same(3), Stroke::new(1.0, t.accent.gamma_multiply(0.45)), egui::StrokeKind::Inside);
+        p.galley(r.min + vec2(5.0, 2.0), g, t.text);
+        bottom = r.min.y - 3.0;
     }
     // Navigation buttons (zoom in/out/full) in the top-right corner. A shell with its own
     // interface has none: a finger pinches to zoom, and the shell offers Full Extent.

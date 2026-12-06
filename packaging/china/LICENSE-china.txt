@@ -1,0 +1,26 @@
+中国标准地图（2026）· 随包数据说明
+====================================
+
+数据来源：自然资源部标准地图服务系统（bzdt.ch.mnr.gov.cn）
+审图号：GS(2026)4921号
+内容：省/市/县三级行政区划界线（GeoPackage，EPSG:4490，CGCS2000）
+文件：china.gpkg（本文件所在目录）
+
+使用须知
+--------
+1. GS(2026)4921号 审图号是自然资源部对这份地图成果（本数据的直接呈现）的核准，
+   使用本数据时应在图面保留「审图号：GS(2026)4921号」标注（本软件在图层组可见
+   时自动于地图右下角显示）。
+2. 对数据进行简化、重投影、与其他数据源叠加等再加工后形成的地图，属于新的地图
+   作品，公开使用前应按规定重新送审，不得沿用原审图号。
+3. 本数据的再分发授权以自然资源部标准地图服务的相应服务条款为准；如有疑问请
+   与数据来源方确认。
+
+英文对照（English summary, unofficial）
+---------------------------------------
+Source: Ministry of Natural Resources standard map service (bzdt.ch.mnr.gov.cn).
+Approval number: GS(2026)4921号 — keep the "Approval: GS(2026)4921号" label visible
+on maps drawn from this data (this application shows it while the group is visible).
+Derivative maps (simplified, reprojected, combined with other sources) are new works
+and must be reviewed again before publication; redistribution terms follow the map
+service's own terms of service.
