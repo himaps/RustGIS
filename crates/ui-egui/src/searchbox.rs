@@ -55,6 +55,9 @@ pub struct State {
     pub focus_pass: Option<u64>,
     /// The place or coordinate picked last, and its name.
     pub marker: Option<(Coord, String)>,
+    /// A press began on the list: the list stays up until the pointer is let go, or it would be
+    /// taken down before the click lands and the pick would be lost (see the box's show_list).
+    press_on_list: bool,
 }
 
 /// One row of the list.
@@ -230,9 +233,21 @@ fn boxed(app: &mut RustGisApp, ui: &mut Ui, t: &Tokens) {
         // Enter keeps the box ready for the next query.
         resp.request_focus();
     }
+    // A press on a row of the list takes the focus from the box (egui gives it up when any other
+    // widget is pressed), and the list only shows while the box has it: the list would come down
+    // while the button is still held, and the release would find the row gone, losing the pick in
+    // silence. So from a press on the list to its release the list stays, whatever the focus does;
+    // a press anywhere else still closes it the pass after.
+    if !ui.input(|i| i.pointer.any_down()) && !ui.input(|i| i.pointer.any_released()) {
+        st.press_on_list = false;
+    }
     let show_list = st.open
         && !st.query.trim().is_empty()
-        && (focused || resp.has_focus() || st.pending.is_some() || matches!(st.places, Places::Found(_) | Places::Failed(_)));
+        && (focused
+            || resp.has_focus()
+            || st.press_on_list
+            || st.pending.is_some()
+            || matches!(st.places, Places::Found(_) | Places::Failed(_)));
     if show_list && let Some(r) = list_area(app, ui, frame_r, &list, t) {
         picked = Some(r);
     }
@@ -340,8 +355,10 @@ fn list_area(app: &mut RustGisApp, ui: &Ui, frame_r: Rect, list: &[Row], t: &Tok
             });
         });
     app.ui.search.scroll = false;
-    // Clicking the list mustn't count as clicking away from the box.
+    // Clicking the list mustn't count as clicking away from the box: the focus comes back to it
+    // and the press is remembered, so the list stays up to the release (see the box's show_list).
     if area.response.contains_pointer() && ui.input(|i| i.pointer.any_pressed()) {
+        app.ui.search.press_on_list = true;
         ui.memory_mut(|m| m.request_focus(egui::Id::unique("map_search_box")));
     }
     list.get(picked?).copied()
@@ -589,8 +606,24 @@ mod tests {
         // The list shows only while the box holds the focus (as after typing).
         h.get_by_role(Role::TextInput).focus();
         h.run();
-        // The row is clicked while the box still holds the focus, the way a user picks a result.
-        h.get_by_role_and_label(Role::Button, "玉溪市, name").click();
+        // The row is clicked the way a mouse does: the press lands in one pass and the release
+        // in a later one, by which time the press has taken the focus from the box.
+        let at = h.get_by_role_and_label(Role::Button, "玉溪市, name").rect().center();
+        h.hover_at(at);
+        h.step();
+        h.event(egui::Event::PointerButton {
+            pos: at,
+            button: egui::PointerButton::Primary,
+            pressed: true,
+            modifiers: egui::Modifiers::default(),
+        });
+        h.run_steps(2);
+        h.event(egui::Event::PointerButton {
+            pos: at,
+            button: egui::PointerButton::Primary,
+            pressed: false,
+            modifiers: egui::Modifiers::default(),
+        });
         h.run_steps(3);
         let after = h.state().session.map().camera;
         assert!(
