@@ -96,7 +96,10 @@ VIAddVersionKey "LegalCopyright" "Copyright the RustGIS contributors. Apache-2.0
   free_${ID}:
 !macroend
 
-Section "安装"
+; Section names are never displayed (no components page), and the name "Uninstall" is how NSIS
+; tells the uninstaller section apart from an install section — renaming it to Chinese makes it
+; a second install section that deletes everything the first one wrote. Keep both magic names.
+Section "Install"
   SetOutPath "$INSTDIR"
   ; Both before any file is written: either one still running installs nothing.
   !insertmacro WaitForFree "rustgis.exe" app
@@ -158,7 +161,7 @@ Section "安装"
     Exec '"$INSTDIR\rustgis.exe"'
 SectionEnd
 
-Section "卸载"
+Section "Uninstall"
   Delete "$SMPROGRAMS\${APP_NAME}.lnk"
 
   InitPluginsDir
