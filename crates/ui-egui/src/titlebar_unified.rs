@@ -6,7 +6,10 @@
 
 use egui::Rect;
 
-use crate::chrome::{HEADER_PAD, HeaderLayout, TitlebarMetrics};
+// The Windows-only members (the metrics' answer, the caption buttons) are the only users of
+// chrome's layout types; the tab strip the web page shares needs none of them.
+#[cfg(target_os = "windows")]
+use crate::chrome::{HeaderLayout, TitlebarMetrics};
 use crate::{RustGisApp, mapview, theme::Tokens};
 
 /// The least width the tab strip is worth drawing: narrower and the tabs would be all arrows.
@@ -15,7 +18,9 @@ pub const MIN_TAB_STRIP: f32 = 180.0;
 /// Gap kept between the tabs and the command search box.
 pub const TAB_SEARCH_GAP: f32 = 8.0;
 /// What Windows reports: no native caption is drawn, so the 34pt header *is* it, and the three
-/// buttons take the right end. Double-click always zooms; Windows has no such preference.
+/// buttons take the right end. Double-click always zooms; Windows has no such preference. The
+/// constant behind it lives in the window buttons, so this is a Windows answer only.
+#[cfg(target_os = "windows")]
 pub fn metrics() -> TitlebarMetrics {
     TitlebarMetrics::WINDOWS
 }
@@ -37,6 +42,8 @@ pub fn draw_tabs(app: &mut RustGisApp, ui: &mut egui::Ui, t: &Tokens, band: Rect
 /// Windows title bar's; the web page has none, and its build doesn't carry them.
 #[cfg(target_os = "windows")]
 pub fn draw_buttons(ui: &mut egui::Ui, layout: HeaderLayout, full: Rect, dark: bool) {
+    use crate::chrome::HEADER_PAD;
+
     if layout.right_pad <= 0.0 {
         return;
     }
