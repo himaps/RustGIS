@@ -1,4 +1,4 @@
-; setup.exe installer (NSIS 3), built by package.sh. A per-user install that needs no admin
+﻿; setup.exe installer (NSIS 3), built by package.sh. A per-user install that needs no admin
 ; rights, in %LOCALAPPDATA%\Programs\RustGIS: a Start menu shortcut, rustgis-cli on the user's
 ; PATH, .rgis/.rgisx projects opened by RustGIS and RustGIS offered under Open with for .geojson.
 ; Defines passed with -D: VERSION, VERSION4 (four numbers), STAGE (the folder holding the exes,
