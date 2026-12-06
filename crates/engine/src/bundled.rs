@@ -133,5 +133,23 @@ mod tests {
         assert_eq!(s.map().groups[0].children.len(), 3);
         // An unknown id is refused, naming itself.
         assert!(s.run("layer.addBundle", &json!({ "id": "world" })).is_err());
+
+        // A feature search on the bundle's layers, then the click on its row (the same command
+        // with `go` = the hit's index in the list): the view must jump to the feature, and no
+        // "has changed" error may come out.
+        let r = s.run("map.search", &json!({ "query": "玉溪市", "limit": 10 })).unwrap();
+        let hits = r["hits"].as_array().expect("hits");
+        let (i, hit) = hits
+            .iter()
+            .enumerate()
+            .find(|(_, h)| h["layerName"] == "市级行政区界")
+            .expect("a city hit for 玉溪市");
+        let before = (s.map().camera.center.x, s.map().camera.center.y);
+        s.run("map.search", &json!({ "query": "玉溪市", "limit": 10, "go": i })).unwrap();
+        let after = (s.map().camera.center.x, s.map().camera.center.y);
+        assert!(
+            (before.0 - after.0).abs() > 0.1 || (before.1 - after.1).abs() > 0.1,
+            "the view must jump to the feature: {before:?} -> {after:?}"
+        );
     }
 }
