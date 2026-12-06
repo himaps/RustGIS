@@ -148,7 +148,8 @@ mod tilelegend;
 mod tilt_drape;
 mod tilt_settle;
 mod timebar;
-#[cfg(target_os = "windows")]
+// The web page puts the map tabs in its header band too; only the window buttons stay Windows.
+#[cfg(any(target_os = "windows", target_arch = "wasm32"))]
 pub mod titlebar_unified;
 mod vertexedit;
 mod webdataui;

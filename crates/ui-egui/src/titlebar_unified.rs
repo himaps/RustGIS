@@ -33,7 +33,9 @@ pub fn draw_tabs(app: &mut RustGisApp, ui: &mut egui::Ui, t: &Tokens, band: Rect
     mapview::view_tabs_at(app, ui, t, band);
 }
 
-/// Draws the caption buttons in the band reserved by `layout.right_pad`.
+/// Draws the caption buttons in the band reserved by `layout.right_pad`. The buttons are a
+/// Windows title bar's; the web page has none, and its build doesn't carry them.
+#[cfg(target_os = "windows")]
 pub fn draw_buttons(ui: &mut egui::Ui, layout: HeaderLayout, full: Rect, dark: bool) {
     if layout.right_pad <= 0.0 {
         return;
