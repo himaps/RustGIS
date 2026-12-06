@@ -172,6 +172,16 @@ jobs:
       - name: Build the web app
         run: (cd apps/rustgis-web && "$RUNNER_TEMP/bin/trunk" build --locked)
 
+      # The offline Simplified Chinese face, beside the page: the app fetches it by a relative
+      # address on the web, and the service worker below pre-caches everything in the folder, so
+      # the Chinese interface comes up with no network.
+      - name: Ship the offline interface font
+        run: |
+          set -euo pipefail
+          mkdir -p dist/web/fonts
+          cp packaging/web/fonts/NotoSansSC-Regular.otf dist/web/fonts/
+          cp packaging/web/fonts/LICENSE-NotoSansSC.txt dist/web/fonts/
+
       - name: Write the service worker
         run: cargo xtask web-pwa dist/web
 

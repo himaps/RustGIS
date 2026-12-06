@@ -1578,6 +1578,15 @@ impl ScriptFont {
 
 /// A hosted fallback for a supported script. Assets are verified before these URLs are shipped.
 pub fn script_font_url(script: ScriptFont) -> Option<&'static str> {
+    // The web package ships the Simplified Chinese face beside the page, so the interface comes
+    // up in Chinese with no network: the fetch resolves against the site itself (the fork ships
+    // two languages, and this is the one they serve). The other scripts keep the hosted
+    // fallbacks.
+    #[cfg(target_arch = "wasm32")]
+    if script == ScriptFont::Cjk(CjkRegion::SimplifiedChinese) {
+        return Some("fonts/NotoSansSC-Regular.otf");
+    }
+    let _ = script;
     Some(match script {
         ScriptFont::Cjk(region) => cjk_font_url(region),
         ScriptFont::Arabic => "https://assets.rustgis.app/fonts/Vazirmatn-Regular.ttf",
