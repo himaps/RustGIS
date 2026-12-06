@@ -24,3 +24,7 @@ libgl1
 libegl1
 libgles2
 libvulkan1
+# 景嘉微 mwv206（JM72 系）的适配走 Mesa 软渲染（postinst 写标记，启动时
+# LIBGL_ALWAYS_SOFTWARE=1）：软渲染的 swrast/llvmpipe 在这个包里，libgl1 只提供
+# libGL 本体。它是运行时 dlopen 的，ldd 门禁查不到，缺了它整条软渲染链在裸机失效。
+libgl1-mesa-dri

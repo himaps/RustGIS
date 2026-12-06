@@ -37,7 +37,7 @@ VIAddVersionKey "LegalCopyright" "Copyright the RustGIS contributors. Apache-2.0
 !define MUI_UNWELCOMEFINISHPAGE_BITMAP "${SIDEBAR}"
 !define MUI_ABORTWARNING
 !define MUI_FINISHPAGE_RUN "$INSTDIR\rustgis.exe"
-!define MUI_FINISHPAGE_RUN_TEXT "Start ${APP_NAME}"
+!define MUI_FINISHPAGE_RUN_TEXT "启动 ${APP_NAME}"
 
 !insertmacro MUI_PAGE_WELCOME
 !insertmacro MUI_PAGE_LICENSE "${STAGE}\LICENSE"
@@ -48,7 +48,13 @@ VIAddVersionKey "LegalCopyright" "Copyright the RustGIS contributors. Apache-2.0
 !insertmacro MUI_UNPAGE_CONFIRM
 !insertmacro MUI_UNPAGE_INSTFILES
 
-!insertmacro MUI_LANGUAGE "English"
+; The wizard's language: the fork ships in Chinese (SimpChinese is built into NSIS 3), with the
+; interface font on Microsoft YaHei — the language file's default renders thin at this size. Both
+; MUI_FONT defines must stand before MUI_LANGUAGE, or they are ignored without a word.
+!define MUI_FONT "Microsoft YaHei"
+!define MUI_FONTSIZE 9
+
+!insertmacro MUI_LANGUAGE "SimpChinese"
 
 ; Asks Explorer to pick up changed file associations.
 !macro RefreshShell
@@ -90,7 +96,7 @@ VIAddVersionKey "LegalCopyright" "Copyright the RustGIS contributors. Apache-2.0
   free_${ID}:
 !macroend
 
-Section "Install"
+Section "安装"
   SetOutPath "$INSTDIR"
   ; Both before any file is written: either one still running installs nothing.
   !insertmacro WaitForFree "rustgis.exe" app
@@ -113,7 +119,7 @@ Section "Install"
   nsExec::ExecToLog 'powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "$PLUGINSDIR\path.ps1" add "$INSTDIR"'
   Pop $0
   StrCmp $0 0 +2
-    MessageBox MB_OK|MB_ICONEXCLAMATION "${APP_NAME} is installed, but rustgis-cli could not be added to your PATH ($0). Run it from $INSTDIR instead." /SD IDOK
+    MessageBox MB_OK|MB_ICONEXCLAMATION "${APP_NAME} 已安装，但未能把 rustgis-cli 加入 PATH（错误码 $0）。请改为从 $INSTDIR 直接运行。" /SD IDOK
   !insertmacro RefreshEnvironment
 
   ; Projects open in RustGIS; GeoJSON lists it under Open with.
@@ -149,7 +155,7 @@ Section "Install"
     Exec '"$INSTDIR\rustgis.exe"'
 SectionEnd
 
-Section "Uninstall"
+Section "卸载"
   Delete "$SMPROGRAMS\${APP_NAME}.lnk"
 
   InitPluginsDir
@@ -157,7 +163,7 @@ Section "Uninstall"
   nsExec::ExecToLog 'powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "$PLUGINSDIR\path.ps1" remove "$INSTDIR"'
   Pop $0
   StrCmp $0 0 +2
-    MessageBox MB_OK|MB_ICONEXCLAMATION "$INSTDIR could not be removed from your PATH ($0). Remove it in Settings › System › About › Advanced system settings › Environment Variables." /SD IDOK
+    MessageBox MB_OK|MB_ICONEXCLAMATION "未能从 PATH 中移除 $INSTDIR（错误码 $0）。请在「设置 › 系统 › 关于 › 高级系统设置 › 环境变量」中手动删除。" /SD IDOK
   !insertmacro RefreshEnvironment
 
   ; Only the associations this installer made: another program may own .geojson.

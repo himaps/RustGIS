@@ -776,27 +776,28 @@ pub(crate) fn sample_data_gallery(ui: &mut Ui, app: &mut RustGisApp) {
 
 /// The page's colour (#2855), under Page Size. The picker is drawn in the menu itself, as the
 /// blank basemap's paper is: a colour button's picker is a popup of its own, and opening it would
-/// close the menu.
+/// close the menu. Always drawn, not folded away: a folding header's open animation resizes the
+/// menu every frame it runs, which reads as the menu flickering.
 fn page_color(ui: &mut Ui, app: &mut RustGisApp, li: usize, layout: &rustgis_engine::map::layout::Layout) {
     let white = rustgis_engine::map::Rgba::rgb(0xFF, 0xFF, 0xFF);
     ui.separator();
-    egui::CollapsingHeader::new(tl!("Page color")).id_salt("page_color").show(ui, |ui| {
-        if let Some(c) = opaque_picker(ui, app, layout.paper.unwrap_or(white))
-            && let Err(e) = app.run("layout.page", json!({"layout": li, "color": c.hex()}))
-        {
-            app.session.notify(e, true);
-        }
-        if ui.add_enabled(layout.paper.is_some(), egui::Button::new(tl!("White"))).clicked()
-            && let Err(e) = app.run("layout.page", json!({"layout": li, "color": null}))
-        {
-            app.session.notify(e, true);
-        }
-    });
+    ui.label(egui::RichText::new(tl!("Page color")).strong());
+    if let Some(c) = opaque_picker(ui, app, layout.paper.unwrap_or(white))
+        && let Err(e) = app.run("layout.page", json!({"layout": li, "color": c.hex()}))
+    {
+        app.session.notify(e, true);
+    }
+    if ui.add_enabled(layout.paper.is_some(), egui::Button::new(tl!("White"))).clicked()
+        && let Err(e) = app.run("layout.page", json!({"layout": li, "color": null}))
+    {
+        app.session.notify(e, true);
+    }
 }
 
 /// The blank basemap's paper colour (#2532), while the map is on it with no web basemap over it:
 /// the colour a map frame shows on a coloured page. The picker is drawn in the gallery itself: a
-/// colour button's picker is a popup of its own, and opening it would close this menu.
+/// colour button's picker is a popup of its own, and opening it would close this menu. Always
+/// drawn, not folded away, for the same reason page_color is.
 fn blank_paper(ui: &mut Ui, app: &mut RustGisApp) {
     let map = app.session.map();
     if map.basemap != Basemap::Blank || !map.tiles.iter().all(|t| t.overlay) {
@@ -804,11 +805,10 @@ fn blank_paper(ui: &mut Ui, app: &mut RustGisApp) {
     }
     let current = map.palette().0;
     ui.add_space(6.0);
-    egui::CollapsingHeader::new(tl!("Paper color")).id_salt("blank_paper").show(ui, |ui| {
-        if let Some(c) = opaque_picker(ui, app, current) {
-            let _ = app.run("map.basemap", json!({"name": "blank", "color": c.hex(), "keepTiles": true}));
-        }
-    });
+    ui.label(egui::RichText::new(tl!("Paper color")).strong());
+    if let Some(c) = opaque_picker(ui, app, current) {
+        let _ = app.run("map.basemap", json!({"name": "blank", "color": c.hex(), "keepTiles": true}));
+    }
 }
 
 /// An opaque colour picker drawn in place, from `current`: the colour picked, its drag one step
