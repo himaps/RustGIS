@@ -39,6 +39,7 @@
 1 line doesn't fit the box	有 1 行超出框的范围
 1 line isn't drawn: a text draws 200 at most	有 1 行未绘制：文本最多绘制 200 行
 1 more class isn't listed: the list's limit doesn't change how it's drawn	还有 1 个类未列出：列表的数量上限不影响其绘制方式
+112.5°W, off: -112.5°	112.5°W；关闭后为 -112.5°
 12:00 UTC	12:00 UTC
 16 imported Zarr stores are already queued	16 个已导入的 Zarr 存储已在队列中
 18:00 UTC	18:00 UTC
@@ -388,6 +389,7 @@ All categories	所有类别
 All classes	所有分类
 All features	全部要素
 All files	所有文件
+All four edges	四条边
 all of it	全部
 All Selected	全部所选
 All steps done.	所有步骤已完成。
@@ -610,6 +612,8 @@ Boolean	布尔型
 Borders at 1:110m, a small download (about 250 KB)	1:110m 国界，下载量小（约 250 KB）
 Both ends	两端
 Bottom	底部
+Bottom and left	下边和左边
+Bottom, left and right	下、左和右边
 Bound to the time slider	已绑定到时间滑块
 Boundaries…	边界…
 Bounding\nGeometry	边界\n几何
@@ -1220,6 +1224,7 @@ Day and night shading for a time.	某一时刻的昼夜阴影。
 days; activation is needed when it ends	天；到期需激活
 decade	十年
 Decimal	十进制
+Decimal degrees	十进制度
 decimal degrees	十进制度
 Decimals	小数位数
 Decline	拒绝
@@ -1240,6 +1245,8 @@ Degrees (0–90)	度（0–90）
 Degrees (longitude, latitude)	度（经度，纬度）
 Degrees as decimals or degrees, minutes and seconds.	十进制度，或度、分、秒。
 Degrees as decimals or degrees, minutes and seconds; or a UTM or MGRS reference, or an easting and northing with their system as the map's right-click menu copies them, in place of both.	以十进制或度、分、秒表示的度数；或者用 UTM 或 MGRS 参考，或像地图右键菜单复制的那样带坐标系的东坐标和北坐标，代替两者。
+Degrees between the grid's lines; Auto picks one for the view	网格线的间隔（度）；自动按视图跨度挑选
+Degrees minutes seconds	度分秒
 degrees, as the cell size is in degrees	度，因为像元大小以度为单位
 degrees, minutes and seconds	度、分、秒
 Delete	删除
@@ -1510,7 +1517,7 @@ east	东向
 Easting (X)	东坐标（X）
 Eckert IV (equal-area world)	埃克特 IV (等积世界)
 Edge	边
-Edges	边
+Edges	标注边
 Edit	编辑
 Edit and run the notebook.	编辑并运行笔记本。
 Edit Attribute	编辑属性
@@ -2063,6 +2070,7 @@ Help	帮助
 Help › Help	帮助 › 帮助
 Hexagons	六边形
 Hidden columns: {n}	隐藏的列：{n}
+Hemisphere letters	半球字母
 Hide	隐藏
 Hide Column	隐藏列
 Hide features far from the view's centre.	隐藏远离视图中心的要素。
@@ -2410,6 +2418,7 @@ Label Fonts	标注字体
 Label only the features that match.	仅标注匹配的要素。
 Label Placement	标注放置
 Label Range	标注范围
+Label size	注记字号
 Label the cities with their names	用名称标注城市
 Label Visibility Range	标注可见范围
 Labeling	标注
@@ -2419,6 +2428,7 @@ Labels	标注
 labels are drawn for feature layers, not rasters	标注只为要素图层绘制，不为栅格绘制
 Labels are drawn for feature layers, not rasters.	标注只为要素图层绘制，不为栅格绘制。
 Labels are off for this layer: the clause applies once they are on.	此图层的标注已关闭：开启后子句才会生效。
+Labels at the edges	边缘注记
 Labels by Expression	按表达式标注
 Lagoon	泻湖
 Lambert Conformal Conic	兰伯特等角圆锥投影
@@ -5099,6 +5109,7 @@ Tools you run appear here.	运行的工具会显示在这里。
 Tools\nPane	工具\n窗格
 Top	顶部
 Top raster with a colour scale, not drawn by classes	带色阶的顶层栅格，而不是按类别绘制
+Top, bottom and left	上、下和左边
 Topmost Layer	最顶层图层
 Topographic and Bathymetric	地形与水深
 Topology	拓扑

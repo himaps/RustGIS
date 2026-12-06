@@ -2037,7 +2037,7 @@ fn analysis_groups(app: &mut RustGisApp, ui: &mut Ui) {
 /// View › Display › Graticule's menu: the graticule's type (choosing one shows it), whether its
 /// lines go over the layers, their color, and the measured grid's coordinate system.
 fn graticule_menu(ui: &mut Ui, app: &mut RustGisApp) {
-    use rustgis_engine::map::graticule::GraticuleType;
+    use rustgis_engine::map::graticule::{CoordFormat, GraticuleType, GridEdges, MAX_LABEL_PT, MAX_STEP, MAX_WIDTH};
     let (on, kind) = (app.session.map().graticule, app.session.map().graticule_type);
     for t in GraticuleType::ALL {
         if ui.add(egui::Button::selectable(on && kind == t, tl!(t.label()))).clicked() {
@@ -2081,6 +2081,119 @@ fn graticule_menu(ui: &mut Ui, app: &mut RustGisApp) {
         {
             app.session.notify(e, true);
         }
+    });
+    ui.separator();
+    // The interval, the width and the edge labels are the degrees graticule's: a measured grid,
+    // the UTM zones and MGRS step by their own algorithms, so the controls stand grey rather than
+    // hidden, where hiding them would read as the feature being gone.
+    let style = app.session.map().graticule_style;
+    ui.add_enabled_ui(kind == GraticuleType::Degrees, |ui| {
+        let name = ui.label(tl!("Interval"));
+        let mut step = style.step;
+        let resp = ui
+            .add(
+                egui::DragValue::new(&mut step)
+                    .update_while_editing(false)
+                    .range(0.0..=MAX_STEP)
+                    .speed(0.05)
+                    .max_decimals(4)
+                    .custom_formatter(|v, _| if v <= 0.0 { tl!("Auto").to_string() } else { format!("{v}°") }),
+            )
+            .on_hover_text(tl!("Degrees between the grid's lines; Auto picks one for the view"))
+            .labelled_by(name.id);
+        crate::widgets::one_step_per_press(app, &resp);
+        if resp.changed()
+            && let Err(e) = app.run("map.graticule", json!({"step": step}))
+        {
+            app.session.notify(e, true);
+        }
+        let name = ui.label(tl!("Line width"));
+        let mut width = style.width_pt();
+        let resp = ui
+            .add(
+                egui::DragValue::new(&mut width)
+                    .update_while_editing(false)
+                    .range(0.1..=MAX_WIDTH)
+                    .speed(0.05)
+                    .max_decimals(2)
+                    .suffix(" pt"),
+            )
+            .labelled_by(name.id);
+        crate::widgets::one_step_per_press(app, &resp);
+        if resp.changed()
+            && let Err(e) = app.run("map.graticule", json!({"width": width}))
+        {
+            app.session.notify(e, true);
+        }
+        ui.add_space(2.0);
+        let mut labels = style.labels;
+        if ui.checkbox(&mut labels, tl!("Labels at the edges")).changed()
+            && let Err(e) = app.run("map.graticule", json!({"labels": labels}))
+        {
+            app.session.notify(e, true);
+        }
+        ui.add_enabled_ui(style.labels, |ui| {
+            egui::Grid::new("graticule_labels").num_columns(2).spacing([8.0, 6.0]).show(ui, |ui| {
+                let name = ui.label(tl!("Edges"));
+                egui::ComboBox::from_id_salt("graticule_edges_pick")
+                    .selected_text(tl!(style.edges.label()))
+                    .show_ui(ui, |ui| {
+                        for edges in GridEdges::ALL {
+                            if ui.selectable_label(style.edges == edges, tl!(edges.label())).clicked()
+                                && style.edges != edges
+                                && let Err(e) = app.run("map.graticule", json!({"edges": edges.code()}))
+                            {
+                                app.session.notify(e, true);
+                            }
+                        }
+                    })
+                    .response
+                    .labelled_by(name.id);
+                ui.end_row();
+                let name = ui.label(tl!("Format"));
+                egui::ComboBox::from_id_salt("graticule_format")
+                    .selected_text(tl!(style.format.label()))
+                    .show_ui(ui, |ui| {
+                        for f in CoordFormat::ALL {
+                            if ui.selectable_label(style.format == f, tl!(f.label())).clicked()
+                                && style.format != f
+                                && let Err(e) = app.run("map.graticule", json!({"format": f.code()}))
+                            {
+                                app.session.notify(e, true);
+                            }
+                        }
+                    })
+                    .response
+                    .labelled_by(name.id);
+                ui.end_row();
+                let mut hemi = style.hemisphere;
+                if ui.checkbox(&mut hemi, tl!("Hemisphere letters")).on_hover_text(tl!("112.5°W, off: -112.5°")).changed()
+                    && let Err(e) = app.run("map.graticule", json!({"hemisphere": hemi}))
+                {
+                    app.session.notify(e, true);
+                }
+                ui.end_row();
+                let name = ui.label(tl!("Label size"));
+                let mut pt = style.label_pt();
+                let resp = ui
+                    .add(
+                        egui::DragValue::new(&mut pt)
+                            .update_while_editing(false)
+                            .range(4.0..=MAX_LABEL_PT)
+                            .speed(0.1)
+                            .max_decimals(1)
+                            .suffix(" pt"),
+                    )
+                    .labelled_by(name.id);
+                crate::widgets::one_step_per_press(app, &resp);
+                if resp.changed()
+                    && let Err(e) = app.run("map.graticule", json!({"labelSize": pt}))
+                {
+                    app.session.notify(e, true);
+                }
+                ui.end_row();
+            });
+        });
     });
     ui.separator();
     let name = ui.label(tl!("Measured grid's coordinate system"));

@@ -19,6 +19,7 @@ pub mod fonts;
 mod glyphs;
 pub mod gpu_scene;
 mod gradient_fill;
+mod graticule_labels;
 mod guide_labels;
 mod label_places;
 pub mod layout;
@@ -5328,15 +5329,11 @@ fn render_frame(
                     Some(g) => (g.major, Some(g.minor)),
                     None => (Vec::new(), None),
                 };
-                let step = if view.camera.res > 8000.0 {
-                    30.0
-                } else if view.camera.res > 2000.0 {
-                    15.0
-                } else if view.camera.res > 400.0 {
-                    5.0
-                } else {
-                    1.0
-                };
+                let style = map.graticule_style;
+                // The degrees graticule's interval: the user's, or one picked for the view by the
+                // reach rule a layout's grid applies. The other three types step by their own
+                // algorithms, which the `grid` above already carries.
+                let step = style.step_deg(mapgrid::view_span(map, view));
                 let (lat_max, lat_min) = if globe.is_some() { (90.0, -90.0) } else { (85.0, -85.0) };
                 let lines = grid.unwrap_or_else(|| {
                     let mut lines = Vec::new();
@@ -5366,9 +5363,12 @@ fn render_frame(
                     }
                 };
                 let (lines, major) = (project(lines), project(major));
+                // The width the style asks for (0: the theme's), the major lines twice the minor
+                // ones, as they have always drawn.
+                let width = style.width_pt() as f32;
                 // The minor lines, then the major ones over them. An empty set (an MGRS view
                 // zoomed out has only major lines) draws nothing: no CPU image in the GPU scene.
-                for (lines, width) in [(lines, 0.6f32), (major, 1.2)] {
+                for (lines, width) in [(lines, width), (major, width * 2.0)] {
                     if lines.is_empty() {
                         continue;
                     }
@@ -8218,6 +8218,73 @@ fn render_frame(
             });
             if keep_label_layers {
                 label_layers.placed.push(u32::MAX);
+            }
+        }
+        // The degrees graticule's own labels, where each meridian and parallel meets the view's
+        // edges: in the graticule's color made opaque (a half-transparent line would grey the
+        // text) with a halo, owned by no layer in a recording, as the MGRS names are. An edge
+        // whose labels would crowd drops some rather than overlap them, and an edge may draw none.
+        if map.graticule_type == rustgis_map::graticule::GraticuleType::Degrees {
+            let style = map.graticule_style;
+            if style.draws_labels() {
+                let measure = |t: &str| f64::from(text::measure(t, style.label_pt() as f32, false));
+                let shown = mapgrid::view_extent(map, view);
+                if !shown.is_empty() {
+                    let step = style.step_deg(shown.width().max(shown.height()));
+                    // Through the view's own projection, whatever it is: on the globe through its
+                    // forward (a place on the far side has none), else through the map's.
+                    let project = |lon: f64, lat: f64| -> Option<(f64, f64)> {
+                        match globe {
+                            Some(g) => g.forward(Coord::new(lon, lat)),
+                            None => map.to_map(Coord::new(lon, lat)).map(|m| view.to_screen(m)),
+                        }
+                        .filter(|(x, y)| x.is_finite() && y.is_finite())
+                    };
+                    let proj = graticule_labels::Projection { to_screen: &project };
+                    let canvas = graticule_labels::Canvas { width: view.width, height: view.height };
+                    let span =
+                        graticule_labels::Span { lon_min: shown.min_x, lon_max: shown.max_x, lat_min: shown.min_y, lat_max: shown.max_y };
+                    for l in graticule_labels::place(canvas, span, step, &style, &measure, &proj) {
+                        // Into the turned view's screen, as the placed labels are, and only a
+                        // label all of which shows there: the north-up frame reaches past the
+                        // turned view's edges.
+                        let (x, y) = match turned {
+                            Some(to) => {
+                                let (sx, sy) = to.to_screen(view.camera.to_map(l.x, l.y, view.width, view.height));
+                                let (hw, hh) = mapgrid::label_reach(measure(&l.text) as f32);
+                                if !(hw <= sx && sx <= to.width - hw && hh <= sy && sy <= to.height - hh) {
+                                    continue;
+                                }
+                                (sx as f32, sy as f32)
+                            }
+                            None => (l.x as f32, l.y as f32),
+                        };
+                        labels.push(PlacedLabel {
+                            text: l.text,
+                            x,
+                            y,
+                            size: style.label_pt() as f32,
+                            color,
+                            halo: Some(halo_for(color)),
+                            halo_width: None,
+                            bold: false,
+                            icon: None,
+                            align: 0.0,
+                            framed: false,
+                            italic: false,
+                            spacing: 0.0,
+                            font: None,
+                            line_align: TextAlign::Center,
+                            angle: None,
+                            collide: Default::default(),
+                            glyphs: Vec::new(),
+                            background: None,
+                        });
+                        if keep_label_layers {
+                            label_layers.placed.push(u32::MAX);
+                        }
+                    }
+                }
             }
         }
     }

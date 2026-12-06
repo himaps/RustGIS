@@ -79,7 +79,7 @@ pub fn commands() -> Vec<C> {
         C::new("map.basemap", "Basemap", "Home › Add", basemap).roles(&[]).effects(crate::policy::Effects::NONE)
             .params(r##"{"name": "paper"|"midnight"|"ocean"|"atlas"|"blank", "keepTiles"?: bool (keeps the web tile basemaps over it), "color"?: "#RRGGBB" (blank: the paper's colour, drawn where a blank map draws white, the tilted view's sky included; null or #FFFFFF: white; default: as it was. Another basemap takes the paper off and keeps its own colours; a color given with it is said as a warning)}"##),
         C::new("map.graticule", "Graticule", "View › Display", graticule).roles(&[]).effects(crate::policy::Effects::NONE)
-        .params(r##"{"on"?: bool (toggles when omitted, on when a type or crs is given, kept as it is when only onTop or color is given), "type"?: "degrees"|"measured"|"utm"|"mgrs", "crs"?: a projected system for the measured grid (EPSG:2056, WKT or a PROJ string; "" or null: the map's own when projected, else the UTM zone at the view's centre), "onTop"?: bool (the lines over the layers, under the labels; false or null: with the basemap, under the layers), "color"?: "#RRGGBB"|"#RRGGBBAA" ("" or null: the basemap's)}"##),
+        .params(r##"{"on"?: bool (toggles when omitted, on when a type, crs or style is given, kept as it is when only onTop or color is given), "type"?: "degrees"|"measured"|"utm"|"mgrs", "crs"?: a projected system for the measured grid (EPSG:2056, WKT or a PROJ string; "" or null: the map's own when projected, else the UTM zone at the view's centre), "onTop"?: bool (the lines over the layers, under the labels; false or null: with the basemap, under the layers), "color"?: "#RRGGBB"|"#RRGGBBAA" ("" or null: the basemap's), "step"?: degrees between the degrees graticule's lines (0 or null: one picked for the view), "width"?: points (0: the theme's), "labels"?: bool (latitude and longitude labels at the view's edges), "labelSize"?: points (0: the theme's), "format"?: "decimal"|"dms", "hemisphere"?: bool (112.5°W rather than -112.5°), "edges"?: "bottomLeft"|"all"|"bottomLeftRight"|"none"|"topBottomLeft" or a list such as "top,right" (style keys are the degrees graticule's; the other types step by their own algorithms)}"##),
         C::new("map.reloadWebLayers", "Reload Web Layers", "View › Display", |_, _| {
             // The map view draws again when the tile cache's generation moves.
             crate::render::rustgis_tiles::cache::clear();
@@ -1316,12 +1316,76 @@ fn graticule(s: &mut Session, p: &Value) -> CmdResult {
         }
         Some(other) => return Err(format!("crs must be a coordinate system (EPSG:2056, WKT or a PROJ string), or \"\", not {other}")),
     };
+    // The degrees graticule's interval, width and edge labels. Parsed before the map is held, so
+    // an ill-formed key refuses before anything changes.
+    use rustgis_map::graticule::{CoordFormat, GridEdges, MAX_LABEL_PT, MAX_STEP, MAX_WIDTH};
+    let mut style = s.map().graticule_style;
+    let mut restyled = false;
+    if let Some(v) = p.get("step") {
+        let step = match v {
+            Value::Null => 0.0,
+            v => v.as_f64().ok_or_else(|| format!("step must be degrees, not {v}"))?,
+        };
+        if !(0.0..=MAX_STEP).contains(&step) {
+            return Err(format!("step must be 0 (auto) or 0 to {MAX_STEP} degrees, not {step}"));
+        }
+        style.step = step;
+        restyled = true;
+    }
+    if let Some(v) = p.get("width") {
+        let width = match v {
+            Value::Null => 0.0,
+            v => v.as_f64().ok_or_else(|| format!("width must be points, not {v}"))?,
+        };
+        if !(0.0..=MAX_WIDTH).contains(&width) {
+            return Err(format!("width must be 0 (the theme's) or 0.1 to {MAX_WIDTH} points, not {width}"));
+        }
+        style.width = width;
+        restyled = true;
+    }
+    if let Some(v) = p.get("labelSize") {
+        let size = match v {
+            Value::Null => 0.0,
+            v => v.as_f64().ok_or_else(|| format!("labelSize must be points, not {v}"))?,
+        };
+        if !(0.0..=MAX_LABEL_PT).contains(&size) {
+            return Err(format!("labelSize must be 0 (the theme's) or 4 to {MAX_LABEL_PT} points, not {size}"));
+        }
+        style.label_size = size;
+        restyled = true;
+    }
+    if let Some(v) = p.get("labels") {
+        style.labels = super::bool_value(v).ok_or_else(|| format!("labels must be true or false, not {v}"))?;
+        restyled = true;
+    }
+    if let Some(v) = p.get("hemisphere") {
+        style.hemisphere = super::bool_value(v).ok_or_else(|| format!("hemisphere must be true or false, not {v}"))?;
+        restyled = true;
+    }
+    if let Some(v) = p.get("format") {
+        style.format = match v {
+            Value::Null => CoordFormat::Decimal,
+            Value::String(f) => CoordFormat::from_name(f).ok_or_else(|| format!("format must be \"decimal\" or \"dms\", not \"{f}\""))?,
+            other => return Err(format!("format must be \"decimal\" or \"dms\", not {other}")),
+        };
+        restyled = true;
+    }
+    if let Some(v) = p.get("edges") {
+        style.edges = match v {
+            Value::Null => GridEdges::default(),
+            Value::String(e) => GridEdges::from_name(e).ok_or_else(|| {
+                format!("edges must be one of bottomLeft, all, bottomLeftRight, none, topBottomLeft, or a list such as \"top,right\", not \"{e}\"")
+            })?,
+            other => return Err(format!("edges must be a name or a list of edges, not {other}")),
+        };
+        restyled = true;
+    }
     let m = s.map_mut();
     let kind_after = kind.unwrap_or(m.graticule_type);
     if matches!(crs, Some(Some(_))) && kind_after != GraticuleType::Measured {
         return Err(format!("crs is the measured grid's; the graticule is \"{}\" (give \"type\": \"measured\")", kind_after.code()));
     }
-    let set = kind.is_some() || crs.is_some();
+    let set = kind.is_some() || crs.is_some() || restyled;
     // Only the lines' place or color given: shown or hidden as it was.
     let styled = on_top.is_some() || color.is_some();
     m.graticule = super::b(p, "on").unwrap_or(if set {
@@ -1341,12 +1405,24 @@ fn graticule(s: &mut Session, p: &Value) -> CmdResult {
     if let Some(c) = color {
         m.graticule_color = c;
     }
+    if restyled {
+        m.graticule_style = style;
+    }
     Ok(json!({
         "on": m.graticule,
         "type": m.graticule_type.code(),
         "crs": m.graticule_crs,
         "onTop": m.graticule_on_top,
         "color": m.graticule_color.map(rustgis_map::Rgba::hex),
+        "style": {
+            "step": m.graticule_style.step,
+            "width": m.graticule_style.width,
+            "labels": m.graticule_style.labels,
+            "labelSize": m.graticule_style.label_size,
+            "format": m.graticule_style.format.code(),
+            "hemisphere": m.graticule_style.hemisphere,
+            "edges": m.graticule_style.edges.code(),
+        },
     }))
 }
 

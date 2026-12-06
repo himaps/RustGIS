@@ -98,6 +98,26 @@ fn in_view(map: &Map, view: &View, globe: Option<&Globe>, margin: f64) -> Vec<Co
     out
 }
 
+/// The longitude and latitude reach the view covers, for the degrees graticule's interval and its
+/// edge labels. A view whose corners miss the globe still has one — the samples `in_view` keeps
+/// are all there are — and one across the antimeridian reads a turn too wide, which only errs the
+/// interval coarser.
+pub(crate) fn view_extent(map: &Map, view: &View) -> Extent {
+    let globe = map.projection.is_globe().then(|| Globe::new(&view.camera, view.width, view.height));
+    let mut e = Extent::EMPTY;
+    for c in in_view(map, view, globe.as_ref(), 0.0) {
+        e.expand(c);
+    }
+    e
+}
+
+/// The greater of the longitude and latitude reach the view covers (degrees): the reach rule a
+/// layout's grid applies.
+pub(crate) fn view_span(map: &Map, view: &View) -> f64 {
+    let e = view_extent(map, view);
+    if e.is_empty() { 1.0 } else { e.width().max(e.height()) }
+}
+
 /// How far the places `shown` reach across or down, the more of the two, in `tr`'s system.
 fn span_over(tr: &rustgis_data::raster::Transformer, shown: &[Coord]) -> Option<f64> {
     let mut m = Extent::EMPTY;

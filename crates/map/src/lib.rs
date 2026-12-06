@@ -2412,6 +2412,10 @@ pub struct Map {
     /// The graticule's color (with its opacity): none is the basemap palette's.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub graticule_color: Option<Rgba>,
+    /// The degrees graticule's interval, line width and edge labels: none of it written while it
+    /// is all default, so an older project's file reads the same as it always did.
+    #[serde(default, skip_serializing_if = "graticule::GraticuleStyle::is_default")]
+    pub graticule_style: graticule::GraticuleStyle,
     /// Flat map or 3D globe.
     #[serde(default)]
     pub projection: Projection,
@@ -2544,6 +2548,7 @@ impl Map {
             graticule_crs: _,
             graticule_on_top: _,
             graticule_color: _,
+            graticule_style: _,
             projection: _,
             popup_mode: _,
             label_display: _,
@@ -2593,6 +2598,7 @@ impl Map {
             graticule_crs: None,
             graticule_on_top: false,
             graticule_color: None,
+            graticule_style: Default::default(),
             projection: Projection::WebMercator,
             popup_mode: PopupMode::Topmost,
             label_display: LabelDisplay::default(),
@@ -4162,6 +4168,7 @@ impl Map {
             graticule_crs: _,
             graticule_on_top: _,
             graticule_color: _,
+            graticule_style: _,
             projection: _,
             popup_mode: _,
             label_display: _,

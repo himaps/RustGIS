@@ -330,7 +330,7 @@ map.extent
 map.findPlace query provider? url? limit? go?
 map.goToLink url
 map.goToXY lon x lat y crs? position? scale? bearing? pitch?
-map.graticule on? type? crs? onTop? color?
+map.graticule on? type? crs? onTop? color? step? width? labels? labelSize? format? hemisphere? edges?
 map.import path text data
 map.link
 map.move name to

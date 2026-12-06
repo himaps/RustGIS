@@ -21083,26 +21083,45 @@ fn the_graticule_goes_on_top_in_a_color_of_its_own() {
 #[test]
 fn the_graticule_takes_a_type_and_a_measured_grids_system() {
     use rustgis_map::graticule::GraticuleType;
+    // The style half of the answer, as the keys given leave it.
+    fn style(step: f64, width: f64, labels: bool, label_size: f64, format: &str, hemisphere: bool, edges: &str) -> Value {
+        json!({
+            "step": step, "width": width, "labels": labels, "labelSize": label_size,
+            "format": format, "hemisphere": hemisphere, "edges": edges,
+        })
+    }
     let mut s = world();
     assert_eq!(s.map().graticule_type, GraticuleType::Degrees);
     s.run("map.graticule", &json!({"on": false})).unwrap();
     let r = s.run("map.graticule", &json!({"type": "UTM"})).unwrap();
-    assert_eq!(r, json!({"on": true, "type": "utm", "crs": null, "onTop": false, "color": null}));
+    assert_eq!(
+        r,
+        json!({"on": true, "type": "utm", "crs": null, "onTop": false, "color": null, "style": style(0.0, 0.0, true, 10.0, "decimal", true, "bottomLeft")})
+    );
     // No parameters: toggled, the type kept.
     s.run("map.graticule", &json!({})).unwrap();
     assert!(!s.map().graticule && s.map().graticule_type == GraticuleType::Utm);
     let r = s.run("map.graticule", &json!({"type": "measured", "crs": " EPSG:2056 "})).unwrap();
-    assert_eq!(r, json!({"on": true, "type": "measured", "crs": "EPSG:2056", "onTop": false, "color": null}));
+    assert_eq!(
+        r,
+        json!({"on": true, "type": "measured", "crs": "EPSG:2056", "onTop": false, "color": null, "style": style(0.0, 0.0, true, 10.0, "decimal", true, "bottomLeft")})
+    );
     // MGRS (#1042), named in any case, and kept with the project; it takes no system either.
     let r = s.run("map.graticule", &json!({"type": " Mgrs "})).unwrap();
     // (The measured grid's system is kept for when it is picked again.)
-    assert_eq!(r, json!({"on": true, "type": "mgrs", "crs": "EPSG:2056", "onTop": false, "color": null}));
+    assert_eq!(
+        r,
+        json!({"on": true, "type": "mgrs", "crs": "EPSG:2056", "onTop": false, "color": null, "style": style(0.0, 0.0, true, 10.0, "decimal", true, "bottomLeft")})
+    );
     let back = crate::Project::from_json(&serde_json::to_string(&s.project).unwrap()).unwrap();
     assert_eq!(back.map().graticule_type, GraticuleType::Mgrs);
     let got = s.run("map.graticule", &json!({"type": "mgrs", "crs": "EPSG:2056"})).unwrap_err();
     assert!(got.starts_with("crs is the measured grid's; the graticule is \"mgrs\""), "{got}");
     let r = s.run("map.graticule", &json!({"type": "measured", "crs": " EPSG:2056 "})).unwrap();
-    assert_eq!(r, json!({"on": true, "type": "measured", "crs": "EPSG:2056", "onTop": false, "color": null}));
+    assert_eq!(
+        r,
+        json!({"on": true, "type": "measured", "crs": "EPSG:2056", "onTop": false, "color": null, "style": style(0.0, 0.0, true, 10.0, "decimal", true, "bottomLeft")})
+    );
     for (p, e) in [
         (json!({"type": "ups"}), "type must be one of degrees, measured, utm, mgrs, not \"ups\""),
         (json!({"type": 3}), "type must be one of \"degrees\", \"measured\", \"utm\", \"mgrs\", not 3"),
@@ -21166,6 +21185,39 @@ fn the_graticule_takes_a_type_and_a_measured_grids_system() {
     s.run("map.graticule", &json!({"type": "degrees"})).unwrap();
     let text = serde_json::to_string(&s.project).unwrap();
     assert!(!text.contains("graticule_type") && !text.contains("graticule_crs"));
+    // The interval, the width and the edge labels: given, they show the graticule too, and an
+    // edge list outside the menu's names reads as the custom combination it is.
+    let r = s
+        .run(
+            "map.graticule",
+            &json!({"step": 0.5, "width": 1.5, "labels": true, "labelSize": 12.0, "format": "dms", "hemisphere": false, "edges": "top,right"}),
+        )
+        .unwrap();
+    assert_eq!(r["style"], style(0.5, 1.5, true, 12.0, "dms", false, "custom"));
+    assert!(s.map().graticule);
+    assert!(!s.map().graticule_style.hemisphere);
+    // A default style is not written into the project; this one is (the map's keys snake_case, as
+    // the graticule's other keys are), and reads back.
+    let text = serde_json::to_string(&s.project).unwrap();
+    assert!(text.contains("\"graticule_style\""), "{text}");
+    assert!(!text.contains("graticuleStyle"), "{text}");
+    let back = crate::Project::from_json(&text).unwrap();
+    assert_eq!(back.map().graticule_style, s.map().graticule_style);
+    // Ill-formed values are refused, naming the range or the names, and change nothing.
+    for (p, e) in [
+        (json!({"step": -1.0}), "step must be 0 (auto) or 0 to 180 degrees, not -1"),
+        (json!({"step": 999.0}), "step must be 0 (auto) or 0 to 180 degrees, not 999"),
+        (json!({"step": "x"}), "step must be degrees, not \"x\""),
+        (json!({"width": 9.0}), "width must be 0 (the theme's) or 0.1 to 4 points, not 9"),
+        (json!({"labelSize": 99.0}), "labelSize must be 0 (the theme's) or 4 to 24 points, not 99"),
+        (json!({"labels": 2}), "labels must be true or false"),
+        (json!({"format": "utm"}), "format must be \"decimal\" or \"dms\", not \"utm\""),
+        (json!({"edges": "sideways"}), "edges must be one of bottomLeft, all, bottomLeftRight, none, topBottomLeft"),
+    ] {
+        let got = s.run("map.graticule", &p).unwrap_err();
+        assert!(got.starts_with(e), "{p}: {got}");
+    }
+    assert_eq!(back.map().graticule_style, s.map().graticule_style, "unchanged by the refusals");
 }
 
 /// A suitability whose criteria score cells past the range of 32-bit floats says so once for the

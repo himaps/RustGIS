@@ -424,6 +424,7 @@ impl MapLook {
             graticule_crs,
             graticule_on_top,
             graticule_color,
+            graticule_style,
             projection,
             popup_mode,
             label_display,
@@ -456,6 +457,7 @@ impl MapLook {
                 graticule_crs: graticule_crs.clone(),
                 graticule_on_top: *graticule_on_top,
                 graticule_color: *graticule_color,
+                graticule_style: *graticule_style,
                 projection: projection.clone(),
                 popup_mode: *popup_mode,
                 label_display: *label_display,
@@ -496,6 +498,7 @@ impl MapLook {
             graticule_crs,
             graticule_on_top,
             graticule_color,
+            graticule_style,
             projection,
             popup_mode: _,
             label_display,
@@ -524,6 +527,7 @@ impl MapLook {
             && *graticule_crs == map.graticule_crs
             && *graticule_on_top == map.graticule_on_top
             && *graticule_color == map.graticule_color
+            && *graticule_style == map.graticule_style
             && *projection == map.projection
             && *label_display == map.label_display
             && *label_lock == map.label_lock
