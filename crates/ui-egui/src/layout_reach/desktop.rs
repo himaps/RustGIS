@@ -94,6 +94,7 @@ const DIALOGS: &[&str] = &[
     "camera",
     "addTiles",
     "basemap",
+    "paperColor",
     "body",
     "addSample",
     "layerTemplate",

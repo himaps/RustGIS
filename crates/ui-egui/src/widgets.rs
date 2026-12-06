@@ -739,7 +739,17 @@ pub(crate) fn show_menu<R>(opener: &Response, close: egui::PopupCloseBehavior, a
     let room = (ctx.content_rect().bottom() - opener.rect.bottom() - 24.0).max(120.0);
     // The menu's height last frame.
     let tall = opener.id.with("menu_body_height");
-    let scrolls = ctx.data(|d| d.get_temp::<f32>(tall)).is_some_and(|h| h > room);
+    // Once a menu has had to scroll it keeps scrolling until it closes: deciding this per frame
+    // made a menu a hair taller than the room shrink into the scrolling branch, fit, grow back
+    // out of it, and flicker while its rows moved under the pointer. The two branches also file
+    // unlike measures (the whole height, or the content inside the scroll), so a menu on the
+    // edge could never settle.
+    let locked = opener.id.with("menu_scrolls");
+    let scrolls =
+        ctx.data(|d| d.get_temp::<bool>(locked)).unwrap_or(false) || ctx.data(|d| d.get_temp::<f32>(tall)).is_some_and(|h| h > room);
+    if scrolls {
+        ctx.data_mut(|d| d.insert_temp::<bool>(locked, true));
+    }
     // Whether the press under way began on the scroll bar: egui forgets where a press was by the
     // time it reports the click.
     let on_bar = opener.id.with("menu_press_on_bar");
@@ -748,7 +758,15 @@ pub(crate) fn show_menu<R>(opener: &Response, close: egui::PopupCloseBehavior, a
         if scrolls {
             // Beside the rows, not floating over them, so a press on it is told from one on a row.
             ui.spacing_mut().scroll = egui::style::ScrollStyle::solid();
-            let scroll = egui::ScrollArea::vertical().max_height(room).show(ui, add);
+            // Dragging is for the controls inside (a colour picker is a hold and a drag), not for
+            // scrolling the menu; the wheel and the bar stay.
+            let scroll = egui::ScrollArea::vertical()
+                .max_height(room)
+                .scroll_source(egui::containers::scroll_area::ScrollSource {
+                    drag: egui::containers::scroll_area::DragScroll::Never,
+                    ..Default::default()
+                })
+                .show(ui, add);
             ctx.data_mut(|d| d.insert_temp(tall, scroll.content_size.y));
             // egui closes a menu on a click pressed while it was open, one on its scroll bar
             // included; it reads that the press was so after drawing the menu. A press on the bar is
@@ -779,6 +797,7 @@ pub(crate) fn show_menu<R>(opener: &Response, close: egui::PopupCloseBehavior, a
     });
     if shown.is_none() {
         ctx.data_mut(|d| d.remove::<bool>(on_bar));
+        ctx.data_mut(|d| d.remove::<bool>(locked));
     }
     shown.map(|r| r.inner)
 }

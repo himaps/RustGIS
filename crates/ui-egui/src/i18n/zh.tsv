@@ -740,6 +740,7 @@ central meridian is a longitude between -180 and 180	中央经线应为 -180 到
 CGCS2000 (GRS 80)	CGCS2000（GRS 80）
 Chain functions	串联函数
 Chain raster functions.	串联栅格函数。
+Change…	更改…
 Change dataset	更改数据集
 Change Detection	变化检测
 Change the map's backdrop.	更改地图的背景。
@@ -2061,7 +2062,6 @@ Harbour (qualitative)	港湾（定性）
 Hash marks	短线标记
 Hatch lines	阴影线
 Hazards	灾害
-Halo	描边
 Haze	霾
 Haze, fog, rain or snow over the map.	地图上的霾、雾、雨或雪。
 A halo keeps a label readable over the lines and the map	描边让标注压在线条与底图上仍清晰可读
@@ -3343,6 +3343,7 @@ Pane Sets	窗格集
 Page color	页面颜色
 Panel	面板
 Paper	纸张
+Paper Color	纸张颜色
 Paper color	纸张颜色
 Parallel	平行
 Parameter name	参数名称

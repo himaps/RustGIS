@@ -234,6 +234,7 @@ impl Dialogs {
             "camera" => "camera",
             "addTiles" => "addTiles",
             "basemap" => "basemap",
+            "paperColor" => "paperColor",
             "body" => "body",
             "addSample" => "addSample",
             "layerTemplate" => "layerTemplate",
@@ -452,6 +453,7 @@ pub fn show(app: &mut RustGisApp, ctx: &egui::Context) {
         "camera" => "Camera",
         "addTiles" => "Add Tile Layer",
         "basemap" => "Basemap",
+        "paperColor" => "Paper Color",
         "body" => "Celestial Body",
         "addSample" => "Add Sample Data",
         "layerTemplate" => "Layer Template",
@@ -770,6 +772,29 @@ pub fn show(app: &mut RustGisApp, ctx: &egui::Context) {
                     }
                     Ok(())
                 });
+            }
+            // The blank basemap's paper colour, out of the basemap menu: the gallery plus a
+            // colour picker is taller than any dropdown, and a picker wants a whole hold and a
+            // drag, which a scrolling menu would swallow.
+            "paperColor" => {
+                let current = app.session.map().palette().0;
+                let mut c = crate::theme::c32(current);
+                let picked = ui.scope(|ui| egui::color_picker::color_picker_color32(ui, &mut c, egui::color_picker::Alpha::Opaque));
+                if picked.inner {
+                    crate::widgets::one_step_per_press(app, &picked.response);
+                    let [r, g, b, _] = c.to_srgba_unmultiplied();
+                    if let Err(e) = app.run(
+                        "map.basemap",
+                        json!({
+                            "name": "blank",
+                            "color": rustgis_engine::map::Rgba::rgb(r, g, b).hex(),
+                            "keepTiles": true
+                        }),
+                    ) {
+                        app.session.notify(e, true);
+                    }
+                }
+                close = buttons(app, ui, "Done", |_app| Ok(()));
             }
             "basemap" | "body" | "addSample" | "layerTemplate" => {
                 // Menu items close their nearest closable parent. Keep that local to the

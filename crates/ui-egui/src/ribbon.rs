@@ -847,10 +847,22 @@ fn blank_paper(ui: &mut Ui, app: &mut RustGisApp) {
         return;
     }
     let current = map.palette().0;
+    let t = Tokens::get(ui.ctx());
     ui.add_space(6.0);
-    folding_section(ui, "blank_paper", "Paper color", |ui| {
-        if let Some(c) = opaque_picker(ui, app, current) {
-            let _ = app.run("map.basemap", json!({"name": "blank", "color": c.hex(), "keepTiles": true}));
+    // The picker itself lives in a dialog of its own: the gallery plus a picker is taller than
+    // any dropdown, and a picker's hold and a drag is what a scrolling menu swallows.
+    ui.horizontal(|ui| {
+        ui.label(egui::RichText::new(tl!("Paper color")).font(semibold(12.0)));
+        let (r, resp) = ui.allocate_exact_size(vec2(26.0, 18.0), Sense::click());
+        ui.painter().rect_filled(r, CornerRadius::same(3), crate::theme::c32(current));
+        ui.painter().rect_stroke(r, CornerRadius::same(3), Stroke::new(1.0, t.text_dim), egui::StrokeKind::Inside);
+        resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, tl!("Paper color")));
+        let change = ui.button(tl!("Change…")).clicked() || resp.clicked();
+        if change {
+            ui.close();
+            if let Err(e) = app.run("ui.dialog", json!({"name": "paperColor"})) {
+                app.session.notify(e, true);
+            }
         }
     });
 }
@@ -2109,7 +2121,7 @@ fn graticule_menu(ui: &mut Ui, app: &mut RustGisApp) {
         // The picker is a submenu with the picker drawn straight into it, not a free popup: a
         // popup would sit outside this menu's rect, and a click in it would close this menu
         // before the picker took it, where a submenu is egui's own child and holds the menu open.
-        let chip = egui::RichText::new("⬤").size(13.0).color(egui::Color32::from_rgb(current.r(), current.g(), current.b()));
+        let chip = egui::RichText::new("●").size(13.0).color(egui::Color32::from_rgb(current.r(), current.g(), current.b()));
         let menu = ui
             .menu_button(chip, |ui| {
                 let picker = ui.scope_id().with("grid_color_picker");
@@ -2263,7 +2275,7 @@ fn graticule_menu(ui: &mut Ui, app: &mut RustGisApp) {
                 // The picker is a submenu with the picker drawn into it, as the grid color's is.
                 // The swatch shows the color the labels draw in: the one given, else the lines'.
                 let shown = style.label_color.unwrap_or(current);
-                let chip = egui::RichText::new("⬤").size(13.0).color(egui::Color32::from_rgb(shown.r(), shown.g(), shown.b()));
+                let chip = egui::RichText::new("●").size(13.0).color(egui::Color32::from_rgb(shown.r(), shown.g(), shown.b()));
                 let menu = ui
                     .menu_button(chip, |ui| {
                         let picker = ui.scope_id().with("label_color_picker");
