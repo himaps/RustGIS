@@ -199,9 +199,10 @@ pub fn header(app: &mut RustGisApp, ui: &mut Ui) {
                     app.ui.command_search = Some(String::new());
                 }
                 // The map tabs live between the toolbar and the search box when the band fits (a
-                // unified Windows title bar): drawn after the drag region and the search box, so
+                // unified Windows title bar, and the web page's header, which saves the map the
+                // strip's height the same way): drawn after the drag region and the search box, so
                 // they win the pointer where they meet it.
-                #[cfg(target_os = "windows")]
+                #[cfg(any(target_os = "windows", target_arch = "wasm32"))]
                 if let Some(band) = crate::titlebar_unified::tabs_band(full, qat_end, sr.min.x) {
                     crate::titlebar_unified::draw_tabs(app, ui, &t, band);
                     app.ui.tabs_in_header = true;

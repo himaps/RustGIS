@@ -1578,13 +1578,13 @@ impl ScriptFont {
 
 /// A hosted fallback for a supported script. Assets are verified before these URLs are shipped.
 pub fn script_font_url(script: ScriptFont) -> Option<&'static str> {
-    // The web package ships the Simplified Chinese face beside the page, so the interface comes
-    // up in Chinese with no network: the fetch resolves against the site itself (the fork ships
-    // two languages, and this is the one they serve). The other scripts keep the hosted
-    // fallbacks.
+    // The web build serves the Simplified Chinese face from inside itself (`embedded_font`), so
+    // the interface comes up in Chinese with no network and no dependence on how the site is
+    // hosted; the URL only names the face (the fork ships two languages, and this is the one).
+    // The other scripts keep the hosted fallbacks.
     #[cfg(target_arch = "wasm32")]
     if script == ScriptFont::Cjk(CjkRegion::SimplifiedChinese) {
-        return Some("fonts/NotoSansSC-Regular.otf");
+        return Some(WEB_SC_FONT);
     }
     let _ = script;
     Some(match script {
@@ -1594,6 +1594,20 @@ pub fn script_font_url(script: ScriptFont) -> Option<&'static str> {
         ScriptFont::Bengali => "https://assets.rustgis.app/fonts/NotoSansBengali-VF.ttf",
         ScriptFont::Lao => "https://assets.rustgis.app/fonts/NotoSansLao-VF.ttf",
     })
+}
+
+/// The address the web build's Simplified Chinese face answers to (`script_font_url`), so the
+/// fetch can be answered from the binary instead of the network.
+#[cfg(target_arch = "wasm32")]
+const WEB_SC_FONT: &str = "fonts/NotoSansSC-Regular.otf";
+
+/// The vendored face a wasm build holds for `url`, in place of a download: the fork ships two
+/// languages, and its Simplified Chinese one needs this face whatever the site's serving looks
+/// like (a sub-path, a server that answers a missing file with the index page). The bytes are
+/// the file in `packaging/web/fonts/`, whose licence and attribution travel with the packages.
+#[cfg(target_arch = "wasm32")]
+pub fn embedded_font(url: &str) -> Option<&'static [u8]> {
+    (url == WEB_SC_FONT).then(|| include_bytes!("../../../packaging/web/fonts/NotoSansSC-Regular.otf").as_slice())
 }
 
 /// Parsing a font is not proof of usable script coverage: reject wrong-script and outline-less

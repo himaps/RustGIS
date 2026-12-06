@@ -1366,6 +1366,14 @@ fn services(inbox: Inbox, font_inbox: Inbox, notes: Notes, ctx: egui::Context, e
         recovery: None,
         fetch_font: Some(Box::new(move |url: &str| {
             let (url, inbox, ctx) = (url.to_string(), font_sink.clone(), font_ctx.clone());
+            // A face the binary holds (the Simplified Chinese interface font) never touches the
+            // network: the download transport only speaks absolute http(s) addresses, and a face
+            // that arrives with no host in its address would be refused before it left the app.
+            if let Some(bytes) = rustgis_ui_egui::rustgis_engine::render::fonts::embedded_font(url) {
+                inbox.lock().unwrap_or_else(|e| e.into_inner()).push((url, bytes.to_vec()));
+                ctx.request_repaint();
+                return;
+            }
             let request = url.clone();
             // Use the bounded internet-only transport, as native fallback fonts do.
             rustgis_ui_egui::rustgis_engine::render::rustgis_tiles::cache::download_public_limited(
