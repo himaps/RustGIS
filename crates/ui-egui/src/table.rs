@@ -763,18 +763,18 @@ pub fn show(app: &mut RustGisApp, ui: &mut Ui) {
                                             ui.close();
                                         }
                                     }
-                                    // A layer's fields are deleted from Data › Data Design; a
-                                    // table has no other place to delete them.
-                                    if !is_layer {
-                                        ui.separator();
-                                        if ui
-                                            .add_enabled(named, egui::Button::new(tl!("Delete Field")))
-                                            .on_disabled_hover_text(shadowed())
-                                            .clicked()
-                                        {
-                                            delete_field = Some(i);
-                                            ui.close();
-                                        }
+                                    // Delete works on layers as well as tables: the command finds
+                                    // the field by name, clears every reference to it, and refuses
+                                    // with a reason when a definition query, display filter or the
+                                    // time slider still reads it.
+                                    ui.separator();
+                                    if ui
+                                        .add_enabled(named, egui::Button::new(tl!("Delete Field")))
+                                        .on_disabled_hover_text(shadowed())
+                                        .clicked()
+                                    {
+                                        delete_field = Some(i);
+                                        ui.close();
                                     }
                                 });
                             });
@@ -2350,6 +2350,38 @@ mod tests {
             assert!(h.state().session.project.tables[0].dataset.field_index("alpha").is_none());
             assert!(h.state().table.sort.is_none(), "the old index would now sort by delta instead of gamma");
         }
+    }
+
+    /// A layer's column menu offers Delete Field too: deleting clears the field and its values,
+    /// and one undo step brings both back. The command refuses with a reason when a definition
+    /// query or display filter still reads the field; this layer has none.
+    #[test]
+    fn deleting_a_field_from_a_layer_menu_clears_the_column() {
+        let mut app = RustGisApp::with_sample();
+        let id = app.session.map().layers.first().map(|l| l.id).unwrap();
+        app.session.table_layer = Some(id);
+        let fields = app.session.map().layer(id).unwrap().dataset.fields.clone();
+        // The countries' last field, which neither the sample's symbology nor its labels read.
+        let name = fields.last().unwrap().name.clone();
+        let mut h = egui_kittest::Harness::builder().with_size(vec2(1400.0, 1000.0)).with_max_steps(64).build_ui_state(
+            |ui, app: &mut RustGisApp| {
+                let ctx = ui.ctx().clone();
+                app.logic(&ctx);
+                app.ui(ui);
+            },
+            app,
+        );
+        h.run_steps(4);
+        let was = h.state().session.map().layer(id).unwrap().dataset.fields.len();
+        h.get_by_label(&name).click_secondary();
+        h.run_steps(2);
+        h.get_by_label("Delete Field").click();
+        h.run_steps(4);
+        let layer = h.state().session.map().layer(id).unwrap();
+        assert!(layer.dataset.field_index(&name).is_none(), "the field is gone");
+        assert_eq!(layer.dataset.fields.len(), was - 1);
+        h.state_mut().run("edit.undo", Value::Null).unwrap();
+        assert!(h.state().session.map().layer(id).unwrap().dataset.field_index(&name).is_some(), "undo brings the field back");
     }
 
     /// Rename Column… in a header's menu opens its name for typing: Enter shows the column by the
