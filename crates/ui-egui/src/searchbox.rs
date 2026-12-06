@@ -18,6 +18,10 @@ type Answer = crate::Slot<Result<Vec<u8>, String>>;
 const DEBOUNCE: f64 = 0.12;
 /// Most places asked of the geocoder.
 const PLACES: usize = 6;
+/// How long the places lookup may take: a few kilobytes from a geocoder, so a server that can't
+/// be reached fails under the box in seconds instead of spinning to the fetcher's own give-up
+/// (a quarter hour), which read as a search that never answers.
+const PLACES_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(20);
 
 /// Where a places search stands.
 #[derive(Default, PartialEq)]
@@ -452,8 +456,10 @@ fn pick(app: &mut RustGisApp, row: Row) {
                     let slot: Answer = crate::Slot::default();
                     let land = slot.clone();
                     let url = g.url(&st.searched, PLACES);
-                    rustgis_engine::render::rustgis_tiles::cache::download(
+                    rustgis_engine::render::rustgis_tiles::cache::download_within(
                         &url,
+                        rustgis_engine::render::rustgis_tiles::cache::MAX_DOWNLOAD,
+                        PLACES_TIMEOUT,
                         Box::new(move |r| *land.lock().unwrap_or_else(|e| e.into_inner()) = Some(r)),
                     );
                     st.pending = Some((g, slot));
@@ -542,6 +548,57 @@ mod tests {
     use egui_kittest::kittest::{NodeT, Queryable};
 
     use super::*;
+
+    /// Clicking a feature result jumps the view to the feature and makes its layer active. The
+    /// layer is one built here (lon/lat polygons like the bundled China standard map's), so the
+    /// hit's row, field and extent are the ones the pick must land on.
+    #[test]
+    fn clicking_a_feature_result_jumps_the_view_to_it() {
+        use rustgis_engine::data::{Dataset, Field, FieldType, Geometry, GeometryType, Value as V};
+        let mut app = RustGisApp::with_sample();
+        // 玉溪市 (Yuxi, 云南) as a small polygon, in degrees like the bundled standard map.
+        let mut ds = Dataset::new("cities", GeometryType::Polygon, vec![Field::new("name", FieldType::Text)]);
+        let ring =
+            [Coord::new(101.8, 24.2), Coord::new(102.1, 24.2), Coord::new(102.1, 24.6), Coord::new(101.8, 24.6), Coord::new(101.8, 24.2)];
+        ds.push(Some(Geometry::Polygon(vec![vec![ring.to_vec()]])), vec![V::Text("玉溪市".into())]);
+        let lid = rustgis_engine::cmd::layer::add_dataset(&mut app.session, ds);
+
+        let st = &mut app.ui.search;
+        st.query = "玉溪市".into();
+        st.searched = "玉溪市".into();
+        st.results = rustgis_engine::cmd::search::search(&app.session, "玉溪市", rustgis_engine::cmd::search::LIMIT);
+        assert!(st.results.hits.iter().any(|h| matches!(h, rustgis_engine::cmd::search::Hit::Feature { .. })), "the city is found");
+        st.open = true;
+
+        let before = app.session.map().camera;
+        let mut fonts = false;
+        let mut h = egui_kittest::Harness::builder().with_size(egui::vec2(800.0, 800.0)).build_ui_state(
+            move |ui, app: &mut RustGisApp| {
+                if !fonts {
+                    crate::theme::install_fonts(ui.ctx(), &[], None);
+                    fonts = true;
+                    return;
+                }
+                let ctx = ui.ctx().clone();
+                app.logic(&ctx);
+                show(app, ui, &Tokens::get(&ctx));
+            },
+            app,
+        );
+        h.run();
+        // The list shows only while the box holds the focus (as after typing).
+        h.get_by_role(Role::TextInput).focus();
+        h.run();
+        // The row is clicked while the box still holds the focus, the way a user picks a result.
+        h.get_by_role_and_label(Role::Button, "玉溪市, name").click();
+        h.run_steps(3);
+        let after = h.state().session.map().camera;
+        assert!(
+            (before.center.x - after.center.x).abs() > 0.1 || (before.center.y - after.center.y).abs() > 0.1,
+            "the view jumps to the feature: {before:?} -> {after:?}"
+        );
+        assert_eq!(h.state().session.active_layer, Some(lid), "the city layer becomes active");
+    }
 
     /// A row's name carries the line under it, which tells apart rows of the same text.
     #[test]
