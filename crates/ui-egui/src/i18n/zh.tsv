@@ -3730,6 +3730,7 @@ Removes the parts of input features that fall inside erase polygons.	移除输�
 Removes vertices that deviate less than a tolerance (Douglas–Peucker).	移除偏离小于容差的折点（Douglas–Peucker）。
 Rename	重命名
 Rename Bookmark	重命名书签
+Rename Column…	重命名列…
 Rename Group	重命名分组
 Rename it to save it: a connection has this name	请重命名后再保存：已有连接使用此名称
 Rename Label Class	重命名标注类
