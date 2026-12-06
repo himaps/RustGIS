@@ -1936,7 +1936,10 @@ pub fn command_search(app: &mut RustGisApp, ctx: &egui::Context) {
     let list_h = (screen.height() - 190.0).clamp(120.0, 360.0);
     let modal = egui::Modal::new(egui::Id::unique("command_search")).show(ctx, |ui| {
         ui.set_width(width);
-        ui.horizontal(|ui| {
+        // The strip is 40pt and centers what it holds; the box keeps its own single-line height,
+        // so the caret and the IME's handles don't stretch to fill a forced-tall box, and the
+        // icon, the text and the close button all sit on one center line.
+        ui.allocate_ui_with_layout(vec2(width, 40.0), egui::Layout::left_to_right(egui::Align::Center), |ui| {
             let (r, _) = ui.allocate_exact_size(vec2(18.0, 18.0), Sense::hover());
             icons::paint(ui.painter(), r, "search", t.text_dim, t.accent);
             let edit = egui::TextEdit::singleline(&mut q)
@@ -1945,8 +1948,6 @@ pub fn command_search(app: &mut RustGisApp, ctx: &egui::Context) {
                 .event_filter(egui::EventFilter { horizontal_arrows: true, vertical_arrows: true, escape: true, ..Default::default() })
                 .hint_text(tl!("Search commands — e.g. buffer, basemap, labels"))
                 .desired_width(width - 56.0)
-                .min_size(vec2(width - 56.0, 40.0))
-                .align(egui::Align2::LEFT_CENTER)
                 .frame(egui::Frame::NONE)
                 .show(ui);
             // A deletion may remove the preedit without a corresponding IME event.
