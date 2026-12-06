@@ -792,30 +792,55 @@ pub(crate) fn bundled_gallery(ui: &mut Ui, app: &mut RustGisApp) {
     }
 }
 
+/// A folding section whose toggle has no animation: the header flips a stored flag and the body
+/// shows or hides the same frame. egui's collapsing header tweens its height over several frames,
+/// and inside a menu that resizes the menu every frame — in the basemap gallery that read as the
+/// menu flickering open and shut too fast to use. The fold state is remembered while the app runs.
+fn folding_section(ui: &mut Ui, id_salt: &'static str, label: &str, body: impl FnOnce(&mut Ui)) {
+    let t = crate::theme::Tokens::get(ui.ctx());
+    let id = ui.make_persistent_id(id_salt);
+    let mut open = ui.ctx().data(|d| d.get_temp::<bool>(id)).unwrap_or(false);
+    let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 20.0), Sense::click());
+    if resp.hovered() {
+        ui.painter().rect_filled(r, 0.0, t.hover);
+    }
+    ui.painter().text(pos2(r.min.x + 6.0, r.center().y), Align2::LEFT_CENTER, if open { "▾" } else { "▸" }, regular(11.0), t.text_dim);
+    ui.painter().text(pos2(r.min.x + 22.0, r.center().y), Align2::LEFT_CENTER, tl!(label), semibold(12.5), t.text);
+    if resp.clicked() {
+        open = !open;
+        ui.ctx().data_mut(|d| d.insert_temp(id, open));
+    }
+    if open {
+        ui.indent(id, |ui| {
+            ui.add_space(2.0);
+            body(ui);
+        });
+    }
+}
+
 /// The page's colour (#2855), under Page Size. The picker is drawn in the menu itself, as the
 /// blank basemap's paper is: a colour button's picker is a popup of its own, and opening it would
-/// close the menu. Always drawn, not folded away: a folding header's open animation resizes the
-/// menu every frame it runs, which reads as the menu flickering.
+/// close the menu.
 fn page_color(ui: &mut Ui, app: &mut RustGisApp, li: usize, layout: &rustgis_engine::map::layout::Layout) {
     let white = rustgis_engine::map::Rgba::rgb(0xFF, 0xFF, 0xFF);
     ui.separator();
-    ui.label(egui::RichText::new(tl!("Page color")).strong());
-    if let Some(c) = opaque_picker(ui, app, layout.paper.unwrap_or(white))
-        && let Err(e) = app.run("layout.page", json!({"layout": li, "color": c.hex()}))
-    {
-        app.session.notify(e, true);
-    }
-    if ui.add_enabled(layout.paper.is_some(), egui::Button::new(tl!("White"))).clicked()
-        && let Err(e) = app.run("layout.page", json!({"layout": li, "color": null}))
-    {
-        app.session.notify(e, true);
-    }
+    folding_section(ui, "page_color", "Page color", |ui| {
+        if let Some(c) = opaque_picker(ui, app, layout.paper.unwrap_or(white))
+            && let Err(e) = app.run("layout.page", json!({"layout": li, "color": c.hex()}))
+        {
+            app.session.notify(e, true);
+        }
+        if ui.add_enabled(layout.paper.is_some(), egui::Button::new(tl!("White"))).clicked()
+            && let Err(e) = app.run("layout.page", json!({"layout": li, "color": null}))
+        {
+            app.session.notify(e, true);
+        }
+    });
 }
 
 /// The blank basemap's paper colour (#2532), while the map is on it with no web basemap over it:
 /// the colour a map frame shows on a coloured page. The picker is drawn in the gallery itself: a
-/// colour button's picker is a popup of its own, and opening it would close this menu. Always
-/// drawn, not folded away, for the same reason page_color is.
+/// colour button's picker is a popup of its own, and opening it would close this menu.
 fn blank_paper(ui: &mut Ui, app: &mut RustGisApp) {
     let map = app.session.map();
     if map.basemap != Basemap::Blank || !map.tiles.iter().all(|t| t.overlay) {
@@ -823,10 +848,11 @@ fn blank_paper(ui: &mut Ui, app: &mut RustGisApp) {
     }
     let current = map.palette().0;
     ui.add_space(6.0);
-    ui.label(egui::RichText::new(tl!("Paper color")).strong());
-    if let Some(c) = opaque_picker(ui, app, current) {
-        let _ = app.run("map.basemap", json!({"name": "blank", "color": c.hex(), "keepTiles": true}));
-    }
+    folding_section(ui, "blank_paper", "Paper color", |ui| {
+        if let Some(c) = opaque_picker(ui, app, current) {
+            let _ = app.run("map.basemap", json!({"name": "blank", "color": c.hex(), "keepTiles": true}));
+        }
+    });
 }
 
 /// An opaque colour picker drawn in place, from `current`: the colour picked, its drag one step
