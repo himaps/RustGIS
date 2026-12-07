@@ -65,13 +65,18 @@ fn add_bundle(s: &mut Session, p: &Value) -> CmdResult {
     }
     // The subgroups last, once every layer they take is in the map: `group.add` is what moves
     // them out of the group and into the subgroup (`Map::add_group` drops them from the group's
-    // children and gathers them at their topmost member), so this cannot run per layer.
+    // children and gathers them at their topmost member), so this cannot run per layer. A
+    // subgroup arrives folded: six tiers of labels drawn on the map are the point, six expanded
+    // rows in the panel are noise.
     for g in &m.groups {
         let ids: Vec<u32> = g.layers.iter().filter_map(|n| s.map().layer_by_name(n).map(|l| l.id)).collect();
         if ids.is_empty() {
             continue;
         }
         s.run("group.add", &json!({ "name": g.name, "parent": gid, "layers": ids }))?;
+        if let Some(sg) = s.map_mut().groups.iter_mut().find(|x| x.parent == Some(gid) && x.name == g.name) {
+            sg.expanded = false;
+        }
     }
     // One framing for the layers together, not one per layer (the last would win); the manifest's
     // extent frames the whole map it means (the South China Sea included) when it gives one.

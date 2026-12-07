@@ -144,7 +144,7 @@ pub fn start() {
                     let q = query();
                     let allow_links = crate::embed::startup_links_allowed(embedded);
                     let project = if allow_links { params(&q, "project", 1).into_iter().next() } else { None };
-                    let mut app = RustGisApp::with_sample().with_services(services(
+                    let mut app = RustGisApp::with_startup_default().with_services(services(
                         inbox.clone(),
                         font_inbox,
                         notes.clone(),

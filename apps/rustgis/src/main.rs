@@ -796,8 +796,12 @@ fn main() -> eframe::Result {
         .collect();
     // Installed plugins, before the first session lists commands and tools.
     let plugin_errors = rustgis_engine::cmd::plugins::load_installed();
-    let mut app = if args.iter().any(|a| a == "--sample") || files.is_empty() {
+    let mut app = if args.iter().any(|a| a == "--sample") {
         RustGisApp::with_sample()
+    } else if files.is_empty() {
+        // A plain launch opens the distribution's own map: the bundled standard map over the
+        // ocean, when the installation carries it, the sample otherwise.
+        RustGisApp::with_startup_default()
     } else {
         RustGisApp::new(Session::new(Project::default()))
     };

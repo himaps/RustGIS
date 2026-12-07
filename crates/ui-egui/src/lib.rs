@@ -3380,6 +3380,25 @@ impl RustGisApp {
         RustGisApp::new(s)
     }
 
+    /// The project the app opens on: the bundled standard map over the ocean basemap when the
+    /// installation carries one (the map this distribution is for), the World Atlas sample
+    /// otherwise. The bundle's own extent frames the view; the ocean basemap set after the bundle
+    /// lands is the start the user asked for, over the bundle's own.
+    pub fn with_startup_default() -> Self {
+        let mut s = Session::new(Project::default());
+        match rustgis_engine::bundled::installed().into_iter().next() {
+            Some(m) => {
+                let _ = s.run("layer.addBundle", &serde_json::json!({ "id": m.id }));
+                let _ = s.run("map.basemap", &serde_json::json!({ "name": "ocean" }));
+            }
+            None => {
+                let _ = s.run("project.sample", &Value::Null);
+            }
+        }
+        s.mark_saved();
+        RustGisApp::new(s)
+    }
+
     /// Applies the worldview preference, downloading its countries if they aren't at hand; an
     /// untouched sample project's countries follow it.
     fn apply_worldview(&mut self) {

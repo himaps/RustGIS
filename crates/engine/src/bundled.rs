@@ -169,8 +169,16 @@ mod tests {
         assert_eq!(s.map().groups[0].children.len(), 5, "the boundary layers; the island tiers live in their subgroup");
         let sub = s.map().groups.iter().find(|x| x.name.starts_with("注记·海岛")).expect("the island subgroup");
         assert_eq!(sub.children.len(), 6);
+        assert!(!sub.expanded, "the island subgroup arrives folded");
         // An unknown id is refused, naming itself.
         assert!(s.run("layer.addBundle", &json!({ "id": "world" })).is_err());
+
+        // The island tiers carry real geometry: the tier-3 layer reads every one of its rows
+        // (a wrong GeoPackage blob version once emptied all of them, silently), and shows its
+        // tier through the definition query.
+        let island = s.map().layer_by_name("海岛·沿岸主岛").expect("the tier-3 island layer");
+        assert_eq!(island.dataset.features.len(), 5785, "every island row read");
+        assert_eq!(island.definition_query.as_deref(), Some("tier = 3"), "the tier filter is on the layer");
 
         // A feature search on the bundle's layers, then the click on its row (the same command
         // with `go` = the hit's index in the list): the view must jump to the feature, and no
