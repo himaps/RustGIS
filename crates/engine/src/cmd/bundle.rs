@@ -48,6 +48,11 @@ fn add_bundle(s: &mut Session, p: &Value) -> CmdResult {
         let fresh: Vec<u32> = s.map().layers.iter().map(|x| x.id).filter(|id| !before.contains(id)).collect();
         for lid in &fresh {
             s.map_mut().set_group(*lid, Some(gid));
+            // The part of the table this layer is, when the manifest names one: several layers
+            // can read one table (`tier = 0`, `tier = 1`), each shown at its own scale.
+            if let Some(q) = l.r#where.as_deref().map(str::trim).filter(|q| !q.is_empty()) {
+                s.run("layer.definitionQuery", &json!({ "layer": lid, "where": q }))?;
+            }
             // The style lands with the layer, before the next table is read over it: the panel
             // shows the bundle as the manifest describes it, not as the file drew it.
             apply_style(s, *lid, l.style.as_ref())?;
@@ -57,6 +62,16 @@ fn add_bundle(s: &mut Session, p: &Value) -> CmdResult {
 
     if added.is_empty() {
         return Err(format!("{}: none of its tables could be read", m.name));
+    }
+    // The subgroups last, once every layer they take is in the map: `group.add` is what moves
+    // them out of the group and into the subgroup (`Map::add_group` drops them from the group's
+    // children and gathers them at their topmost member), so this cannot run per layer.
+    for g in &m.groups {
+        let ids: Vec<u32> = g.layers.iter().filter_map(|n| s.map().layer_by_name(n).map(|l| l.id)).collect();
+        if ids.is_empty() {
+            continue;
+        }
+        s.run("group.add", &json!({ "name": g.name, "parent": gid, "layers": ids }))?;
     }
     // One framing for the layers together, not one per layer (the last would win); the manifest's
     // extent frames the whole map it means (the South China Sea included) when it gives one.
@@ -84,8 +99,13 @@ fn apply_style(s: &mut Session, id: u32, st: Option<&Value>) -> Result<(), Strin
     let Some(st) = st else { return Ok(()) };
     s.run("layer.symbology", &json!({ "layer": id, "type": "single" }))?;
     if let Some(fill) = st.get("fill").and_then(Value::as_str) {
-        let color = if fill.eq_ignore_ascii_case("none") { "#FFFFFF00" } else { fill };
-        s.run("layer.fillLayers", &json!({ "layer": id, "fills": [{ "color": color }] }))?;
+        // A fill only lands on a layer that has polygons: the dashed line's manifest gives a
+        // `fill: none` too, and there it is the outline that draws.
+        let polygon = s.map().layer(id).is_some_and(|l| l.has_geometry(rustgis_data::GeometryType::Polygon));
+        if polygon {
+            let color = if fill.eq_ignore_ascii_case("none") { "#FFFFFF00" } else { fill };
+            s.run("layer.fillLayers", &json!({ "layer": id, "fills": [{ "color": color }] }))?;
+        }
     }
     let outline = st.get("outline").and_then(Value::as_str);
     let width = st.get("width").and_then(Value::as_f64);
@@ -99,8 +119,42 @@ fn apply_style(s: &mut Session, id: u32, st: Option<&Value>) -> Result<(), Strin
         }
         s.run("layer.outline", &q)?;
     }
+    // The scales the layer shows at: `{"min": 12_000_000}` is "hidden once zoomed out past
+    // 1:12,000,000", the panel's 缩小超过. The island tiers come in that way.
+    if let Some(sc) = st.get("scale") {
+        let mut q = json!({ "layer": id });
+        if let Some(v) = sc.get("min").and_then(Value::as_f64) {
+            q["min"] = json!(v);
+        }
+        if let Some(v) = sc.get("max").and_then(Value::as_f64) {
+            q["max"] = json!(v);
+        }
+        if q.get("min").is_some() || q.get("max").is_some() {
+            s.run("layer.scaleRange", &q)?;
+        }
+    }
+    // The marker the point layer draws: one per label is a dot over the text, so a layer that
+    // only means the text puts it under the size a dot shows at.
+    if let Some(mk) = st.get("marker") {
+        let mut q = json!({ "layer": id });
+        for k in ["shape", "size"] {
+            if let Some(v) = mk.get(k) {
+                q[k] = v.clone();
+            }
+        }
+        s.run("layer.marker", &q)?;
+    }
+    // A line drawn per stroke (the dashed line's cap, join and level), instead of the plain one.
+    if let Some(strokes) = st.get("lineStrokes") {
+        s.run("layer.lineStrokes", &json!({ "layer": id, "strokes": strokes.clone() }))?;
+    }
     if let Some(lb) = st.get("labels") {
-        s.run("labels.enable", &json!({ "layer": id, "on": true }))?;
+        // `enabled: false` means the layer ships unlabelled (the land mass): the field and the
+        // rest are still set, so turning labels on in the panel has something to show.
+        let on = lb.get("enabled").and_then(Value::as_bool).unwrap_or(true);
+        if on {
+            s.run("labels.enable", &json!({ "layer": id, "on": true }))?;
+        }
         if let Some(field) = lb.get("field").and_then(Value::as_str) {
             s.run("labels.field", &json!({ "layer": id, "field": field }))?;
         }

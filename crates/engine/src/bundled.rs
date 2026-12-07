@@ -19,6 +19,10 @@ pub struct Manifest {
     pub crs: Option<String>,
     /// Bottom first: each one is added over the last, so the array is the drawing order.
     pub layers: Vec<BundleLayer>,
+    /// Subgroups the layers gather into, made once every layer has landed: the Layers pane shows
+    /// a six-tier annotation set as one row. None leaves every layer at the group's own level.
+    #[serde(default)]
+    pub groups: Vec<BundleGroup>,
     #[serde(default)]
     pub license: Option<String>,
     /// The basemap the map takes when the bundle lands, as `map.basemap` takes it
@@ -38,10 +42,25 @@ pub struct BundleLayer {
     pub name: String,
     /// The GeoPackage table: 中国_省_A_审图号GS（2026）4921号.
     pub table: String,
+    /// A definition query the layer takes as it lands (`tier = 0`): one table arrives as several
+    /// layers, each showing a part of it. None shows every feature.
+    #[serde(default)]
+    pub r#where: Option<String>,
     /// The style it takes as it lands, in the keys `cmd::bundle::apply_style` reads
-    /// (`fill`, `outline`, `width`, `labels`). None takes the reader's own.
+    /// (`fill`, `outline`, `width`, `scale`, `marker`, `lineStrokes`, `labels`). None takes the
+    /// reader's own.
     #[serde(default)]
     pub style: Option<serde_json::Value>,
+}
+
+/// A subgroup the bundle's layers gather into, so the Layers pane shows one row for them rather
+/// than one per tier (`注记·海岛` for six island layers).
+#[derive(serde::Deserialize)]
+pub struct BundleGroup {
+    /// The subgroup's name in the pane.
+    pub name: String,
+    /// The bundle's layer names that go into it, as `layers[].name` spells them.
+    pub layers: Vec<String>,
 }
 
 impl Manifest {
@@ -130,20 +149,26 @@ mod tests {
 
         let mut s = Session::new(Project::default());
         let r = s.run("layer.addBundle", &json!({ "id": "china-admin-2026" })).unwrap();
-        assert_eq!(r["added"], json!(5), "land, province, city and county boundaries and the dashed line");
+        assert_eq!(r["added"], json!(11), "five boundary tables and six island tiers");
         let g = &s.map().groups[0];
         assert_eq!(g.name, "中国标准地图（2026）");
         assert_eq!(g.credit.as_deref(), Some("GS(2026)4921号 · 自然资源部标准地图服务系统"));
-        assert_eq!(g.children.len(), 5);
+        assert_eq!(g.children.len(), 5, "the boundary layers; the island tiers live in their subgroup");
+        let sub = s.map().groups.iter().find(|x| x.name.starts_with("注记·海岛")).expect("the island subgroup");
+        assert_eq!(sub.children.len(), 6, "the six island tiers");
+        assert_eq!(sub.parent, Some(g.id));
         // A second add shows the group it already made, rather than duplicating it.
         let r2 = s.run("layer.addBundle", &json!({ "id": "china-admin-2026" })).unwrap();
         assert_eq!(r2["added"], json!(0));
-        assert_eq!(s.map().groups.len(), 1);
+        // The subgroup is its own entry, linked to the group by parent: two entries in all.
+        assert_eq!(s.map().groups.len(), 2);
         // project.china replaces the project and adds the bundle into the fresh one.
         s.run("project.china", &serde_json::Value::Null).unwrap();
         assert_eq!(s.project.name, "中国标准地图（2026）");
-        assert_eq!(s.map().groups.len(), 1);
-        assert_eq!(s.map().groups[0].children.len(), 5);
+        assert_eq!(s.map().groups.len(), 2);
+        assert_eq!(s.map().groups[0].children.len(), 5, "the boundary layers; the island tiers live in their subgroup");
+        let sub = s.map().groups.iter().find(|x| x.name.starts_with("注记·海岛")).expect("the island subgroup");
+        assert_eq!(sub.children.len(), 6);
         // An unknown id is refused, naming itself.
         assert!(s.run("layer.addBundle", &json!({ "id": "world" })).is_err());
 

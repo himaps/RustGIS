@@ -127,7 +127,7 @@ fn start(app: &mut RustGisApp, ui: &mut Ui, t: &Tokens) {
                 ui,
                 t,
                 "China Standard Map",
-                "2026 edition · land, province, city and county boundaries and the South China Sea dashed line, approval number shown",
+                "2026 edition · land, province, city and county boundaries, the South China Sea dashed line and 5,785 island names, approval number shown",
                 "basemap",
             )
         {

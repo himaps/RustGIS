@@ -1,101 +1,383 @@
 {
-  "id": "china-admin-2026",
-  "name": "中国标准地图（2026）",
-  "approval": "GS(2026)4921号",
-  "source": "自然资源部标准地图服务系统",
-  "edition": "2026",
-  "geometry": "china.gpkg",
-  "crs": "EPSG:4490",
-  "basemap": {
-    "name": "blank",
-    "color": "#AAC6EE"
+ "id": "china-admin-2026",
+ "name": "中国标准地图（2026）",
+ "approval": "GS(2026)4921号",
+ "source": "自然资源部标准地图服务系统",
+ "edition": "2026",
+ "geometry": "china.gpkg",
+ "crs": "EPSG:4490",
+ "basemap": {
+  "name": "blank",
+  "color": "#AAC6EE"
+ },
+ "extent": [
+  73.4,
+  3.3,
+  135.2,
+  53.7
+ ],
+ "layers": [
+  {
+   "name": "南海断续线",
+   "table": "中国_断续线_A_审图号GS（2026）4921号",
+   "features": 1,
+   "geometry": "line",
+   "style": {
+    "symbology": {
+     "type": "single"
+    },
+    "fill": "none",
+    "outline": "#8A7557FF",
+    "width": 1.0,
+    "lineStrokes": [
+     {
+      "color": "#7A5B3AFF",
+      "width": 1.0,
+      "level": 0,
+      "cap": "flat",
+      "join": "miter"
+     }
+    ],
+    "color": "#7A5B3AFF"
+   }
   },
-  "extent": [
-    73.4,
-    3.3,
-    135.2,
-    53.7
-  ],
-  "layers": [
-    {
-      "name": "南海断续线",
-      "table": "中国_断续线_A_审图号GS（2026）4921号",
-      "features": 1,
-      "style": {
-        "outline": "#7A5B3AFF",
-        "width": 1.0
-      }
+  {
+   "name": "陆地",
+   "table": "中国_陆地_A_审图号GS（2026）4921号",
+   "features": 34,
+   "geometry": "polygon",
+   "style": {
+    "symbology": {
+     "type": "single"
     },
-    {
-      "name": "陆地",
-      "table": "中国_陆地_A_审图号GS（2026）4921号",
-      "features": 1,
-      "style": {
-        "fill": "#FAF3C6FF",
-        "outline": "#FAF3C6FF",
-        "width": 0.1
-      }
-    },
-    {
-      "name": "县级行政区界",
-      "table": "中国_县_A_审图号GS（2026）4921号",
-      "features": 2890,
-      "style": {
-        "fill": "none",
-        "outline": "#C4BB9A8C",
-        "width": 0.5,
-        "labels": {
-          "field": "name",
-          "size": 7,
-          "color": "#7C3C0C",
-          "halo": true,
-          "haloWidth": 0.99
-        }
-      }
-    },
-    {
-      "name": "市级行政区界",
-      "table": "中国_市_A_审图号GS（2026）4921号",
-      "features": 375,
-      "style": {
-        "fill": "none",
-        "outline": "#A0A098FF",
-        "width": 1.0,
-        "labels": {
-          "field": "name",
-          "size": 8.5,
-          "color": "#333333",
-          "bold": true,
-          "halo": true,
-          "haloWidth": 1.28
-        }
-      }
-    },
-    {
-      "name": "省级行政区界",
-      "table": "中国_省_A_审图号GS（2026）4921号",
-      "features": 34,
-      "style": {
-        "fill": "none",
-        "outline": "#6F6647FF",
-        "width": 1.6,
-        "labels": {
-          "field": "name",
-          "size": 11,
-          "color": "#3F3D3D",
-          "bold": true,
-          "halo": true,
-          "haloWidth": 1.42
-        }
-      }
+    "fill": "#FAF3C6FF",
+    "outline": "#FAF3C6FF",
+    "width": 0.1,
+    "labels": {
+     "field": null,
+     "enabled": false
     }
-  ],
-  "fields": [
-    "name",
-    "gb"
-  ],
-  "license": "LICENSE-china.txt",
-  "sha256": "32949ea9dc08c1a054d93f8c692a6f8a316b565db8ecf1102edc2f3481ca1fb9",
-  "built": "2026-12-07",
-  "styleNote": "layers 数组自下而上（后加的在上），界面从上到下显示为 省/市/县/陆地/断续线。陆地是唯一带填充的层，必须最靠下；省/市/县一律 fill:none，否则上一级的面会盖掉下一级界线。"
+   }
+  },
+  {
+   "name": "县级行政区界",
+   "table": "中国_县_A_审图号GS（2026）4921号",
+   "features": 2890,
+   "geometry": "polygon",
+   "style": {
+    "symbology": {
+     "type": "single"
+    },
+    "fill": "none",
+    "outline": "#C4BB9A8C",
+    "width": 0.5,
+    "labels": {
+     "field": "name",
+     "size": 7,
+     "color": "#7C3C0C",
+     "bold": false,
+     "halo": true,
+     "haloWidth": 0.35,
+     "placement": "Center"
+    }
+   }
+  },
+  {
+   "name": "市级行政区界",
+   "table": "中国_市_A_审图号GS（2026）4921号",
+   "features": 375,
+   "geometry": "polygon",
+   "style": {
+    "symbology": {
+     "type": "single"
+    },
+    "fill": "none",
+    "outline": "#A0A098FF",
+    "width": 1.0,
+    "labels": {
+     "field": "name",
+     "size": 8.5,
+     "color": "#333333",
+     "bold": true,
+     "halo": true,
+     "haloWidth": 0.45,
+     "placement": "Center"
+    }
+   }
+  },
+  {
+   "name": "省级行政区界",
+   "table": "中国_省_A_审图号GS（2026）4921号",
+   "features": 34,
+   "geometry": "polygon",
+   "style": {
+    "symbology": {
+     "type": "single"
+    },
+    "fill": "none",
+    "outline": "#6F6647FF",
+    "width": 1.6,
+    "labels": {
+     "field": "name",
+     "size": 11,
+     "color": "#3F3D3D",
+     "bold": true,
+     "halo": true,
+     "haloColor": "#FFFFFF",
+     "haloWidth": 0.5,
+     "placement": "Center"
+    }
+   }
+  },
+  {
+   "name": "海岛·沿岸碎屑",
+   "table": "中国_海岛_A_地名",
+   "where": "tier = 5",
+   "features": 2848,
+   "geometry": "point",
+   "style": {
+    "symbology": {
+     "type": "single"
+    },
+    "fill": "none",
+    "scale": {
+     "min": 250000
+    },
+    "marker": {
+     "shape": "circle",
+     "size": 0.6
+    },
+    "labels": {
+     "field": "name",
+     "size": 7,
+     "color": "#7A6A5A",
+     "bold": false,
+     "halo": true,
+     "haloColor": "#FFFFFF",
+     "haloWidth": 0.84,
+     "placement": "Center"
+    }
+   }
+  },
+  {
+   "name": "海岛·沿岸主岛长名",
+   "table": "中国_海岛_A_地名",
+   "where": "tier = 4",
+   "features": 1171,
+   "geometry": "point",
+   "style": {
+    "symbology": {
+     "type": "single"
+    },
+    "fill": "none",
+    "scale": {
+     "min": 500000
+    },
+    "marker": {
+     "shape": "circle",
+     "size": 0.7
+    },
+    "labels": {
+     "field": "name",
+     "size": 7.5,
+     "color": "#4A4A4A",
+     "bold": false,
+     "halo": true,
+     "haloColor": "#FFFFFF",
+     "haloWidth": 0.9,
+     "placement": "Center"
+    }
+   }
+  },
+  {
+   "name": "海岛·沿岸主岛",
+   "table": "中国_海岛_A_地名",
+   "where": "tier = 3",
+   "features": 1403,
+   "geometry": "point",
+   "style": {
+    "symbology": {
+     "type": "single"
+    },
+    "fill": "none",
+    "scale": {
+     "min": 1000000
+    },
+    "marker": {
+     "shape": "circle",
+     "size": 0.8
+    },
+    "labels": {
+     "field": "name",
+     "size": 8,
+     "color": "#333333",
+     "bold": false,
+     "halo": true,
+     "haloColor": "#FFFFFF",
+     "haloWidth": 0.96,
+     "placement": "Center"
+    }
+   }
+  },
+  {
+   "name": "海岛·南海散礁",
+   "table": "中国_海岛_A_地名",
+   "where": "tier = 2",
+   "features": 300,
+   "geometry": "point",
+   "style": {
+    "symbology": {
+     "type": "single"
+    },
+    "fill": "none",
+    "scale": {
+     "min": 2000000
+    },
+    "marker": {
+     "shape": "circle",
+     "size": 0.6
+    },
+    "labels": {
+     "field": "name",
+     "size": 7.5,
+     "color": "#4A6B80",
+     "bold": false,
+     "halo": true,
+     "haloColor": "#FFFFFF",
+     "haloWidth": 0.9,
+     "placement": "Center"
+    }
+   }
+  },
+  {
+   "name": "海岛·南海实体岛",
+   "table": "中国_海岛_A_地名",
+   "where": "tier = 1",
+   "features": 57,
+   "geometry": "point",
+   "style": {
+    "symbology": {
+     "type": "single"
+    },
+    "fill": "none",
+    "scale": {
+     "min": 8000000
+    },
+    "marker": {
+     "shape": "circle",
+     "size": 0.8
+    },
+    "labels": {
+     "field": "name",
+     "size": 9,
+     "color": "#333333",
+     "bold": false,
+     "halo": true,
+     "haloColor": "#FFFFFF",
+     "haloWidth": 1.08,
+     "placement": "Center"
+    }
+   }
+  },
+  {
+   "name": "海岛·大区锚点",
+   "table": "中国_海岛_A_地名",
+   "where": "tier = 0",
+   "features": 6,
+   "geometry": "point",
+   "style": {
+    "symbology": {
+     "type": "single"
+    },
+    "fill": "none",
+    "scale": {
+     "min": 30000000
+    },
+    "marker": {
+     "shape": "circle",
+     "size": 0.1
+    },
+    "labels": {
+     "field": "name",
+     "size": 13,
+     "color": "#2E4A6B",
+     "bold": true,
+     "halo": true,
+     "haloColor": "#FFFFFF",
+     "haloWidth": 1.56,
+     "placement": "Center"
+    }
+   }
+  }
+ ],
+ "fields": [
+  "name",
+  "gb"
+ ],
+ "license": "LICENSE-china.txt",
+ "sha256": "b37c48486a28cb7b77c7cd561ff116cfc48efbfd84883283853123fc56ca982e",
+ "built": "2026-12-07",
+ "styleNote": "layers 数组自下而上（后加的在上），界面从上到下显示为 省/市/县/陆地/断续线。陆地是唯一带填充的层，必须最靠下；省/市/县一律 fill:none，否则上一级的面会盖掉下一级界线。",
+ "groups": [
+  {
+   "name": "注记·海岛（5,785）",
+   "layers": [
+    "海岛·沿岸碎屑",
+    "海岛·沿岸主岛长名",
+    "海岛·沿岸主岛",
+    "海岛·南海散礁",
+    "海岛·南海实体岛",
+    "海岛·大区锚点"
+   ]
+  }
+ ],
+ "drawOrder": "数组自下而上：断续线→陆地→县→市→省→（子组内自下而上：海岛碎屑→长名→主岛→散礁→实体岛→锚点）。界面从上到下：『注记·海岛』子组（六档，展开可见）→省→市→县→陆地→断续线。海岛注记在界线之上（标注须压过界线，不可被省界/市界切断）；填充只允许出现在『陆地』这一层且必须在最下面。",
+ "scaleNote": "layers[].style.scale.min = 『缩小超过』阈值（比例尺分母大于它即隐藏）；海岛六档靠它分档，一次只出一档。QML 不携带该参数，海岛层只能随包走。",
+ "islands": {
+  "table": "中国_海岛_A_地名",
+  "features": 5785,
+  "source": "2013 年全国海域海岛地名普查口径（海南/广东/福建/广西四份 115 类地名点）",
+  "fields": "name / kind / region / tier",
+  "tiers": {
+   "5": {
+    "layer": "海岛·沿岸碎屑",
+    "where": "tier = 5",
+    "count": 2848,
+    "scaleMin": 250000
+   },
+   "4": {
+    "layer": "海岛·沿岸主岛长名",
+    "where": "tier = 4",
+    "count": 1171,
+    "scaleMin": 500000
+   },
+   "3": {
+    "layer": "海岛·沿岸主岛",
+    "where": "tier = 3",
+    "count": 1403,
+    "scaleMin": 1000000
+   },
+   "2": {
+    "layer": "海岛·南海散礁",
+    "where": "tier = 2",
+    "count": 300,
+    "scaleMin": 2000000
+   },
+   "1": {
+    "layer": "海岛·南海实体岛",
+    "where": "tier = 1",
+    "count": 57,
+    "scaleMin": 8000000
+   },
+   "0": {
+    "layer": "海岛·大区锚点",
+    "where": "tier = 0",
+    "count": 6,
+    "scaleMin": 30000000
+   }
+  },
+  "rule": "三刀分档：海/岸（视窗比例尺差 3–4 倍）→ 实体/碎屑（岛屿沙洲 vs 礁暗沙滩石）→ 名长（≤3 字为主岛）。tier 3 最紧（福建 797 条），依赖渲染器标注避让。",
+  "dedupe": "四份合计 5902 点，同名且相距 <2km 的 117 条判重复，留 5785 条。"
+ },
+ "bytes": 15372288
 }
