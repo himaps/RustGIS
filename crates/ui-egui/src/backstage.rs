@@ -123,7 +123,13 @@ fn start(app: &mut RustGisApp, ui: &mut Ui, t: &Tokens) {
         // The bundled China standard map, when the installation carries it: the card replaces
         // the project (with the save prompt), as the two above do.
         if !rustgis_engine::bundled::installed().is_empty()
-            && card(ui, t, "China Standard Map", "2026 edition · province, city and county boundaries, approval number shown", "basemap")
+            && card(
+                ui,
+                t,
+                "China Standard Map",
+                "2026 edition · land, province, city and county boundaries and the South China Sea dashed line, approval number shown",
+                "basemap",
+            )
         {
             let _ = app.run_by_user("project.china", Value::Null);
             if !crate::saveprompt::waiting(app) {

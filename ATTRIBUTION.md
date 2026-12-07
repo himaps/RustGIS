@@ -26,6 +26,7 @@ of use.
 | Interface themes (`crates/ui-egui/themes/light.json`, `dark.json`) | The RustGIS project | Apache-2.0 |
 | Sample data (`countries`, `cities`, `rivers`, `lakes` GeoJSON), embedded at build time from [rustgis-assets](https://github.com/opengeos/rustgis-assets/tree/main/data) | Natural Earth 1:110m, attributes trimmed | Public domain |
 | China's view of the borders (`crates/render/data/countries_chn.geojson`), built in for this distribution | Natural Earth's Admin 0 Countries (1:110m), China's point of view, the sample countries' attributes | Public domain |
+| The bundled China standard map (`packaging/china/`: GeoPackage with province, city and county boundaries, the land mass and the South China Sea dashed line, plus `manifest.json` and `LICENSE-china.txt`) | 自然资源部标准地图服务系统 (GS(2026)4921号); the dashed line is separately sourced, as its licence note records | Per `LICENSE-china.txt` (redistribution per the standard map service's terms) |
 | The web app's Simplified Chinese interface font (`packaging/web/fonts/NotoSansSC-Regular.otf`), built into the web app so the Chinese interface needs no network, with its licence (`packaging/web/fonts/LICENSE-NotoSansSC.txt`) | Noto Sans SC 2.004 by Adobe and the Noto project, the same file the upstream project serves at assets.rustgis.app; licence text from openfontlicense.org | SIL Open Font License 1.1 |
 | The distribution's icon (`crates/render/assets/icon_512.png`): the panda | Original artwork by himaps, the RustGIS fork's author, for this distribution | Apache-2.0 |
 

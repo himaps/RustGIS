@@ -17,9 +17,18 @@ pub struct Manifest {
     pub geometry: String,
     #[serde(default)]
     pub crs: Option<String>,
+    /// Bottom first: each one is added over the last, so the array is the drawing order.
     pub layers: Vec<BundleLayer>,
     #[serde(default)]
     pub license: Option<String>,
+    /// The basemap the map takes when the bundle lands, as `map.basemap` takes it
+    /// (`{"name":"blank","color":"#AAC6EE"}`: the sea under the land). None keeps the map's.
+    #[serde(default)]
+    pub basemap: Option<serde_json::Value>,
+    /// The view the bundle frames itself to, `[min_x, min_y, max_x, max_y]`; none frames its
+    /// layers' own extent (which for a map with the South China Sea in it is most of the sea).
+    #[serde(default)]
+    pub extent: Option<[f64; 4]>,
 }
 
 /// One table of a bundled GeoPackage: the name the layer shows and the name the reader asks for.
@@ -29,6 +38,10 @@ pub struct BundleLayer {
     pub name: String,
     /// The GeoPackage table: 中国_省_A_审图号GS（2026）4921号.
     pub table: String,
+    /// The style it takes as it lands, in the keys `cmd::bundle::apply_style` reads
+    /// (`fill`, `outline`, `width`, `labels`). None takes the reader's own.
+    #[serde(default)]
+    pub style: Option<serde_json::Value>,
 }
 
 impl Manifest {
@@ -117,11 +130,11 @@ mod tests {
 
         let mut s = Session::new(Project::default());
         let r = s.run("layer.addBundle", &json!({ "id": "china-admin-2026" })).unwrap();
-        assert_eq!(r["added"], json!(3), "province, city and county tables");
+        assert_eq!(r["added"], json!(5), "land, province, city and county boundaries and the dashed line");
         let g = &s.map().groups[0];
         assert_eq!(g.name, "中国标准地图（2026）");
         assert_eq!(g.credit.as_deref(), Some("GS(2026)4921号 · 自然资源部标准地图服务系统"));
-        assert_eq!(g.children.len(), 3);
+        assert_eq!(g.children.len(), 5);
         // A second add shows the group it already made, rather than duplicating it.
         let r2 = s.run("layer.addBundle", &json!({ "id": "china-admin-2026" })).unwrap();
         assert_eq!(r2["added"], json!(0));
@@ -130,7 +143,7 @@ mod tests {
         s.run("project.china", &serde_json::Value::Null).unwrap();
         assert_eq!(s.project.name, "中国标准地图（2026）");
         assert_eq!(s.map().groups.len(), 1);
-        assert_eq!(s.map().groups[0].children.len(), 3);
+        assert_eq!(s.map().groups[0].children.len(), 5);
         // An unknown id is refused, naming itself.
         assert!(s.run("layer.addBundle", &json!({ "id": "world" })).is_err());
 
@@ -139,11 +152,7 @@ mod tests {
         // "has changed" error may come out.
         let r = s.run("map.search", &json!({ "query": "玉溪市", "limit": 10 })).unwrap();
         let hits = r["hits"].as_array().expect("hits");
-        let (i, hit) = hits
-            .iter()
-            .enumerate()
-            .find(|(_, h)| h["layerName"] == "市级行政区界")
-            .expect("a city hit for 玉溪市");
+        let (i, hit) = hits.iter().enumerate().find(|(_, h)| h["layerName"] == "市级行政区界").expect("a city hit for 玉溪市");
         let before = (s.map().camera.center.x, s.map().camera.center.y);
         s.run("map.search", &json!({ "query": "玉溪市", "limit": 10, "go": i })).unwrap();
         let after = (s.map().camera.center.x, s.map().camera.center.y);
