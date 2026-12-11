@@ -46,6 +46,10 @@ pub struct TableState {
     menu: Option<rowmenu::Opened>,
     /// The cell the arrow keys move and Enter edits.
     current: Option<cursor::Current>,
+    /// Where a Shift-click range starts: the row as it was shown when a plain click last landed on
+    /// it, in the view it was clicked in. A sort or a filter between two clicks keeps the anchor
+    /// where it was, and an anchor of another view is no anchor at all.
+    anchor: Option<(ViewKey, usize)>,
     /// The frame's cell keys, taken as it began ([`take_keys`]) for [`show`] to act on.
     keys: Vec<egui::Key>,
     /// Whether the next frame scrolls the current cell into view.
@@ -198,6 +202,7 @@ pub(crate) fn prune_views(app: &mut RustGisApp) {
         app.table.renaming = None;
         app.table.sort = None;
         app.table.sort_schema = None;
+        app.table.anchor = None;
         app.table.row_order = None;
         app.table.menu = None;
         app.table.current = None;
@@ -601,9 +606,27 @@ pub fn show(app: &mut RustGisApp, ui: &mut Ui) {
                     ui.scroll_to_rect_animation(ui.max_rect(), None, egui::style::ScrollAnimation::none());
                 }
             };
+            // The range's start, as this frame began: a click this frame moves it for the next one.
+            let anchor = app.table.anchor.filter(|(seen, _)| *seen == key).map(|(_, at)| at);
+            // What a click on the row shown at `shown` (`row` in the data) asks of the selection:
+            // the rows to select, how, and the row it leaves as the range's anchor. Shift takes the
+            // anchor and every row shown between it and the click — a range over the rows on
+            // screen, so a sort or a filter keeps to what is seen, and it adds to what is selected
+            // (Shift never takes a row out; Ctrl and ⌘ toggle one).
+            let clicked_rows = |mods: egui::Modifiers, shown: usize, row: usize| -> (Vec<usize>, &'static str, Option<usize>) {
+                if let (true, Some(from)) = (mods.shift, anchor) {
+                    let (lo, hi) = if from <= shown { (from, shown) } else { (shown, from) };
+                    let picked: Vec<usize> = (lo..=hi).filter_map(|p| rows.map_or(Some(p), |rows| rows.get(p).copied())).collect();
+                    return (picked, "add", None);
+                }
+                let mode = if mods.command { if selection.contains(&row) { "remove" } else { "add" } } else { "new" };
+                // This row becomes the anchor: Ctrl or ⌘ too, so a Shift range that follows starts
+                // from the row last clicked rather than from an older one.
+                (vec![row], mode, Some(shown))
+            };
             // The place and field of the cell clicked.
             let mut pressed: Option<(usize, Option<usize>)> = None;
-            let mut clicked: Option<(usize, bool)> = None;
+            let mut clicked: Option<(Vec<usize>, &'static str, Option<usize>)> = None;
             let mut commits: Vec<(u64, usize, String, String)> = Vec::new();
             // Whether the cell being typed in was laid out (its row scrolled into view).
             let mut drawn = false;
@@ -860,7 +883,7 @@ pub fn show(app: &mut RustGisApp, ui: &mut Ui) {
                                         if resp.double_clicked() {
                                             by_other_name |= !table.open_editor((r, oid, c), &mut app.table.editing, &mut commits, cancel);
                                         } else if resp.clicked() {
-                                            clicked = Some((r, ui.input(|i| i.modifiers.command || i.modifiers.shift)));
+                                            clicked = Some(clicked_rows(ui.input(|i| i.modifiers), at, r));
                                         }
                                         text = Some(resp);
                                         if mark == Some((r, Some(c))) {
@@ -871,7 +894,7 @@ pub fn show(app: &mut RustGisApp, ui: &mut Ui) {
                                 take(cell, text, Some(c));
                             }
                             if row.response().clicked() {
-                                clicked = Some((r, row.response().ctx.input(|i| i.modifiers.command || i.modifiers.shift)));
+                                clicked = Some(clicked_rows(row.response().ctx.input(|i| i.modifiers), at, r));
                             }
                             // A right-click wins over another row's menu, still open this frame.
                             if let Some(resp) = over
@@ -957,10 +980,7 @@ pub fn show(app: &mut RustGisApp, ui: &mut Ui) {
                     ds.fields.iter().find(|f| f.name == *name).is_some_and(|f| f.display() != wanted)
                 })
             });
-            let clicked = clicked.filter(|_| is_layer).map(|(r, add)| {
-                let mode = if add { if selection.contains(&r) { "remove" } else { "add" } } else { "new" };
-                (r, mode)
-            });
+            let clicked = clicked.filter(|_| is_layer);
             let commits: Vec<_> = commits.into_iter().map(|(fid, c, text, was)| (fid, c, text, was, ds.fields.get(c).cloned())).collect();
             if let Some((i, name)) = statistics
                 && let Some(layer) = layer_id
@@ -1015,8 +1035,13 @@ pub fn show(app: &mut RustGisApp, ui: &mut Ui) {
                     app.session.notify(e, true);
                 }
             }
-            if let Some((r, mode)) = clicked {
-                let _ = app.run("select.rows", json!({"layer": layer_id, "rows": [r], "mode": mode}));
+            if let Some((rows, mode, anchor)) = clicked {
+                // A plain or a Ctrl/⌘ click moves the range's anchor; Shift keeps it, so a second
+                // Shift-click extends from where the range started rather than from its far end.
+                if let Some(at) = anchor {
+                    app.table.anchor = Some((key, at));
+                }
+                let _ = app.run("select.rows", json!({"layer": layer_id, "rows": rows, "mode": mode}));
             }
             let ends = |editing: &Option<CellEdit>, fid: u64, c: usize| editing.as_ref().is_some_and(|e| e.fid == fid && e.col == c);
             if let Some((fid, c)) = cancel
@@ -1468,6 +1493,86 @@ mod tests {
         h.run_steps(2);
         assert_eq!(h.state().session.project.tables[0].dataset.value(0, 1).to_string(), "Rue Cler 2");
         assert!(h.state().table.editing.is_none(), "the editor closed");
+    }
+
+    /// A click selects one row and anchors the range there. A Shift-click adds every row shown
+    /// from the anchor to the click and leaves the anchor where it was, so the next Shift-click
+    /// starts from the same row; the range is over the rows on screen, so after a sort it is the
+    /// rows seen in between, not the rows stored in between. Ctrl (⌘) toggles one row and moves
+    /// the anchor. A Shift-click with no anchor yet is a plain click.
+    #[test]
+    fn shift_click_selects_the_rows_shown_between_it_and_the_anchor() {
+        use rustgis_engine::data::{Geometry, GeometryType};
+        use rustgis_engine::geom::Coord;
+        let mut app = RustGisApp::new(rustgis_engine::Session::new(rustgis_engine::Project::default()));
+        // Stored in no order, so a sort by name shows the rows in another order than they are kept.
+        let names = ["Mango", "Apple", "Pear", "Banana", "Cherry", "Fig"];
+        let mut ds = Dataset::new("Places", GeometryType::Point, fields(&["Name"]));
+        for (i, name) in names.iter().enumerate() {
+            ds.push(Some(Geometry::Point(Coord::new(i as f64, 0.0))), vec![V::Text((*name).into())]);
+        }
+        let id = app.session.map_mut().add_dataset(ds);
+        app.session.table_layer = Some(id);
+        let mut h = egui_kittest::Harness::builder().with_size(vec2(1400.0, 1000.0)).build_ui_state(
+            |ui, app: &mut RustGisApp| {
+                app.logic(&ui.ctx().clone());
+                show(app, ui);
+            },
+            app,
+        );
+        h.run_steps(2);
+        let view = ViewKey::Layer(h.state().session.map().layer(id).unwrap().instance_id());
+        let selected = |app: &RustGisApp| app.session.map().layer(id).unwrap().selection.clone();
+
+        // No anchor yet: a Shift-click is a plain click.
+        h.get_by_label("Pear").click_modifiers(egui::Modifiers::SHIFT);
+        h.run_steps(3);
+        assert_eq!(selected(h.state()), [2], "with no anchor, a Shift-click picks its one row");
+
+        // A plain click selects its row alone, and anchors the range there (Banana is row 3).
+        h.get_by_label("Banana").click();
+        h.run_steps(3);
+        assert_eq!(selected(h.state()), [3]);
+        assert_eq!(h.state().table.anchor, Some((view, 3)));
+
+        // Shift-click Fig (row 5): the rows between are Cherry (4) and Fig.
+        h.get_by_label("Fig").click_modifiers(egui::Modifiers::SHIFT);
+        h.run_steps(3);
+        assert_eq!(selected(h.state()), [3, 4, 5], "the anchor, the row clicked and the rows between");
+        assert_eq!(h.state().table.anchor, Some((view, 3)), "the anchor stays where the range started");
+
+        // Shift-click Apple (row 1), the other way: the range runs from Banana again.
+        h.get_by_label("Apple").click_modifiers(egui::Modifiers::SHIFT);
+        h.run_steps(3);
+        assert_eq!(selected(h.state()), [1, 2, 3, 4, 5]);
+        assert_eq!(h.state().table.anchor, Some((view, 3)), "not from Fig, where the last Shift-click was");
+
+        // Ctrl-click takes a row out, and moves the anchor to it (Pear, row 2).
+        h.get_by_label("Pear").click_modifiers(egui::Modifiers::COMMAND);
+        h.run_steps(3);
+        assert_eq!(selected(h.state()), [1, 3, 4, 5], "Ctrl-click removes its row");
+        assert_eq!(h.state().table.anchor, Some((view, 2)));
+
+        // Shift-click Mango (row 0): the range starts at Pear (2), where the Ctrl-click was, so Pear
+        // is back in; started at Apple (1), it would stay out.
+        h.get_by_label("Mango").click_modifiers(egui::Modifiers::SHIFT);
+        h.run_steps(3);
+        assert_eq!(selected(h.state()), [0, 1, 2, 3, 4, 5], "the next range starts where the Ctrl-click was");
+
+        // A plain click starts over. Sorted by name, the rows show as Apple, Banana, Cherry, Fig,
+        // Mango, Pear (rows 1, 3, 4, 5, 0, 2): the rows between Cherry and Mango are Cherry, Fig and
+        // Mango (4, 5, 0), not the rows stored between them (0 to 4).
+        h.get_by_label("Cherry").click();
+        h.run_steps(3);
+        assert_eq!(selected(h.state()), [4]);
+        h.state_mut().table.sort = Some((0, true));
+        h.run_steps(3);
+        h.get_by_label("Cherry").click();
+        h.run_steps(3);
+        assert_eq!(h.state().table.anchor, Some((view, 2)), "the anchor is the row's place on screen");
+        h.get_by_label("Mango").click_modifiers(egui::Modifiers::SHIFT);
+        h.run_steps(3);
+        assert_eq!(selected(h.state()), [0, 4, 5], "after a sort, the range is the rows shown between the two clicks");
     }
 
     /// A right-click on a row selects it, or keeps a selection it is in, and opens its menu, whose
