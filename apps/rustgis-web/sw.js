@@ -4,9 +4,9 @@
 // workflows, fills in VERSION and SHELL with the built files (Trunk names them by content hash) and
 // writes the result to dist/web/sw.js. A plain `trunk serve` or `trunk build` has no service worker.
 //
-// - The app shell (index.html, the hashed .js and .wasm, the manifest) is cached when the worker
-//   installs. Hashed files are served cache-first; the page itself network-first, so a new deploy
-//   is picked up whenever there is a connection.
+// - The app shell (index.html, the hashed .js and .wasm, the manifest, the icons and the loading
+//   logo) is cached when the worker installs. Hashed files are served cache-first; the page itself
+//   network-first, so a new deploy is picked up whenever there is a connection.
 // - Every other request (map tiles, the AI Assistant, plugins, data the user opens, analytics) is
 //   left to the browser: the worker never answers or stores it.
 // - A new deploy's worker waits until the page asks it to take over (the "new version" notice in
@@ -14,16 +14,6 @@
 
 const VERSION = "__VERSION__";
 const SHELL = __SHELL__;
-// The icons and the loading logo, served from rustgis-assets: cached when reachable, but never
-// required for the install to succeed.
-const EXTRA = [
-  "https://assets.rustgis.app/images/favicon.png",
-  "https://assets.rustgis.app/images/logo.svg",
-  "https://assets.rustgis.app/images/icon-192.png",
-  "https://assets.rustgis.app/images/icon-512.png",
-  "https://assets.rustgis.app/images/icon-maskable-512.png",
-  "https://assets.rustgis.app/images/apple-touch-icon.png",
-];
 
 // Caches are per origin, and pull request previews share one: name them by scope so one build
 // never removes another's.
@@ -34,16 +24,13 @@ const urlOf = (path) => new URL(path, self.registration.scope).href;
 const PAGE = urlOf("index.html");
 // How long the page waits for the network before a cached copy is served instead.
 const PAGE_TIMEOUT_MS = 4000;
-const CACHED = new Set(SHELL.concat(EXTRA).map(urlOf));
+// The shell alone: every file the page and its manifest name is in it, the icons included, so a
+// machine that reaches no other host has all of them from the first install.
+const CACHED = new Set(SHELL.map(urlOf));
 
 self.addEventListener("install", (event) => {
   event.waitUntil(
-    caches.open(CACHE).then(async (cache) => {
-      await cache.addAll(SHELL.map((p) => new Request(urlOf(p), { cache: "reload" })));
-      await Promise.all(
-        EXTRA.map((p) => cache.add(new Request(urlOf(p), { cache: "reload" })).catch(() => {})),
-      );
-    }),
+    caches.open(CACHE).then((cache) => cache.addAll(SHELL.map((p) => new Request(urlOf(p), { cache: "reload" })))),
   );
 });
 

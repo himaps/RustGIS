@@ -4,15 +4,18 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, user-scalable=no, viewport-fit=cover">
   <title>PandaGIS</title>
-  <link rel="icon" href="https://assets.rustgis.app/images/favicon.png">
+  <link rel="icon" href="icons/favicon.png">
   <!-- Installable as an app (docs/installation.md › Install the web app). -->
+  <!-- The icons and the loading logo ship with the app (icons/, copied into the build): a closed
+       network reaches no asset host. -->
+  <link data-trunk rel="copy-dir" href="icons" />
   <link data-trunk rel="copy-file" href="manifest.webmanifest" />
   <link data-trunk rel="copy-file" href="oauth-callback.html" />
   <link data-trunk rel="copy-file" href="../../LICENSE" />
   <link data-trunk rel="copy-file" href="../../THIRD-PARTY-LICENSES.txt" />
   <link rel="manifest" href="manifest.webmanifest">
   <meta name="theme-color" content="#e4e8ee">
-  <link rel="apple-touch-icon" href="https://assets.rustgis.app/images/apple-touch-icon.png">
+  <link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
   <meta name="apple-mobile-web-app-capable" content="yes">
   <meta name="mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-status-bar-style" content="default">
@@ -44,7 +47,7 @@
 </head>
 <body>
   <canvas id="rustgis_canvas"></canvas>
-  <div id="rustgis_loading"><img src="https://assets.rustgis.app/images/logo.svg" alt=""><div>Loading RustGIS&hellip;</div></div>
+  <div id="rustgis_loading"><img src="icons/logo.png" alt=""><div>Loading RustGIS&hellip;</div></div>
   <div id="rustgis_local" role="alert" hidden><div>
     <h1>RustGIS needs a web server</h1>
     <p>Browsers do not let a page opened as a local file start the app. In this folder, run:</p>
