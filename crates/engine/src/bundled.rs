@@ -185,7 +185,7 @@ mod tests {
         // "has changed" error may come out.
         let r = s.run("map.search", &json!({ "query": "玉溪市", "limit": 10 })).unwrap();
         let hits = r["hits"].as_array().expect("hits");
-        let (i, hit) = hits.iter().enumerate().find(|(_, h)| h["layerName"] == "市级行政区界").expect("a city hit for 玉溪市");
+        let i = hits.iter().enumerate().find_map(|(i, h)| (h["layerName"] == "市级行政区界").then_some(i)).expect("a city hit for 玉溪市");
         let before = (s.map().camera.center.x, s.map().camera.center.y);
         s.run("map.search", &json!({ "query": "玉溪市", "limit": 10, "go": i })).unwrap();
         let after = (s.map().camera.center.x, s.map().camera.center.y);

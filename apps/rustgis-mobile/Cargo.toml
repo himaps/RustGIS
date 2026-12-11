@@ -43,6 +43,9 @@ rustgis-ui-egui = { workspace = true }
 [build-dependencies]
 tiny-skia = { workspace = true }
 png = "0.18"
+# The logo's code reads the distribution's bundled icon with `image`, as `rustgis-render` does,
+# and the build script compiles that same file.
+image = { workspace = true }
 
 [target.'cfg(target_os = "android")'.dependencies]
 # Without the `geolibre` feature: a phone can't run the `geolibre` program.
