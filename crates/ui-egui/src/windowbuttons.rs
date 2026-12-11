@@ -1,4 +1,6 @@
-//! Windows' caption buttons: minimise, maximise/restore, close.
+//! The caption buttons of a window the app draws itself, on Windows and on Linux: minimise,
+//! maximise/restore, close. Nothing here is Windows-only; the module is left out of the web page
+//! and the phone, which have no window to caption.
 //!
 //! The window is created without decorations (`with_decorations(false)`), so nothing draws a caption
 //! but us. Drop this file at `crates/ui-egui/src/windowbuttons.rs` and add `pub mod windowbuttons;`

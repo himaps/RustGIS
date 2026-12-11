@@ -80,23 +80,50 @@ const CARD_W: f32 = 600.0;
 /// The trial's allowance, said in three places.
 const TRIAL: &str = "14";
 
+/// The graphics configuration every window of the process opens with, the gate's window and the
+/// main one alike, so the backends are decided once (`backends`, in main) and no window can fall
+/// back to wgpu's own default. That default keeps Vulkan, and Intel's Vulkan driver for UHD 630
+/// graphics crashes inside `igvk64.dll` while the instance looks for an adapter, before anything
+/// can be drawn (#470): on Windows 10 it closed the app at the gate, the first wgpu instance in
+/// the process, while the main window — already on Direct3D 12 — was never reached.
+pub fn wgpu_configuration(gpu: eframe::wgpu::Backends) -> eframe::WgpuConfiguration {
+    let mut options = eframe::WgpuConfiguration::default();
+    if let eframe::egui_wgpu::WgpuSetup::CreateNew(setup) = &mut options.wgpu_setup {
+        setup.instance_descriptor.backends = gpu;
+    }
+    options
+}
+
+/// The graphics a window landed on, as one line: its backend, adapter, kind and driver.
+pub fn graphics(rs: &eframe::egui_wgpu::RenderState) -> String {
+    let info = rs.adapter.get_info();
+    format!("{:?} adapter {} ({:?}), driver {} {}", info.backend, info.name, info.device_type, info.driver, info.driver_info)
+}
+
 /// Show the gate when the license does not allow the app to open, waiting for 先试用 or a
 /// successful activation. Returns once the app may open; a closed gate window (no 先试用, no
 /// activation) has already quit the process.
-pub fn enforce() {
+///
+/// `gpu` is the graphics backends the process opens with, the main window's too: this window is
+/// the process's first wgpu instance ([`wgpu_configuration`]).
+pub fn enforce(gpu: eframe::wgpu::Backends) {
     if activation::status().allowed() {
         return;
     }
     set_language();
     let gate = GateApp::new();
+    log::info!("gate: wgpu backends {gpu:?}");
     let _ = eframe::run_native(
         "PandaGIS",
         eframe::NativeOptions {
             viewport: egui::ViewportBuilder::default().with_inner_size([820.0, 640.0]).with_min_inner_size([656.0, 480.0]),
-            wgpu_options: eframe::WgpuConfiguration::default(),
+            wgpu_options: wgpu_configuration(gpu),
             ..Default::default()
         },
         Box::new(move |cc| {
+            if let Some(rs) = cc.wgpu_render_state.as_ref() {
+                log::info!("gate: {}", graphics(rs));
+            }
             cc.egui_ctx.set_theme(egui::ThemePreference::Dark);
             install_gate_fonts(&cc.egui_ctx);
             Ok(Box::new(gate.clone()))
@@ -900,5 +927,26 @@ mod tests {
             "gate-expired",
             GateApp { status: activation::Status::Expired { clock_anomaly: false }, page: Page::Expired, ..GateApp::new() },
         );
+    }
+
+    /// The gate is the first wgpu instance in the process: it opens with the backends the main
+    /// window is given, not wgpu's default, which keeps Vulkan on Windows (#470: Intel's Vulkan
+    /// driver crashed there before the gate could be shown). Fails on the default setup too, which
+    /// this crate cannot set a backend on.
+    #[test]
+    fn the_gate_opens_with_the_backends_it_is_given() {
+        let gpu = eframe::wgpu::Backends::DX12 | eframe::wgpu::Backends::GL;
+        let eframe::egui_wgpu::WgpuSetup::CreateNew(setup) = wgpu_configuration(gpu).wgpu_setup else {
+            unreachable!("eframe's default setup creates its own instance: the backends are set on it");
+        };
+        assert_eq!(setup.instance_descriptor.backends, gpu);
+        assert!(!setup.instance_descriptor.backends.contains(eframe::wgpu::Backends::VULKAN));
+        // Left alone, wgpu's default is what crashed (unless it read WGPU_BACKEND itself).
+        let eframe::egui_wgpu::WgpuSetup::CreateNew(default) = eframe::WgpuConfiguration::default().wgpu_setup else {
+            unreachable!("eframe's default setup creates its own instance");
+        };
+        if std::env::var_os("WGPU_BACKEND").is_none() {
+            assert!(default.instance_descriptor.backends.contains(eframe::wgpu::Backends::VULKAN));
+        }
     }
 }

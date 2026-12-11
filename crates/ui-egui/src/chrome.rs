@@ -39,10 +39,11 @@ impl TitlebarMetrics {
     pub const FALLBACK: TitlebarMetrics =
         TitlebarMetrics { left_inset: 80.0, right_inset: 0.0, height: HEADER_HEIGHT, double_click: DoubleClick::Zoom };
 
-    /// Windows: the window has no decorations, so the 34pt header *is* the caption and the three
-    /// buttons take the right end. Double-click always zooms (Windows has no such preference).
-    #[cfg(target_os = "windows")]
-    pub const WINDOWS: TitlebarMetrics = TitlebarMetrics {
+    /// A caption the app draws itself (Windows, and Linux where the system frame is off): the
+    /// window has no decorations, so the 34pt header *is* the caption and the three buttons take
+    /// the right end. Double-click always zooms (neither system hands the app a preference).
+    #[cfg(any(target_os = "windows", target_os = "linux"))]
+    pub const UNIFIED: TitlebarMetrics = TitlebarMetrics {
         left_inset: 0.0,
         right_inset: crate::windowbuttons::STRIP_W,
         height: HEADER_HEIGHT,
@@ -138,9 +139,9 @@ pub fn header(app: &mut RustGisApp, ui: &mut Ui) {
             }
             ui.horizontal_centered(|ui| {
                 ui.spacing_mut().item_spacing = vec2(2.0, 0.0);
-                // A unified Windows title bar keeps its three caption buttons at the right end:
-                // everything else stays left of them. The tabs return to the map view when the
-                // band between the toolbar and the search box is too narrow.
+                // A title bar the app draws itself keeps its three caption buttons at the right
+                // end: everything else stays left of them. The tabs return to the map view when
+                // the band between the toolbar and the search box is too narrow.
                 app.ui.tabs_in_header = false;
                 let content_right = full.max.x - layout.right_pad;
                 let separate_search =
@@ -199,10 +200,10 @@ pub fn header(app: &mut RustGisApp, ui: &mut Ui) {
                     app.ui.command_search = Some(String::new());
                 }
                 // The map tabs live between the toolbar and the search box when the band fits (a
-                // unified Windows title bar, and the web page's header, which saves the map the
-                // strip's height the same way): drawn after the drag region and the search box, so
-                // they win the pointer where they meet it.
-                #[cfg(any(target_os = "windows", target_arch = "wasm32"))]
+                // title bar the app draws itself, and the web page's header, which saves the map
+                // the strip's height the same way): drawn after the drag region and the search
+                // box, so they win the pointer where they meet it.
+                #[cfg(any(target_os = "windows", target_os = "linux", target_arch = "wasm32"))]
                 if let Some(band) = crate::titlebar_unified::tabs_band(full, qat_end, sr.min.x) {
                     crate::titlebar_unified::draw_tabs(app, ui, &t, band);
                     app.ui.tabs_in_header = true;
@@ -234,9 +235,9 @@ pub fn header(app: &mut RustGisApp, ui: &mut Ui) {
                     }
                 }
             });
-            // The three caption buttons of a unified Windows title bar, over the reserved strip.
-            // Registered after the drag region and the search box, so they win the pointer.
-            #[cfg(target_os = "windows")]
+            // The three caption buttons of a title bar the app draws itself, over the reserved
+            // strip. Registered after the drag region and the search box, so they win the pointer.
+            #[cfg(any(target_os = "windows", target_os = "linux"))]
             if app.ui.titlebar.is_some() {
                 crate::titlebar_unified::draw_buttons(ui, layout, full, app.ui.dark);
             }

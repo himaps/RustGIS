@@ -148,13 +148,14 @@ mod tilelegend;
 mod tilt_drape;
 mod tilt_settle;
 mod timebar;
-// The web page puts the map tabs in its header band too; only the window buttons stay Windows.
-#[cfg(any(target_os = "windows", target_arch = "wasm32"))]
+// The web page puts the map tabs in its header band too. The caption buttons the app draws in
+// place of the system's are a window's, so the phone and the web page don't carry them.
+#[cfg(any(target_os = "windows", target_os = "linux", target_arch = "wasm32"))]
 pub mod titlebar_unified;
 mod vertexedit;
 mod webdataui;
 mod widgets;
-#[cfg(target_os = "windows")]
+#[cfg(any(target_os = "windows", target_os = "linux"))]
 pub mod windowbuttons;
 mod workspacepanes;
 mod worldviewui;
@@ -8436,7 +8437,7 @@ impl RustGisApp {
         }
         // The undecorated window's own resize border, above every panel (the top band shares the
         // header's drag region with it: outermost = resize, just inside = drag, as Windows does).
-        #[cfg(target_os = "windows")]
+        #[cfg(any(target_os = "windows", target_os = "linux"))]
         titlebar_unified::resize_borders(self, ui.ctx());
         if self.definition_query_count.as_ref().is_some_and(|(pass, _)| *pass != ctx.cumulative_pass_nr()) {
             self.definition_query_count = None;

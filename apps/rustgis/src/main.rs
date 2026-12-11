@@ -521,18 +521,24 @@ impl eframe::App for App {
         // The GPU map backend draws inside egui's wgpu pass; hand over the render state.
         self.0.set_render_state(frame.wgpu_render_state().cloned());
         // Which GPU stack the window landed on, once: a silent wrong backend (景嘉微 mwv206 的
-        // GL 呈现链首帧后冻结) was undiagnosable without this line in the log.
+        // GL 呈现链首帧后冻结) was undiagnosable without this line — read it with `RUSTGIS_LOG`
+        // set (glog), since the desktop has no other log.
         if let Some(rs) = frame.wgpu_render_state() {
             static ADAPTER_LOGGED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
             if !ADAPTER_LOGGED.swap(true, std::sync::atomic::Ordering::Relaxed) {
                 let info = rs.adapter.get_info();
-                log::info!("GPU: {:?} adapter {} ({:?}), driver {}", info.backend, info.name, info.device_type, info.driver);
+                log::info!("GPU: {}", gate::graphics(rs));
                 let name = info.name.to_ascii_uppercase();
-                if name.contains("MWV206") || name.starts_with("JM") {
-                    log::warn!(
-                        "GPU {}: 景嘉微显卡的 GL 呈现链在 wgpu 下可能首帧后冻结；创建 /etc/rustgis/gpu-env-mwv206 并重启即可自动走软渲染",
-                        info.name
-                    );
+                if name.contains("MWV206") || name.contains("MWV207") || name.starts_with("JM") || name.contains("JINGJIA") {
+                    // A JM72 series (mwv206) restarts on software rendering once the installer's
+                    // marker is there. A JM9 series (mwv207) draws through the vendor's own EGL,
+                    // which that switch doesn't reach: what its presentation did is in this log.
+                    let way = if name.contains("MWV206") {
+                        "创建 /etc/rustgis/gpu-env-mwv206 并重启即可自动走软渲染"
+                    } else {
+                        "请以 RUSTGIS_LOG=debug 从终端启动，并保留这份日志"
+                    };
+                    log::warn!("GPU {}: 景嘉微显卡的 GL 呈现链在 wgpu 下可能首帧后冻结；{}", info.name, way);
                 }
             }
         }
@@ -545,10 +551,10 @@ impl eframe::App for App {
             }
             self.0.ui.titlebar = titlebar;
         }
-        // Windows: the caption is drawn by the app (the header itself), unless the window is full
-        // screen — that draws no caption, and the map may use every pixel — or the run opted out
-        // of the unified title bar and keeps the system's.
-        #[cfg(target_os = "windows")]
+        // Windows and Linux: the caption is drawn by the app (the header itself), unless the window
+        // is full screen — that draws no caption, and the map may use every pixel — or the run
+        // opted out of the unified title bar and keeps the system's.
+        #[cfg(any(target_os = "windows", target_os = "linux"))]
         {
             let fullscreen = ctx.input(|i| i.viewport().fullscreen.unwrap_or(false));
             self.0.ui.titlebar = (!fullscreen && unified_titlebar()).then_some(rustgis_ui_egui::titlebar_unified::metrics());
@@ -733,9 +739,9 @@ fn backends(flag: Option<&str>, env: Option<&str>, windows: bool) -> wgpu::Backe
     chosen.unwrap_or(if windows { wgpu::Backends::DX12 | wgpu::Backends::GL } else { wgpu::Backends::PRIMARY | wgpu::Backends::GL })
 }
 
-/// Whether the app draws its own caption in place of the system's (Windows only): on unless
+/// Whether the app draws its own caption in place of the system's (Windows and Linux): on unless
 /// `RUSTGIS_UNIFIED_TITLEBAR=0`, which returns to the system title bar for support and roll-out.
-#[cfg(target_os = "windows")]
+#[cfg(any(target_os = "windows", target_os = "linux"))]
 fn unified_titlebar() -> bool {
     std::env::var("RUSTGIS_UNIFIED_TITLEBAR").map(|v| v != "0").unwrap_or(true)
 }
@@ -756,21 +762,75 @@ fn restart_on_software_render_for_mwv206() {
     eprintln!("rustgis: 软渲染重启失败 ({err})；继续以硬件路径运行（景嘉微显卡可能首帧后冻结）");
 }
 
+/// The log on standard error, when `RUSTGIS_LOG` asks for it. The desktop installs no logger
+/// otherwise, so every `log` line — wgpu's (which graphics adapter a window landed on, why a
+/// surface couldn't be made) and this app's own — went nowhere, and a machine whose graphics
+/// froze or crashed left nothing to read. With the variable set, run the app from a terminal, or
+/// redirect its errors: `RUSTGIS_LOG=debug rustgis 2> rustgis.log`.
+mod glog {
+    /// The most that is written: `RUSTGIS_LOG`'s level by name (`error`, `warn`, `info`, `debug`,
+    /// `trace`, `off`); any other non-empty value means `debug`. None when the variable is unset
+    /// or empty, which leaves the log off, as it was.
+    pub fn level(value: Option<&str>) -> Option<log::LevelFilter> {
+        let value = value.map(str::trim).filter(|v| !v.is_empty())?;
+        Some(match value.to_ascii_lowercase().as_str() {
+            "off" => log::LevelFilter::Off,
+            "error" => log::LevelFilter::Error,
+            "warn" => log::LevelFilter::Warn,
+            "info" => log::LevelFilter::Info,
+            "trace" => log::LevelFilter::Trace,
+            _ => log::LevelFilter::Debug,
+        })
+    }
+
+    /// Writes each line as seconds since the start, the level, the module and the message.
+    pub fn install() {
+        let Some(level) = level(std::env::var("RUSTGIS_LOG").ok().as_deref()) else { return };
+        struct Stderr {
+            level: log::LevelFilter,
+            start: std::time::Instant,
+        }
+        impl log::Log for Stderr {
+            fn enabled(&self, metadata: &log::Metadata) -> bool {
+                metadata.level() <= self.level
+            }
+
+            fn log(&self, record: &log::Record) {
+                if self.enabled(record.metadata()) {
+                    eprintln!("[{:8.3} {:5} {}] {}", self.start.elapsed().as_secs_f32(), record.level(), record.target(), record.args());
+                }
+            }
+
+            fn flush(&self) {}
+        }
+        if log::set_boxed_logger(Box::new(Stderr { level, start: std::time::Instant::now() })).is_ok() {
+            log::set_max_level(level);
+        }
+    }
+}
+
 /// Run the desktop event loop, retaining native document callbacks and the crash marker until exit.
 fn main() -> eframe::Result {
+    // The log first, before the gate's window makes the first wgpu instance.
+    glog::install();
     let args: Vec<String> = std::env::args().skip(1).collect();
     if args.iter().any(|a| a == "--version" || a == "-V") {
         println!("rustgis {}", env!("CARGO_PKG_VERSION"));
         return Ok(());
     }
+    // The graphics backends the whole process opens with, decided once and before either window
+    // is made: `--backend`, else `WGPU_BACKEND`, else the platform's default (no Vulkan on
+    // Windows: #470).
+    let gpu = backends(flag(&args, "--backend"), std::env::var("WGPU_BACKEND").ok().as_deref(), cfg!(windows));
+    // A Jingjiwei mwv206 machine (marked by the installer) restarts on software rendering: this
+    // must happen before any EGL/GPU initialization, the gate's window included — it is the first
+    // wgpu instance in the process, and its card would freeze it the same — which is why it re-execs.
+    #[cfg(target_os = "linux")]
+    restart_on_software_render_for_mwv206();
     // The offline gate, before anything a window could load (the spec's §9): an open trial or
     // an activation lets on; otherwise the gate window waits for 先试用 or the code, and a
     // closed gate quits the app.
-    gate::enforce();
-    // A Jingjiwei mwv206 machine (marked by the installer) restarts on software rendering:
-    // this must happen before any EGL/GPU initialization, which is why it re-execs.
-    #[cfg(target_os = "linux")]
-    restart_on_software_render_for_mwv206();
+    gate::enforce(gpu);
     // Datum grids: RustGIS's own folder, then those PROJ uses on this computer (#2032 A4).
     rustgis_engine::data::raster::crs::use_grid_folders();
     // What an earlier session left, before this one can write a new log.
@@ -786,7 +846,6 @@ fn main() -> eframe::Result {
     // through run_native and attach its wakeup when the app's egui context becomes available.
     #[cfg(target_os = "macos")]
     let (_documents, document_inbox) = macos_documents::Registration::install().map_err(|e| eframe::Error::AppCreation(e.into()))?;
-    let backend = flag(&args, "--backend");
     // Options and the value after `--backend` aren't files.
     let files: Vec<&String> = args
         .iter()
@@ -898,19 +957,18 @@ fn main() -> eframe::Result {
     if let Some((size, rgba)) = rustgis_engine::render::logo::rgba(256) {
         viewport = viewport.with_icon(egui::IconData { rgba, width: size, height: size });
     }
-    // Windows: the app draws its own caption (the 34pt header *is* the title bar; see
-    // chrome::TitlebarMetrics), so the system frame goes. The shadow and rounded corners come from
-    // DWM: an undecorated but resizable window keeps WS_THICKFRAME, so Win11 still rounds it.
+    // Windows and Linux: the app draws its own caption (the 34pt header *is* the title bar; see
+    // chrome::TitlebarMetrics), so the system frame goes. On Windows the shadow and rounded
+    // corners come from DWM — an undecorated but resizable window keeps WS_THICKFRAME, so Win11
+    // still rounds it; a Linux window manager draws no frame or shadow for an undecorated window
+    // (UKUI's windows are square), and resizing is the app's own border (titlebar_unified).
     // `RUSTGIS_UNIFIED_TITLEBAR=0` returns to the system title bar, for support and roll-out.
-    #[cfg(target_os = "windows")]
+    #[cfg(any(target_os = "windows", target_os = "linux"))]
     {
         viewport = viewport.with_decorations(!unified_titlebar());
     }
-    let mut wgpu_options = eframe::WgpuConfiguration::default();
-    if let eframe::egui_wgpu::WgpuSetup::CreateNew(setup) = &mut wgpu_options.wgpu_setup {
-        let env = std::env::var("WGPU_BACKEND").ok();
-        setup.instance_descriptor.backends = backends(backend, env.as_deref(), cfg!(windows));
-    }
+    // The gate window's own configuration: both windows open with the one policy.
+    let wgpu_options = gate::wgpu_configuration(gpu);
     #[cfg_attr(not(target_os = "macos"), expect(unused_mut, reason = "only macOS sets its own menu bar"))]
     let mut options = eframe::NativeOptions { viewport, wgpu_options, ..Default::default() };
     // macOS: the app's own menu bar (menu.rs) in place of winit's minimal one.
@@ -949,8 +1007,20 @@ fn main() -> eframe::Result {
 #[expect(clippy::disallowed_methods, reason = "a thread the system refuses fails the test, as it should")]
 #[cfg(test)]
 mod tests {
-    use super::{backends, crash, flag, prefs, running};
+    use super::{backends, crash, flag, glog, prefs, running};
     use eframe::wgpu::Backends;
+
+    #[test]
+    fn the_log_is_off_until_it_is_asked_for() {
+        use log::LevelFilter as L;
+        assert_eq!(glog::level(None), None);
+        assert_eq!(glog::level(Some("")), None);
+        assert_eq!(glog::level(Some("  ")), None);
+        assert_eq!(glog::level(Some("warn")), Some(L::Warn));
+        assert_eq!(glog::level(Some(" TRACE ")), Some(L::Trace));
+        assert_eq!(glog::level(Some("1")), Some(L::Debug));
+        assert_eq!(glog::level(Some("off")), Some(L::Off));
+    }
 
     /// The UI handoff reports each loss kind once, with counts, and stays quiet for clean input.
     #[test]

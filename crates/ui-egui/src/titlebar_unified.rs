@@ -1,14 +1,14 @@
-//! Windows' unified title bar: the metrics the app reports, the band the map tabs take inside the
-//! header, and the eight-way resize border.
+//! The title bar the app draws itself (Windows and Linux): the metrics the app reports, the band
+//! the map tabs take inside the header, and the eight-way resize border.
 //!
 //! Everything that is *new* lives here, so `chrome::header()` only grows one hook line and the
 //! upstream file stays cheap to rebase.
 
 use egui::Rect;
 
-// The Windows-only members (the metrics' answer, the caption buttons) are the only users of
-// chrome's layout types; the tab strip the web page shares needs none of them.
-#[cfg(target_os = "windows")]
+// The members only a title bar the app draws needs (the metrics' answer, the caption buttons) are
+// the only users of chrome's layout types; the tab strip the web page shares needs none of them.
+#[cfg(any(target_os = "windows", target_os = "linux"))]
 use crate::chrome::{HeaderLayout, TitlebarMetrics};
 use crate::{RustGisApp, mapview, theme::Tokens};
 
@@ -17,12 +17,13 @@ use crate::{RustGisApp, mapview, theme::Tokens};
 pub const MIN_TAB_STRIP: f32 = 180.0;
 /// Gap kept between the tabs and the command search box.
 pub const TAB_SEARCH_GAP: f32 = 8.0;
-/// What Windows reports: no native caption is drawn, so the 34pt header *is* it, and the three
-/// buttons take the right end. Double-click always zooms; Windows has no such preference. The
-/// constant behind it lives in the window buttons, so this is a Windows answer only.
-#[cfg(target_os = "windows")]
+/// What a title bar the app draws itself reports: no native caption is drawn, so the 34pt header
+/// *is* it, and the three buttons take the right end. Double-click always zooms; neither Windows
+/// nor a Linux desktop hands egui its own "double-click the title bar" preference. The constant
+/// behind it lives in the window buttons, so this is the answer on those two systems only.
+#[cfg(any(target_os = "windows", target_os = "linux"))]
 pub fn metrics() -> TitlebarMetrics {
-    TitlebarMetrics::WINDOWS
+    TitlebarMetrics::UNIFIED
 }
 
 /// The band the map tabs may use: from the end of the Quick Access Toolbar to just left of the
@@ -39,8 +40,8 @@ pub fn draw_tabs(app: &mut RustGisApp, ui: &mut egui::Ui, t: &Tokens, band: Rect
 }
 
 /// Draws the caption buttons in the band reserved by `layout.right_pad`. The buttons are a
-/// Windows title bar's; the web page has none, and its build doesn't carry them.
-#[cfg(target_os = "windows")]
+/// window's caption; the web page has none, and its build doesn't carry them.
+#[cfg(any(target_os = "windows", target_os = "linux"))]
 pub fn draw_buttons(ui: &mut egui::Ui, layout: HeaderLayout, full: Rect, dark: bool) {
     use crate::chrome::HEADER_PAD;
 
