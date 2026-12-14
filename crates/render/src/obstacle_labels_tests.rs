@@ -1110,7 +1110,8 @@ fn a_layer_of_many_long_lines_says_what_the_limit_left_out() {
     let (mut m, _) = town();
     let v = view();
     let mut d = Dataset::new("roads", GeometryType::Polyline, vec![Field::new("name", FieldType::Text)]);
-    for i in 0..20_000 {
+    // 2,000 lines against a limit of 5,000 (set below): the proportion 20,000 lines had to 50,000.
+    for i in 0..2_000 {
         let (x0, y0) = ((i % 200) as f32 * 4.0 - 50.0, (i / 200) as f32 * 6.0 - 50.0);
         let part: Vec<Coord> = (0..50).map(|k| at(&v, (x0 + k as f32 * 20.0, y0 + (k % 3) as f32 * 5.0))).collect();
         d.push(Some(Geometry::Line(vec![part])), vec![Value::Null]);
@@ -1119,7 +1120,7 @@ fn a_layer_of_many_long_lines_says_what_the_limit_left_out() {
     let l = m.layer_mut(id).unwrap();
     l.labels.enabled = false;
     l.labels.obstacle_weight = 5;
-    OBSTACLE_LIMIT.with(|l| l.set(Some(50_000)));
+    OBSTACLE_LIMIT.with(|l| l.set(Some(5_000)));
     approximations::take();
     render(&mut m, &v).unwrap();
     let said = approximations::take();
@@ -1344,10 +1345,10 @@ fn a_marked_stroke_reaches_only_as_it_shows() {
     assert_eq!(mark_obstacle_reach(&sym, &marked), Some(bare + 2.0));
 }
 
-/// The lines of a layer of points standing up over a tilted view aren't drawn there, so they are
-/// no obstacle: a label is never kept off what doesn't show.
+/// Non-point features of a layer whose points stand up over a tilted view still draw on the
+/// ground, so they remain label obstacles.
 #[test]
-fn the_undrawn_lines_of_a_layer_standing_up_in_a_tilted_view_are_no_obstacle() {
+fn the_lines_of_a_layer_standing_up_in_a_tilted_view_are_an_obstacle() {
     let (mut m, _) = town();
     let mut v = view();
     v.camera.pitch = 30.0;
@@ -1363,15 +1364,9 @@ fn the_undrawn_lines_of_a_layer_standing_up_in_a_tilted_view_are_no_obstacle() {
         let r = render(m, &v).unwrap();
         r.pixmap.pixels().iter().filter(|p| p.red() > 200 && p.green() < 60 && p.blue() < 60).count()
     };
-    // Flat, the line shows; tilted, nothing of it does.
-    let mut flat = v;
-    flat.camera.pitch = 0.0;
-    let shown =
-        render(&mut m.clone(), &flat).unwrap().pixmap.pixels().iter().filter(|p| p.red() > 200 && p.green() < 60 && p.blue() < 60).count();
-    assert!(shown > 500, "{shown}");
-    assert_eq!(red(&mut m), 0, "drawn in the tilted view");
+    assert!(red(&mut m) > 500, "line should draw on the ground in the tilted view");
     m.layer_mut(id).unwrap().labels.obstacle_weight = 5;
-    assert!(placed(&mut m, &v).is_some_and(|p| near(p, here)));
+    assert!(!placed(&mut m, &v).is_some_and(|p| near(p, here)));
 }
 
 /// A plain line the drawing culls, off the view but near enough a label's reach, is no obstacle.
@@ -2077,7 +2072,7 @@ fn a_polygon_layer_carrying_an_aggregation_still_keeps_off_its_outlines() {
     let here = free(&m, &v);
     let id = edge_through(&mut m, &v, here, 5);
     let l = m.layer_mut(id).unwrap();
-    l.aggregation = Some(rustgis_map::effects::Aggregation { hexagons: true, size: 20.0 });
+    l.aggregation = Some(rustgis_map::effects::Aggregation::bins(true, 20.0));
     assert!(l.takes_obstacle_weight());
     assert!(placed(&mut m, &v).is_none_or(|p| !near(p, here)));
 }
@@ -2141,7 +2136,7 @@ fn a_fill_keeps_off_as_far_as_it_is_painted() {
     let stacked = |colour: Option<Rgba>, pattern: FillPattern| {
         move |m: &mut Map, id: u32| {
             fill_of(m, id, clear);
-            m.layer_mut(id).unwrap().fill_layers = vec![FillLayer { color: colour, pattern }];
+            m.layer_mut(id).unwrap().fill_layers = vec![FillLayer { level: None, color: colour, pattern }];
         }
     };
     assert!(!stays_in_a_lake(about, stacked(red, FillPattern::Solid)), "a stacked fill");
@@ -2346,4 +2341,104 @@ fn bare_cells_past_the_frames_samples_stop_the_walk_and_are_said() {
     let said = approximations::take();
     LINE_SAMPLES.with(|l| l.set(None));
     assert!(said.iter().any(|t| t.starts_with("strips: 8 points, lines or polygons")), "{said:?}");
+}
+
+/// A filled polygon under 8 points across keeps labels off wherever it falls on the grid, also
+/// where a mask applies and on the globe, which take no box from its extent.
+#[test]
+fn a_small_fill_between_cell_middles_is_an_obstacle_under_a_mask_and_on_the_globe() {
+    let v = view();
+    // A mask showing the place, one showing a point of the fill, one showing only from a point
+    // past it, and one showing another place.
+    for (shown_at, blocked) in [(200.0, true), (252.0, true), (254.0, false), (600.0, false)] {
+        let mut m = Map::new("Map");
+        let mut d = Dataset::new("area", GeometryType::Polygon, vec![Field::new("name", FieldType::Text)]);
+        let ring = square((shown_at, 200.0), 50.0);
+        d.push(Some(Geometry::Polygon(vec![vec![ring.iter().chain(ring.first()).map(|&p| at(&v, p)).collect()]])), vec![Value::Null]);
+        let area = m.add_dataset(d);
+        m.layer_mut(area).unwrap().visible = false;
+        // Between the cells' middles at 196 and 204.
+        let id = lake(&mut m, &v, &[square((200.0, 200.0), 3.0)], 5);
+        m.layer_mut(id).unwrap().mask = Some("area".into());
+        let kept = held(&gathered(&mut m, &v, v));
+        assert_eq!(kept.len(), usize::from(blocked), "mask shown at {shown_at}: {kept:?}");
+        // Shown in part, the box is kept whole: half the diagonal of the square 6 across.
+        assert!(kept.iter().all(|o| o.r > 4.2), "{kept:?}");
+    }
+    // A triangle, under a mask showing only the corner of its box the triangle leaves bare.
+    let mut m = Map::new("Map");
+    let mut d = Dataset::new("area", GeometryType::Polygon, vec![Field::new("name", FieldType::Text)]);
+    let ring = square((202.0, 198.0), 0.8);
+    d.push(Some(Geometry::Polygon(vec![vec![ring.iter().chain(ring.first()).map(|&p| at(&v, p)).collect()]])), vec![Value::Null]);
+    let area = m.add_dataset(d);
+    m.layer_mut(area).unwrap().visible = false;
+    let id = lake(&mut m, &v, &[vec![(197.0, 197.0), (203.0, 203.0), (197.0, 203.0)]], 5);
+    m.layer_mut(id).unwrap().mask = Some("area".into());
+    let kept = held(&gathered(&mut m, &v, v));
+    assert!(kept.is_empty(), "mask over the bare corner: {kept:?}");
+    for step in 0..8u8 {
+        let mut m = Map::new("Map");
+        m.projection = rustgis_map::Projection::Globe;
+        lake(&mut m, &v, &[square((400.0 + f32::from(step), 300.0), 2.5)], 5);
+        let kept = held(&gathered(&mut m, &v, v));
+        assert_eq!(kept.len(), 1, "globe, {step} points along: {kept:?}");
+    }
+}
+
+/// Which polygons are small: on a flat map the large ones aren't, however little of one the
+/// drawing's cut leaves; on the globe it is the size drawn that counts.
+#[test]
+fn a_small_fill_is_judged_by_its_own_size_on_a_flat_map_and_as_drawn_on_the_globe() {
+    // Two parts far apart: the end of one reaches into the margin the paths are cut to, off the
+    // view, and the other is past it.
+    let v = view();
+    let mut m = Map::new("Map");
+    let strip = vec![(-1000.0, 300.0), (-460.0, 300.0), (-460.0, 304.0), (-1000.0, 304.0)];
+    lake(&mut m, &v, &[strip, square((2000.0, 2000.0), 100.0)], 5);
+    let kept = held(&gathered(&mut m, &v, v));
+    assert!(kept.is_empty(), "{kept:?}");
+    // A degree across at 60° north on a whole globe: over 8 points tall on Mercator, drawn
+    // about 3 across.
+    let mut v = view();
+    v.camera.res = 20_000.0;
+    let mut m = Map::new("Map");
+    m.projection = rustgis_map::Projection::Globe;
+    lake(&mut m, &v, &[vec![(397.2, -125.6), (402.8, -125.6), (402.8, -114.4), (397.2, -114.4)]], 5);
+    let kept = held(&gathered(&mut m, &v, v));
+    assert!(matches!(kept.as_slice(), [o] if o.r < FILL_CELL / 2.0), "one box as drawn: {kept:?}");
+}
+
+/// A displaced point's symbol keeps labels off where it is drawn, not where its point is (#882
+/// piece 8c).
+#[test]
+fn a_displaced_points_symbol_is_an_obstacle_where_it_is_drawn() {
+    use rustgis_map::effects::{Aggregation, Displacement, Placement, displaced_layout};
+    let (mut m, _) = town();
+    let v = view();
+    let free_label = label_of(&render(&mut m.clone(), &v).unwrap()).unwrap();
+    let spot = (free_label.center_x(), free_label.y);
+    // Two points together, the first of them drawn below their middle, on the label's middle.
+    let d = Displacement { distance: 20.0, centre: None, ring: None, gap: 10.0, ..Displacement::default() };
+    let id = points(&mut m, "hospitals", &[]);
+    let size = f64::from(m.layer_mut(id).unwrap().symbol(0).size);
+    let off = displaced_layout(2, size, 0.0, 10.0, Placement::Ring).offsets[0];
+    let middle = at(&v, (spot.0 - off.0 as f32, spot.1 - off.1 as f32));
+    let l = m.layer_mut(id).unwrap();
+    for _ in 0..2 {
+        l.dataset.push(Some(Geometry::Point(middle)), vec![Value::Null]);
+    }
+    l.labels.enabled = false;
+    l.labels.obstacle_weight = 10;
+    l.aggregation = Some(Aggregation { displacement: Some(d), ..Aggregation::bins(true, 24.0) });
+    let r = render(&mut m, &v).unwrap();
+    assert!(!covers(&r, spot), "{:?} over the symbol at {spot:?}", label_of(&r).map(|l| (l.x, l.y)));
+    // Masked to a strip away from it, the symbol isn't shown, and keeps the label off no more.
+    let mut d = Dataset::new("area", GeometryType::Polygon, vec![Field::new("name", FieldType::Text)]);
+    let ring: Vec<Coord> = [(10.0, 10.0), (30.0, 10.0), (30.0, 30.0), (10.0, 30.0), (10.0, 10.0)].map(|p| at(&v, p)).to_vec();
+    d.push(Some(Geometry::Polygon(vec![vec![ring]])), vec![Value::Null]);
+    let area = m.add_dataset(d);
+    m.layer_mut(area).unwrap().visible = false;
+    m.layer_mut(id).unwrap().mask = Some("area".into());
+    let r = render(&mut m, &v).unwrap();
+    assert!(covers(&r, spot), "masked away, {:?} not at {spot:?}", label_of(&r).map(|l| (l.x, l.y)));
 }

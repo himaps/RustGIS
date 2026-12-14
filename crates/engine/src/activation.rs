@@ -235,7 +235,9 @@ pub fn machine_id() -> Result<String, ActivationError> {
     platform_machine_id()
 }
 
-/// The identifier's normalization: trim and lowercase, nothing else (spec §3).
+/// The identifier's normalization: trim and lowercase, nothing else (spec §3). On the browser
+/// and other targets the machine identifier is unavailable, so this is never used there.
+#[cfg(any(target_os = "linux", windows, target_os = "macos"))]
 fn normalize(value: &str) -> String {
     value.trim().to_lowercase()
 }
@@ -925,7 +927,10 @@ mod tests {
         use std::os::unix::fs::PermissionsExt;
         let file = scratch("mode");
         let _ = write_license(Some(&file), &License::default());
-        assert_eq!(std::fs::metadata(&file).unwrap().permissions().mode() & 0o077, 0o600);
+        // Owner's read and write, nothing for group or other: the permission bits as the file
+        // stands (the type bits are masked off).
+        let mode = std::fs::metadata(&file).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o600, "the license file is {mode:#o}");
         let _ = std::fs::remove_file(&file);
     }
 

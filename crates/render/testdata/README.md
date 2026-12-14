@@ -125,4 +125,3 @@ fb.setupOS2(sTypoAscender=800, sTypoDescender=-200, usWinAscent=800, usWinDescen
 fb.setupPost()
 fb.save("test-cjk-catalog.otf")
 ```
-

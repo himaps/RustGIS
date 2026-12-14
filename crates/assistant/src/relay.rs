@@ -799,7 +799,7 @@ impl Relay {
 
     /// Starts the reply's change report at the moment the admitted command actually runs (or is
     /// known never to run), so work the queue ran meanwhile is not attributed to the agent.
-    pub fn begin_archive_landing(&self, s: &Session) {
+    pub fn begin_archive_landing(&self, s: &mut Session) {
         if let Some(archive) = lock(&self.owner.shared.archive).as_mut() {
             archive.batch.begin_landing(s);
         }
@@ -1225,13 +1225,16 @@ fn action(line: &str, reply: Option<&str>) -> Option<Action> {
     Some(Action { label, detail, ok, at: Instant::now() })
 }
 
-/// Whether a message (or a message in a batch) is `prompts/list` or `prompts/get`, the only ones
-/// that read skills.
+/// Whether a request, including a member of a batch, needs the installed skills.
 fn asks_for_skills(line: &str) -> bool {
-    let prompts = |m: &Value| matches!(m.get("method").and_then(Value::as_str), Some("prompts/list" | "prompts/get"));
+    let needs_skills = |m: &Value| match m.get("method").and_then(Value::as_str) {
+        Some("prompts/list" | "prompts/get" | "resources/list") => true,
+        Some("resources/read") => m.pointer("/params/uri").and_then(Value::as_str).is_some_and(|uri| uri.starts_with("rustgis://skills/")),
+        _ => false,
+    };
     match serde_json::from_str::<Value>(line) {
-        Ok(Value::Array(batch)) => batch.iter().any(prompts),
-        Ok(m) => prompts(&m),
+        Ok(Value::Array(batch)) => batch.iter().any(needs_skills),
+        Ok(m) => needs_skills(&m),
         Err(_) => false,
     }
 }
@@ -1759,12 +1762,15 @@ mod archive_tests;
 #[expect(clippy::disallowed_methods, reason = "a thread the system refuses fails the test, as it should")]
 #[cfg(test)]
 mod tests {
-    /// Only prompt requests read the skill folders (on the app's thread); a batch with one does.
+    /// Prompt and skill resource requests load the installed skills, including in batches.
     #[test]
-    fn only_prompt_requests_load_skills() {
+    fn prompt_and_skill_resource_requests_load_skills() {
         assert!(super::asks_for_skills(r#"{"jsonrpc":"2.0","id":1,"method":"prompts/list"}"#));
         assert!(super::asks_for_skills(r#"{"jsonrpc":"2.0","id":1,"method":"prompts\/get","params":{"name":"x"}}"#));
         assert!(super::asks_for_skills(r#"[{"jsonrpc":"2.0","id":1,"method":"ping"},{"jsonrpc":"2.0","id":2,"method":"prompts/list"}]"#));
+        assert!(super::asks_for_skills(r#"{"jsonrpc":"2.0","id":1,"method":"resources/list"}"#));
+        assert!(super::asks_for_skills(r#"{"jsonrpc":"2.0","id":1,"method":"resources/read","params":{"uri":"rustgis://skills/mine"}}"#));
+        assert!(!super::asks_for_skills(r#"{"jsonrpc":"2.0","id":1,"method":"resources/read","params":{"uri":"rustgis://docs/cli.md"}}"#));
         for line in
             [r#"{"jsonrpc":"2.0","id":1,"method":"ping"}"#, r#"{"jsonrpc":"2.0","id":1,"method":"tools/call"}"#, "not json", "[1, 2]", "{}"]
         {
@@ -2089,7 +2095,7 @@ mod tests {
             ("project.sample", json!({})),
             ("project.fromTemplate", json!({"template": "blank"})),
             ("project.openText", json!({"text": project})),
-            ("project.open", json!({"path": "elsewhere.rgis"})),
+            ("project.open", json!({"path": std::env::temp_dir().join("elsewhere.rgis")})),
         ];
         for (id, (command, params)) in (10..).zip(calls) {
             let call = json!({"jsonrpc": "2.0", "id": id, "method": "tools/call", "params": {

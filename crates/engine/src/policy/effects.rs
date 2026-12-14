@@ -26,6 +26,20 @@ impl Effects {
     pub const fn contains(self, effect: Effect) -> bool {
         self.0 & (1 << effect as u16) != 0
     }
+    /// An effect that can reach beyond edits to the current in-memory project.
+    pub(crate) const fn reaches_outside_project(self) -> bool {
+        self.contains(Effect::Files)
+            || self.contains(Effect::Network)
+            || self.contains(Effect::Plugin)
+            || self.contains(Effect::Automation)
+            || self.contains(Effect::Reserved)
+            || self.contains(Effect::Replaces)
+            || self.contains(Effect::Unreviewed)
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(super) const fn without_files(self) -> Self {
+        Self(self.0 & !(1 << Effect::Files as u16))
+    }
     /// Combines reviewed effects from a command and its nested operations.
     pub const fn union(self, other: Self) -> Self {
         Self(self.0 | other.0)
@@ -66,6 +80,10 @@ pub(super) fn declared(spec: &CommandSpec, params: &Value) -> Effects {
     }
     // Changing the favourite or saved publication-layout arrangements mutates app-wide preferences.
     if spec.id == "layout.arrangement" && ["save", "remove", "favourite"].iter().any(|k| params.get(*k).is_some_and(|v| !v.is_null())) {
+        effects = effects.with(Effect::Reserved);
+    }
+    // Saving or removing a relief preset changes app-wide preferences, as layout.arrangement does.
+    if spec.id == "raster.saveReliefPreset" && ["save", "remove"].iter().any(|k| params.get(*k).is_some_and(|v| !v.is_null())) {
         effects = effects.with(Effect::Reserved);
     }
     if spec.id == "map.addTiles" {
@@ -141,6 +159,10 @@ pub(super) fn command(s: &crate::cmd::InputContext<'_>, spec: &CommandSpec, para
             }
         }
     }
+    // Identify reads an in-place raster's pixel at full resolution. In `selectable` mode it does
+    // so only when the click finds no feature, which the policy can't know before the hit test,
+    // so the raster's reach is declared whenever one is among the inputs: a click on a feature
+    // may ask approval for a read it doesn't make, never the other way round.
     if spec.id == "identify"
         && params.get("defer").and_then(crate::cmd::bool_value) != Some(true)
         && !(params.get("mode").and_then(Value::as_str).and_then(rustgis_map::PopupMode::from_code).unwrap_or(s.map().popup_mode)
@@ -154,14 +176,39 @@ pub(super) fn command(s: &crate::cmd::InputContext<'_>, spec: &CommandSpec, para
                 && layer.raster.as_ref().is_some_and(|r| r.reads_in_place())
                 && let Some(path) = layer.raster.as_ref().and_then(|r| r.path.as_deref())
             {
-                effects = effects.with(if rustgis_data::source::is_remote_name(path) { Effect::Network } else { Effect::Files });
+                effects =
+                    effects.with(if crate::render::rustgis_tiles::cog::is_local_file(path) { Effect::Files } else { Effect::Network });
             }
         }
+    }
+    if spec.id == "raster.spectral"
+        && let Ok(name) = crate::cmd::imagery::raster_name(s.map(), params)
+        && let Some(raster) = s.map().layer_by_name(name).and_then(|l| l.raster.as_ref())
+        && raster.reads_in_place()
+        && let Some(path) = raster.path.as_deref()
+    {
+        effects = effects.with(if crate::render::rustgis_tiles::cog::is_local_file(path) { Effect::Files } else { Effect::Network });
+    }
+    if crate::cmd::surface::COMMANDS.contains(&spec.id)
+        && !(spec.id == "edit.addFeature" && params.get("table").is_some_and(|t| !t.is_null()))
+        && let rustgis_map::design::Elevation::Surface(name) = &s.map().editing.settings.elevation
+        && let Some(raster) = s.map().layer_by_name(name).and_then(|l| l.raster.as_ref())
+        && raster.reads_in_place()
+        && let Some(path) = raster.path.as_deref()
+    {
+        effects = effects.with(if crate::render::rustgis_tiles::cog::is_local_file(path) { Effect::Files } else { Effect::Network });
     }
     if spec.id == "layer.loadAll"
         && let Some(source) = layer.and_then(|layer| layer.source.as_ref())
     {
         effects = effects.union(source_reach(source));
+    }
+    // A zoom to a layer read in place asks its database for the extent of the features its query
+    // shows (#4301).
+    if crate::cmd::shown::COMMANDS.contains(&spec.id) {
+        for source in crate::cmd::shown::sources(s, spec.id, params) {
+            effects = effects.union(source_reach(source));
+        }
     }
     for source in crate::cmd::whole::layers_read_whole(s, spec.id, params).into_iter().filter_map(|l| l.source.as_ref()) {
         effects = effects.union(source_reach(source));
@@ -240,6 +287,44 @@ mod identify_tests {
             let reach = super::command(&s.input_context(), spec, &params, None);
             assert!(!reach.contains(Effect::Files), "{defer}: {reach:?}");
         }
+    }
+
+    #[test]
+    fn identify_in_place_effects_follow_local_and_remote_cog_sources() {
+        use crate::cmd::InputSource;
+        use crate::policy::Effect;
+        let mut s = point_session();
+        let id = s.map().layer_by_name("pixel").unwrap().id;
+        let params = json!({"lon":10.5,"lat":45.5});
+        for path in ["/point.tif", "http://identify.example/image.tif", "https://identify.example/image.tif"] {
+            s.map_mut().layer_mut(id).unwrap().raster.as_mut().unwrap().path = Some(path.into());
+            let reach = super::command(&s.input_context(), s.registry.get("identify").unwrap(), &params, None);
+            let remote = path.starts_with("http");
+            assert_eq!(reach.contains(Effect::Network), remote, "{path}: {reach:?}");
+            assert_eq!(reach.contains(Effect::Files), !remote, "{path}: {reach:?}");
+        }
+    }
+
+    #[test]
+    fn spectral_effects_follow_the_source_for_points_and_zones() {
+        use crate::cmd::InputSource;
+        use crate::policy::Effect;
+        let mut s = point_session();
+        let id = s.map().layer_by_name("pixel").unwrap().id;
+        let params = json!({"layer":"pixel","points":[[10.5,45.5]]});
+        let reach = |s: &crate::Session, p: &serde_json::Value| {
+            super::command(&s.input_context(), s.registry.get("raster.spectral").unwrap(), p, None)
+        };
+        assert!(reach(&s, &params).contains(Effect::Files));
+        s.map_mut().layer_mut(id).unwrap().raster.as_mut().unwrap().path = Some("https://spectral.example/image.tif".into());
+        assert!(reach(&s, &params).contains(Effect::Network));
+        assert!(!reach(&s, &params).contains(Effect::Files));
+        s.run("layer.template", &json!({"template":"polygons","name":"zone"})).unwrap();
+        let mut zone = params;
+        zone["zone"] = json!("zone");
+        assert!(reach(&s, &zone).contains(Effect::Network));
+        s.map_mut().layer_mut(id).unwrap().raster.as_mut().unwrap().in_place = false;
+        assert!(!reach(&s, &json!({"layer":"pixel","lon":10.5,"lat":45.5})).contains(Effect::Network));
     }
 
     #[test]

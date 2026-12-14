@@ -1,29 +1,22 @@
-//! The projection form, in the two places it shows: inline in the map's coordinate system dialog
-//! (the main way in), and as a window for defining a system from nothing.
+//! The projection form, in the two places it shows: inline in the coordinate systems window while
+//! it chooses the map's own system (the main way in), and as a window for defining a system from
+//! nothing.
 //!
-//! Drop in as `crates/ui-egui/src/projform.rs`, add `mod projform;` to `crates/ui-egui/src/lib.rs`.
 //! The model lives in `crates/map/src/proj_form.rs` (`rustgis_map::proj_form`), so this file only
 //! draws and writes back.
 //!
-//! * [`inline`] is called from `dialogs.rs::coordinate_system` right after `preset_fields`:
+//! * [`inline`] is called from `crsexplorer.rs::right`, after `preset_fields`, for the system
+//!   chosen (an EPSG code or a definition, never a preset): a value changed gives the definition
+//!   back, which becomes the choice.
 //!
-//!   ```ignore
-//!   preset_fields(app, ui);
-//!   crate::projform::inline(app, ui, &t);
-//!   crs_details(ui, &app.dialogs.text, &current, t);
-//!   ```
+//! * [`dialog`] is opened by the window's `Define…` button, for a system that isn't based on
+//!   anything in the catalog: its Use gives the definition back the same way.
 //!
-//! * [`dialog`] is opened by the `Define…` button under the coordinate system list, for a system
-//!   that isn't based on anything in the catalog.
-//!
-//! Nothing here needs `Projection::from_code` to accept `+proj=` yet: an EPSG code is read through
-//! `lookup`, which already returns its PROJ text. What needs that change is pressing Apply, which
-//! runs `map.projection` with the definition this file writes into `app.dialogs.text`.
+//! Pressing Apply there runs `map.projection` with the definition this file wrote into the choice.
 
 use egui::{RichText, Ui};
 use rustgis_engine::map::proj_form::{Datum, Method, Param, ProjForm};
 
-use crate::RustGisApp;
 use crate::theme::Tokens;
 
 /// The system a definition came from, so an edit of an EPSG code knows which zone grid it counted
@@ -178,22 +171,28 @@ pub fn definition_line(ui: &mut Ui, form: &ProjForm, t: &Tokens) {
     .on_hover_text(def);
 }
 
-/// The form, inline in the map's coordinate system dialog: shown for whatever the list selects
-/// that isn't a preset. Returns whether it drew anything.
+/// The form, inline in the coordinate systems window while it chooses the map's own system
+/// ([`crate::crsexplorer`]): shown for whatever is chosen that isn't a preset. The definition to
+/// choose in place of `chosen` once a value changed; `None` while nothing did, and when it drew
+/// nothing.
 ///
-/// A change writes the definition straight into `app.dialogs.text`, so the details beside it, the
-/// Apply button's own check (`from_code(chosen)`) and the map all follow without a second button.
-pub fn inline(app: &mut RustGisApp, ui: &mut Ui, t: &Tokens) -> bool {
-    let Some(mut form) = form_of(&app.dialogs.text) else { return false };
-    ui.separator();
-    ui.label(RichText::new(tl!("Parameters")).size(12.0).strong());
-    // Written back at once: the details below, the Apply button and the map all read one string.
-    if param_grid(ui, &mut form, t, true) {
-        app.dialogs.text = form.definition();
-    }
-    ui.add_space(2.0);
-    definition_line(ui, &form, t);
-    true
+/// A change is written back at once, so the details under it, the Apply button's own check
+/// (`from_code(chosen)`) and the map all follow without a second button.
+pub fn inline(ui: &mut Ui, chosen: &str, t: &Tokens) -> Option<String> {
+    let mut form = form_of(chosen)?;
+    let mut written = None;
+    // Its own ids: drawn under a system's card or alone, a value keeps the widget it is dragged by.
+    ui.push_id("projform_inline", |ui| {
+        ui.separator();
+        ui.label(RichText::new(tl!("Parameters")).size(12.0).strong());
+        // Written back at once: the details below, the Apply button and the map all read one string.
+        if param_grid(ui, &mut form, t, true) {
+            written = Some(form.definition());
+        }
+        ui.add_space(2.0);
+        definition_line(ui, &form, t);
+    });
+    written
 }
 
 /// The window, for defining a system from nothing: `Define…` under the list sets `open`.
@@ -210,7 +209,7 @@ pub enum Action {
     Cancel,
 }
 
-/// Draws the window while `d.open`; the caller stores `Action::Apply`'s text in `app.dialogs.text`.
+/// Draws the window while `d.open`; the caller makes `Action::Apply`'s text the system chosen.
 pub fn dialog(ctx: &egui::Context, d: &mut Dialog, t: &Tokens) -> Action {
     if !d.open {
         return Action::Stay;

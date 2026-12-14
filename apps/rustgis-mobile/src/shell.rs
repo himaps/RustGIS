@@ -195,8 +195,11 @@ impl<P: Phone> App<P> {
             self.app.session.notify(text, true);
         }
         let notices = std::mem::take(&mut *settings_notices());
-        for text in notices {
-            self.app.session.notify(text, true);
+        for notice in notices {
+            match notice {
+                SettingsNotice::Problem(text) => self.app.session.notify(text, true),
+                SettingsNotice::ReadBudgetPending => self.app.session.notify(rustgis_ui_egui::read_budget_save_pending(), false),
+            }
         }
         let Some(phone) = self.phone.clone() else { return };
         // Positions out of sight follow what the interface asks for (a track being recorded).
@@ -675,8 +678,11 @@ fn use_picker<P: Phone + 'static>(
 impl<P: Phone> eframe::App for App<P> {
     /// When the event loop exits, give the recovery writer a short chance to finish the latest
     /// edit. The next launch offers the last complete copy, if one exists.
+    /// Settings left to save are tried once more, as on the desktop, within a shorter wait: the
+    /// phone may end the app soon after. What still isn't saved is logged with why.
     fn on_exit(&mut self) {
         self.app.finish_recovery_copy();
+        self.app.save_prefs_at_exit(std::time::Duration::from_millis(500));
     }
 
     fn logic(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
@@ -719,7 +725,7 @@ impl<P: Phone> eframe::App for App<P> {
                 phone.takes_back(back);
             }
         }
-        // A settings file that couldn't be read or saved in this frame is said in the next one.
+        // Settings notices queued during this frame are shown in the next one.
         if !settings_notices().is_empty() {
             ctx.request_repaint();
         }
@@ -857,7 +863,7 @@ pub fn pushed(dir: Option<PathBuf>, app: &mut RustGisApp) -> Vec<PathBuf> {
     // One project: each one opened would replace the one before it, and nothing would say so.
     let mut projects = 0usize;
     files.retain(|f| {
-        let project = rustgis_engine::project::open_command(&f.display().to_string()) != "layer.addData";
+        let project = matches!(rustgis_engine::project::open_command(&f.display().to_string()), "project.open" | "project.importGeolibre");
         projects += usize::from(project);
         !project || projects == 1
     });
@@ -933,13 +939,110 @@ fn services(settings: bool, secrets: Option<Arc<dyn SecretStore>>) -> rustgis_ui
         let kept: Arc<Mutex<Option<serde_json::Map<String, serde_json::Value>>>> = Arc::default();
         let read = kept.clone();
         services.load_pref = Some(Box::new(move |key: &str| {
+            // A value left to save is newer than the file's: it is what the setting is.
+            if let Some(value) = rustgis_engine::prefs::pending(key) {
+                return Some(value);
+            }
             let mut kept = read.lock().unwrap_or_else(|e| e.into_inner());
             kept.get_or_insert_with(read_settings).get(key).and_then(serde_json::Value::as_str).map(str::to_string)
         }));
+        let reread = kept.clone();
         services.save_pref = Some(Box::new(move |key: &str, value: &str| {
+            use rustgis_engine::prefs::Updated;
             let result = rustgis_engine::prefs::write(key, value);
             *kept.lock().unwrap_or_else(|e| e.into_inner()) = None;
-            settings_saved(result);
+            match result {
+                Ok(Updated::Saved(set_aside)) => settings_saved(Ok(set_aside)),
+                Ok(Updated::Unchanged) => settings_saved(Ok(None)),
+                // A newer RustGIS's setting is never written over: said once for the key.
+                Ok(Updated::Newer) => {
+                    if let Some(notice) = rustgis_engine::prefs::newer_notice_once(key) {
+                        settings_saved(Err(notice));
+                    }
+                }
+                // Busy: left to save, and retried by `retry_prefs` on a later frame.
+                Ok(Updated::Busy) if key == rustgis_engine::READ_BUDGET_KEY => {
+                    settings_notices().push(SettingsNotice::ReadBudgetPending);
+                }
+                Ok(Updated::Busy) => {}
+                Err(error) => settings_saved(Err(error)),
+            }
+        }));
+        // The data sources (and any setting merged with what is stored) go through `update`, as
+        // on the desktop: laid over what another copy stored, never written whole over it.
+        let updated = reread.clone();
+        services.update_pref = Some(Box::new(move |key: &str, value: &mut dyn FnMut(Option<&str>) -> Option<String>| {
+            use rustgis_engine::prefs::Updated;
+            use rustgis_ui_egui::PrefUpdate;
+            let result = rustgis_engine::prefs::update(key, value);
+            *updated.lock().unwrap_or_else(|e| e.into_inner()) = None;
+            match result {
+                Ok(Updated::Saved(set_aside)) => {
+                    settings_saved(Ok(set_aside));
+                    PrefUpdate::Saved
+                }
+                Ok(Updated::Unchanged) => PrefUpdate::Unchanged,
+                Ok(Updated::Busy) => PrefUpdate::Busy,
+                // Never written over; the window says it (once) and stops trying.
+                Ok(Updated::Newer) => {
+                    log::warn!("{}", rustgis_engine::prefs::newer_notice(key));
+                    PrefUpdate::Refused
+                }
+                Err(error) => {
+                    settings_saved(Err(error));
+                    PrefUpdate::Failed
+                }
+            }
+        }));
+        let ready = Arc::new(Mutex::new(Vec::new()));
+        let reload = ready.clone();
+        services.overtaken_prefs = Some(Box::new(move || std::mem::take(&mut *reload.lock().unwrap_or_else(|e| e.into_inner()))));
+        let pending_reload = Mutex::new(Vec::new());
+        services.retry_prefs = Some(Box::new(move |wait: std::time::Duration| {
+            use rustgis_engine::prefs::Retried;
+            let (results, left) = rustgis_engine::prefs::retry_pending(wait);
+            if !results.is_empty() {
+                *reread.lock().unwrap_or_else(|e| e.into_inner()) = None;
+            }
+            let mut overtaken = 0;
+            for result in results {
+                match result {
+                    Retried::Saved(set_aside) => settings_saved(Ok(set_aside)),
+                    Retried::Failed(error) => settings_saved(Err(error)),
+                    // Said once for the pass, with a count (the engine logs each key); the window
+                    // reads them again (`overtaken_prefs`).
+                    Retried::Overtaken(_) => overtaken += 1,
+                }
+            }
+            match overtaken {
+                0 => {}
+                1 => settings_problem(i18n::fmt(
+                    "1 setting changed here wasn't saved: another copy of RustGIS saved it since, so that copy's value is kept.",
+                    &[],
+                )),
+                count => settings_problem(i18n::fmt(
+                    "{count} settings changed here weren't saved: another copy of RustGIS saved them since, so that copy's values are kept.",
+                    &[("count", &count.to_string())],
+                )),
+            }
+            let mut pending = pending_reload.lock().unwrap_or_else(|e| e.into_inner());
+            pending.extend(rustgis_engine::prefs::take_overtaken());
+            if !pending.is_empty() {
+                match rustgis_engine::prefs::read() {
+                    Ok(prefs) => {
+                        *reread.lock().unwrap_or_else(|e| e.into_inner()) = Some(prefs);
+                        ready.lock().unwrap_or_else(|e| e.into_inner()).append(&mut pending);
+                    }
+                    Err(error) => {
+                        settings_saved(Err(error));
+                        return Some(rustgis_ui_egui::PrefsLeft::Failed);
+                    }
+                }
+            }
+            left.map(|why| match why {
+                rustgis_engine::prefs::Left::Busy => rustgis_ui_egui::PrefsLeft::Busy,
+                rustgis_engine::prefs::Left::Failed => rustgis_ui_egui::PrefsLeft::Failed,
+            })
         }));
     }
     services
@@ -947,9 +1050,19 @@ fn services(settings: bool, secrets: Option<Arc<dyn SecretStore>>) -> rustgis_ui
 
 /// What reading or saving the settings came to that the window is still to say (it may not be up
 /// yet when they are first read).
-fn settings_notices() -> std::sync::MutexGuard<'static, Vec<String>> {
-    static NOTICES: Mutex<Vec<String>> = Mutex::new(Vec::new());
+#[derive(Debug, PartialEq)]
+enum SettingsNotice {
+    Problem(String),
+    ReadBudgetPending,
+}
+
+fn settings_notices() -> std::sync::MutexGuard<'static, Vec<SettingsNotice>> {
+    static NOTICES: Mutex<Vec<SettingsNotice>> = Mutex::new(Vec::new());
     NOTICES.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+fn settings_problem(text: String) {
+    settings_notices().push(SettingsNotice::Problem(text));
 }
 
 /// The saved settings, or none when the file can't be read: said once a run.
@@ -958,23 +1071,35 @@ fn read_settings() -> serde_json::Map<String, serde_json::Value> {
     rustgis_engine::prefs::read().unwrap_or_else(|error| {
         if !SAID.swap(true, Ordering::Relaxed) {
             log::warn!("{error}");
-            settings_notices()
-                .push(i18n::fmt("Your settings couldn't be read ({error}), so RustGIS is using its defaults.", &[("error", &error)]));
+            settings_problem(i18n::fmt(
+                "Your settings couldn't be read ({error}), so RustGIS is using its defaults.",
+                &[("error", &error)],
+            ));
         }
         serde_json::Map::new()
     })
 }
 
 /// Says what a save of the settings came to: an unreadable file set aside, or a failure, said
-/// once until a save works again.
+/// once until a save works again. A save made without the shared lock is said once a session,
+/// whatever the save came to.
 fn settings_saved(result: Result<Option<PathBuf>, String>) {
     static LAST_FAILURE: Mutex<Option<String>> = Mutex::new(None);
     let mut last = LAST_FAILURE.lock().unwrap_or_else(|e| e.into_inner());
+    // Saved without the lock (said once a session): two copies can then write over each
+    // other's settings, data sources included. Asked whatever the save came to, as a file
+    // replaced without the lock whose sync then failed is an error.
+    if let Some(why) = rustgis_engine::prefs::unlocked_once() {
+        settings_problem(i18n::fmt(
+            "Settings are saved without a lock ({why}), so two copies of RustGIS open at once can overwrite each other's saved settings, data sources included.",
+            &[("why", &why)],
+        ));
+    }
     match result {
         Ok(set_aside) => {
             *last = None;
             if let Some(path) = set_aside {
-                settings_notices().push(i18n::fmt(
+                settings_problem(i18n::fmt(
                     "Your settings couldn't be read, so RustGIS started new ones. The old settings file was kept as {path}.",
                     &[("path", &path.display().to_string())],
                 ));
@@ -983,7 +1108,7 @@ fn settings_saved(result: Result<Option<PathBuf>, String>) {
         Err(error) => {
             log::warn!("{error}");
             if last.as_deref() != Some(error.as_str()) {
-                settings_notices().push(i18n::fmt("Settings could not be saved reliably ({error}).", &[("error", &error)]));
+                settings_problem(i18n::fmt("Settings could not be saved reliably ({error}).", &[("error", &error)]));
                 *last = Some(error);
             }
         }
@@ -1228,6 +1353,58 @@ mod tests {
         assert!(said[0].text.contains("system's clipboard") && said[0].text.contains("no clipboard"));
     }
 
+    /// With a settings folder, the data sources are saved through `update_pref`, laid over what
+    /// another copy stored, as on the desktop; a dropped change is read again (`overtaken_prefs`).
+    #[test]
+    fn the_phone_lays_its_data_sources_over_what_is_stored() {
+        let with = services(true, None);
+        assert!(with.update_pref.is_some() && with.overtaken_prefs.is_some());
+        let without = services(false, None);
+        assert!(without.update_pref.is_none() && without.overtaken_prefs.is_none());
+    }
+
+    #[test]
+    fn a_busy_read_budget_save_is_shown_on_the_phone() {
+        // A child owns the settings directory and the process-wide settings notices.
+        const CHILD: &str = "RUSTGIS_TEST_PHONE_BUSY_READ_BUDGET_SAVE";
+        if std::env::var_os(CHILD).is_some() {
+            use rustgis_engine::{READ_BUDGET_KEY, data::dirs, prefs};
+            let path = dirs::config_dir().unwrap().join(prefs::FILE);
+            let original = r#"{"whole_read_budget":"v1:256"}"#;
+            std::fs::write(&path, original).unwrap();
+            let lock = std::fs::File::create(path.with_extension("json.lock")).unwrap();
+            lock.try_lock().unwrap();
+            let app = RustGisApp::with_sample().with_services(services(true, None));
+            let mut window = window_on(app, Rc::new(FakePhone::default()));
+            let mark = window.app.session.notice_mark();
+            let result = window.app.run("ui.readBudget", json!({"mib": 512})).unwrap();
+            assert_eq!(result["mib"], 512);
+            window.take_phone_events(&egui::Context::default(), &mut egui::RawInput::default());
+            let said = window.app.session.notices_since(mark);
+            assert_eq!(said.len(), 1, "{said:?}");
+            assert_eq!(said[0].text, rustgis_ui_egui::read_budget_save_pending());
+            assert!(!said[0].error);
+            assert_eq!(std::fs::read_to_string(&path).unwrap(), original);
+            drop(lock);
+
+            let hooks = services(true, None);
+            assert!(hooks.retry_prefs.unwrap()(std::time::Duration::ZERO).is_none());
+            assert_eq!(prefs::read().unwrap()[READ_BUDGET_KEY], "v1:512");
+            return;
+        }
+        let dir = std::env::temp_dir().join(format!("rustgis-phone-busy-budget-{}", std::process::id()));
+        std::fs::create_dir(&dir).unwrap();
+        let result = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "shell::tests::a_busy_read_budget_save_is_shown_on_the_phone"])
+            .env("RUSTGIS_CONFIG_DIR", &dir)
+            .env(CHILD, "1")
+            .output();
+        std::fs::remove_dir_all(dir).unwrap();
+        let result = result.unwrap();
+        let out = String::from_utf8_lossy(&result.stdout);
+        assert!(result.status.success() && out.contains("1 passed"), "{out}");
+    }
+
     /// A settings save that fails is said once, not on every later save that fails the same way,
     /// and again after one works; a file set aside is said where it went.
     #[test]
@@ -1236,14 +1413,17 @@ mod tests {
         settings_notices().clear();
         settings_saved(Err("no room".into()));
         settings_saved(Err("no room".into()));
-        assert_eq!(std::mem::take(&mut *settings_notices()), vec!["Settings could not be saved reliably (no room).".to_string()]);
+        assert_eq!(
+            std::mem::take(&mut *settings_notices()),
+            [SettingsNotice::Problem("Settings could not be saved reliably (no room).".into())]
+        );
         settings_saved(Ok(None));
         assert!(settings_notices().is_empty());
         settings_saved(Err("no room".into()));
         settings_saved(Ok(Some(PathBuf::from("/data/settings/prefs.json.bad"))));
         let said = std::mem::take(&mut *settings_notices());
         assert_eq!(said.len(), 2, "{said:?}");
-        assert!(said[1].ends_with("kept as /data/settings/prefs.json.bad."), "{said:?}");
+        assert!(matches!(&said[1], SettingsNotice::Problem(text) if text.ends_with("kept as /data/settings/prefs.json.bad.")), "{said:?}");
     }
 
     /// A plugin installed in an earlier run is loaded when the app starts again, and one that

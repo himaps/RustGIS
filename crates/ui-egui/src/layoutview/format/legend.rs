@@ -6,11 +6,12 @@ use super::*;
 use crate::RustGisApp;
 use crate::widgets::Dragged;
 use egui::{Ui, vec2};
-use rustgis_engine::map::Drawn;
 use rustgis_engine::map::layout::{
-    Element, ElementKind, LEGEND_PATCH_HEIGHT_RANGE, LEGEND_PATCH_WIDTH_RANGE, Layout, LegendFit, LegendSizes, MAX_LEGEND_COLUMNS,
+    Element, ElementKind, INK, LEGEND_LEVEL_SIZE, LEGEND_PATCH_HEIGHT_RANGE, LEGEND_PATCH_WIDTH_RANGE, LEGEND_WRAP_RANGE, Layout,
+    LegendFit, LegendLevel, LegendPatchShape, LegendSizes, MAX_LEGEND_COLUMNS,
 };
-use rustgis_engine::render::layout::{class_row_labels, legend_lists, legend_place};
+use rustgis_engine::map::{Drawn, Rgba};
+use rustgis_engine::render::layout::{class_row_labels, legend_lists, legend_place, legend_wrap_room_mm};
 use serde_json::{Value, json};
 use std::collections::HashSet;
 use std::sync::Arc;
@@ -27,12 +28,15 @@ pub(super) fn legend_property_rows(app: &mut RustGisApp, ui: &mut Ui, li: usize,
         column_breaks,
         one_row,
         text_size,
+        styles,
         fit,
         show_layer_names,
         show_counts,
         sizes,
         patch_width,
         patch_height,
+        patch_shape,
+        wrap_width,
         font,
         font_name,
         color,
@@ -114,6 +118,9 @@ pub(super) fn legend_property_rows(app: &mut RustGisApp, ui: &mut Ui, li: usize,
     let current = fit.kept();
     egui::ComboBox::from_id_salt(("legend_fit", id))
         .selected_text(tl!(current.label()))
+        // Cut short at the pane's edge: the value chosen can be longer than the column (#3757).
+        .width(crate::widgets::fit(ui, ui.spacing().combo_width))
+        .truncate()
         .show_ui(ui, |ui| {
             for v in LegendFit::ALL {
                 let adds = matches!(v, LegendFit::AdjustColumns | LegendFit::AdjustColumnsAndSize);
@@ -155,6 +162,8 @@ pub(super) fn legend_property_rows(app: &mut RustGisApp, ui: &mut Ui, li: usize,
     let current = sizes.kept();
     egui::ComboBox::from_id_salt(("legend_sizes", id))
         .selected_text(tl!(current.label()))
+        .width(crate::widgets::fit(ui, ui.spacing().combo_width))
+        .truncate()
         .show_ui(ui, |ui| {
             for v in LegendSizes::ALL {
                 if ui.selectable_label(current == v, tl!(v.label())).clicked() && current != v {
@@ -188,9 +197,85 @@ pub(super) fn legend_property_rows(app: &mut RustGisApp, ui: &mut Ui, li: usize,
             update(app, json!({field: pt}));
         }
     }
-    // Its names' and labels' points; the title, rows and swatches follow (#2581).
-    if let Some(pt) = text_size_row(ui, tl!("Text size"), drag_key("textSize"), *text_size) {
+    let input_label = ui.label(tl!("Area patch"));
+    let current = patch_shape.kept();
+    egui::ComboBox::from_id_salt(("legend_patch_shape", id))
+        .selected_text(tl!(current.label()))
+        .width(crate::widgets::fit(ui, ui.spacing().combo_width))
+        .truncate()
+        .show_ui(ui, |ui| {
+            for v in LegendPatchShape::ALL {
+                if ui.selectable_label(current == v, tl!(v.label())).clicked() && current != v {
+                    update(app, json!({"patchShape": v.code()}));
+                }
+            }
+        })
+        .response
+        .labelled_by(input_label.id)
+        .on_hover_text(tl!("The shape of the patches of polygons, raster classes and layers without geometry"));
+    ui.end_row();
+    // Long names and labels broken into lines (#3854); on, it starts at the room a class label has in
+    // its column, so what runs past the box breaks at once.
+    let input_label = ui.label(tl!("Wrap names"));
+    let mut wrap = wrap_width.is_some();
+    if ui
+        .checkbox(&mut wrap, "")
+        .labelled_by(input_label.id)
+        .on_hover_text(tl!("Break a layer name or class label wider than the wrap width into lines"))
+        .changed()
+    {
+        let room = legend_wrap_room_mm(e.w, drawn_columns(app, li, e), *text_size, *patch_width);
+        let width = if wrap { room.clamp(*LEGEND_WRAP_RANGE.start(), *LEGEND_WRAP_RANGE.end()) } else { 0.0 };
+        update(app, json!({"wrapWidth": width}));
+    }
+    ui.end_row();
+    if let Some(current) = *wrap_width {
+        let input_label = ui.label(tl!("Wrap width"));
+        let mut mm = current;
+        let drag = Dragged::lend(ui, drag_key("wrapWidth"), &mut mm);
+        let r = ui
+            .add(
+                egui::DragValue::new(&mut mm).update_while_editing(false).range(LEGEND_WRAP_RANGE).speed(0.5).max_decimals(1).suffix(" mm"),
+            )
+            .labelled_by(input_label.id)
+            .on_hover_text(tl!("How wide a name or label may be before it is broken into lines"));
+        if drag.settled(ui, &r, &mut mm) && (mm - current).abs() > 1e-6 {
+            update(app, json!({"wrapWidth": mm}));
+        }
+        ui.end_row();
+    }
+    // Its layer names' points; the labels, title, rows and swatches follow (#2581, #4210).
+    let hint = tl!("The size of the layer names. Class labels and the subtitle are drawn at 17/18 of it");
+    if let Some(pt) = points_row(ui, tl!("Text size"), drag_key("textSize"), *text_size, LAYOUT_TEXT_SIZE, Some(hint)) {
         update(app, json!({"textSize": pt}));
+    }
+    // Each level of its texts over that size (#3676).
+    let ink = e.kind.ink().unwrap_or(INK);
+    let levels = [
+        LevelRow {
+            level: styles.title,
+            caption: tl!("Title style"),
+            keys: ["titleSizeFactor", "titleBold", "titleColor"],
+            names: [tl!("Title size"), tl!("Title weight"), tl!("Title in the legend's ink"), tl!("Title color")],
+            usual: tl!("Usual: bold"),
+        },
+        LevelRow {
+            level: styles.layer,
+            caption: tl!("Layer name style"),
+            keys: ["layerNameSizeFactor", "layerNameBold", "layerNameColor"],
+            names: [tl!("Layer name size"), tl!("Layer name weight"), tl!("Layer name in the legend's ink"), tl!("Layer name color")],
+            usual: tl!("Usual: bold over classes, regular for a layer drawn in one symbol"),
+        },
+        LevelRow {
+            level: styles.label,
+            caption: tl!("Label style"),
+            keys: ["labelSizeFactor", "labelBold", "labelColor"],
+            names: [tl!("Label size"), tl!("Label weight"), tl!("Label in the legend's ink"), tl!("Label color")],
+            usual: tl!("Usual: regular"),
+        },
+    ];
+    for row in levels {
+        level_row(app, ui, id, drag_key(row.keys[0]), ink, row, update);
     }
     // The font of all its texts, chosen as a text's is.
     let (mut family, mut named) = (*font, font_name.clone());
@@ -203,6 +288,95 @@ pub(super) fn legend_property_rows(app: &mut RustGisApp, ui: &mut Ui, li: usize,
         update(app, change);
     }
     crate::textform::halo_rows(app, ui, egui::Id::unique(("legend_halo", id)), halo, color.unwrap_or(INK), update);
+}
+
+/// One level of a legend's texts as its Format row shows it.
+struct LevelRow {
+    level: LegendLevel,
+    caption: &'static str,
+    /// The command's keys for its size, weight and colour.
+    keys: [&'static str; 3],
+    /// What its size, weight, ink check and colour button are called.
+    names: [&'static str; 4],
+    /// What its weight is while left usual.
+    usual: &'static str,
+}
+
+/// A level's row: its size in percent of its usual one, its weight, and the legend's ink (`ink`)
+/// or a colour of its own.
+fn level_row(
+    app: &mut RustGisApp,
+    ui: &mut Ui,
+    id: u32,
+    drag_key: egui::Id,
+    ink: Rgba,
+    row: LevelRow,
+    update: &dyn Fn(&mut RustGisApp, Value),
+) {
+    let LevelRow { level, caption, keys: [size_key, bold_key, color_key], names: [size_name, bold_name, ink_name, color_name], usual } =
+        row;
+    ui.label(caption);
+    // The size and weight, then a line each for the check and the colour button: all beside each
+    // other don't fit the pane's width. The weight goes under the size where those two don't either
+    // (#3757); the block around the wrapped row gives its grid row the height of both lines.
+    ui.vertical(|ui| {
+        ui.horizontal_wrapped(|ui| {
+            let current = level.size.unwrap_or(1.0) * 100.0;
+            let mut percent = current;
+            let drag = Dragged::lend(ui, drag_key, &mut percent);
+            let range = LEGEND_LEVEL_SIZE.start() * 100.0..=LEGEND_LEVEL_SIZE.end() * 100.0;
+            let r = ui.add(egui::DragValue::new(&mut percent).update_while_editing(false).range(range).max_decimals(1).suffix(" %"));
+            r.widget_info(|| egui::WidgetInfo { label: Some(size_name.into()), ..egui::WidgetInfo::drag_value(ui.is_enabled(), percent) });
+            let r = r.on_hover_text(tl!("How large the level is drawn, in percent of its usual size"));
+            if drag.settled(ui, &r, &mut percent) && (percent - current).abs() > 1e-6 {
+                // To the decimal the box shows: 53.3 / 100 would be saved as 0.5329999999999999.
+                update(app, json!({size_key: (percent * 10.0).round() / 1000.0}));
+            }
+            // Unset, a layer's name is bold over classes and regular for one symbol: neither check state.
+            let weights = [(None, tl!("Usual")), (Some(true), tl!("Bold")), (Some(false), tl!("Regular"))];
+            let shown = weights.iter().find(|(bold, _)| *bold == level.bold).map_or("", |(_, name)| name);
+            let r = egui::ComboBox::from_id_salt(("legend_weight", id, bold_key))
+                .selected_text(shown)
+                .width(64.0)
+                // Whole on the line it lands on, not broken inside the box.
+                .wrap_mode(egui::TextWrapMode::Extend)
+                .show_ui(ui, |ui| {
+                    for (bold, name) in weights {
+                        if ui.selectable_label(level.bold == bold, name).clicked() && level.bold != bold {
+                            update(app, json!({bold_key: bold}));
+                        }
+                    }
+                })
+                .response;
+            r.widget_info(|| egui::WidgetInfo {
+                current_text_value: Some(shown.into()),
+                ..egui::WidgetInfo::labeled(egui::Role::ComboBox, ui.is_enabled(), bold_name)
+            });
+            r.on_hover_text(usual);
+        });
+        ui.horizontal(|ui| {
+            let mut follows = level.color.is_none();
+            let r = ui.checkbox(&mut follows, tl!("Legend ink"));
+            r.widget_info(|| egui::WidgetInfo::selected(egui::Role::CheckBox, ui.is_enabled(), follows, ink_name));
+            let r = r.on_hover_text(tl!(
+                "Unticked, the level keeps a colour of its own, starting at the legend's ink: a later change of that ink doesn't change it"
+            ));
+            if r.changed() {
+                // Unticked, it starts at the legend's ink, so the page only changes once one is picked.
+                update(app, json!({color_key: (!follows).then(|| ink.hex())}));
+            }
+        });
+        if let Some(color) = level.color {
+            let mut c = crate::theme::c32(color);
+            let r = crate::widgets::color_button(ui, &mut c);
+            r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, ui.is_enabled(), color_name));
+            if r.changed() {
+                crate::widgets::one_step_per_press(app, &r);
+                update(app, json!({color_key: crate::theme::rgba(c).hex()}));
+            }
+        }
+    });
+    ui.end_row();
 }
 
 /// The share of a label box's row its caption takes.
@@ -226,6 +400,28 @@ fn label_box(app: &mut RustGisApp, ui: &mut Ui, key: &DraftKey, current: &str, h
         app.layout.typing.insert(key.clone(), buf);
     }
     None
+}
+
+/// How many columns a legend's rows are drawn in, as far as its settings say: one for each class in
+/// one row (#3487, which has no limit), one more than its column breaks (#3445) else, its `columns`
+/// otherwise. Counted over every class a layer can list, so with some left out it is more than are
+/// drawn and the room per column less. A fit that adds columns (adjust columns, or columns and
+/// size) picks its own count when it is drawn, which this doesn't know: the start is then wider
+/// than the room its columns have.
+fn drawn_columns(app: &RustGisApp, li: usize, e: &Element) -> usize {
+    let ElementKind::Legend { frame, exclude, one_row, column_breaks, columns, .. } = &e.kind else { return 1 };
+    if *one_row {
+        let map = app.session.project.layouts.get(li).and_then(|l| l.element(*frame)).and_then(|f| match &f.kind {
+            ElementKind::MapFrame { map, .. } => app.session.project.maps.iter().find(|m| m.name.eq_ignore_ascii_case(map)),
+            _ => None,
+        });
+        let Some(map) = map else { return *columns };
+        let left_out = |name: &str| exclude.iter().any(|x| x.eq_ignore_ascii_case(name));
+        let layers = map.layers.iter().filter(|l| legend_lists(l) && !left_out(&l.name)).map(|l| class_row_labels(l).len().max(1));
+        let tiles = map.tiles.iter().filter(|t| !t.legends.is_empty() && !left_out(&t.name)).map(|_| 1);
+        return layers.chain(tiles).sum::<usize>().max(1);
+    }
+    if column_breaks.is_empty() { *columns } else { (column_breaks.len() + 1).min(MAX_LEGEND_COLUMNS) }
 }
 
 /// The layers a legend lists, below the grid.
@@ -341,6 +537,11 @@ pub(super) fn legend_layers(
                     .filter(|l| l.name.eq_ignore_ascii_case(n))
                     .flat_map(class_row_labels)
                     .collect();
+                // The classes it leaves out (#3735), each a box unticked beside its label.
+                let hidden: Vec<&String> = match &e.kind {
+                    ElementKind::Legend { hidden_classes, .. } => hidden_classes.of(n).into_iter().flatten().collect(),
+                    _ => Vec::new(),
+                };
                 let mut entry = |ui: &mut Ui, class: Option<&str>, hint: &str, name: String| {
                     let field = Field::Label { layer: layer.clone(), class: class.map(Arc::from) };
                     let current = legend_text(&e.kind, n, class);
@@ -352,6 +553,19 @@ pub(super) fn legend_layers(
                         let column = vec2(ui.available_width() * CAPTION_WIDTH, ui.spacing().interact_size.y);
                         ui.allocate_ui_with_layout(column, egui::Layout::left_to_right(egui::Align::Center), |ui| {
                             ui.set_min_width(column.x);
+                            if let Some(class) = class {
+                                let mut listed = !hidden.iter().any(|h| *h == class);
+                                let tick = ui.checkbox(&mut listed, "").on_hover_text(tl!("List this class in the legend"));
+                                let named = crate::i18n::fmt("List {class} of {name}", &[("class", class), ("name", n.as_str())]);
+                                tick.widget_info(|| egui::WidgetInfo::selected(egui::Role::CheckBox, true, listed, &named));
+                                if tick.changed() {
+                                    let mut next: Vec<&str> = hidden.iter().map(|h| h.as_str()).filter(|h| *h != class).collect();
+                                    if !listed {
+                                        next.push(class);
+                                    }
+                                    texts.push(json!({"hiddenClasses": {&*layer: next}}));
+                                }
+                            }
                             ui.add(egui::Label::new(class.unwrap_or(tl!("Label"))).truncate());
                         });
                         if let Some(text) = label_box(app, ui, &key, &current, hint, &name) {

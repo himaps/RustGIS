@@ -24,8 +24,8 @@ pub(crate) use review::land_left;
 use review::{Preview, drop_stale_preview, review_step};
 use rustgis_engine::Session;
 use rustgis_engine::cmd::layout::{
-    MAX_PUBLICATION_LINES, MAX_PUBLICATION_TEXT, PUBLICATION_HEADINGS, PUBLICATION_MAX_PANEL_LABEL, PUBLICATION_MAX_PANELS,
-    PUBLICATION_MOSAIC, PUBLICATION_PROFILES, publication_default_reference, publication_style_accent,
+    MAX_PUBLICATION_LINES, MAX_PUBLICATION_TEXT, PUBLICATION_MAX_PANEL_LABEL, PUBLICATION_MAX_PANELS, PUBLICATION_MOSAIC,
+    PUBLICATION_PROFILES, SheetLanguage, publication_style_accent,
 };
 use rustgis_engine::geom::Extent;
 use rustgis_engine::map::Map;
@@ -123,6 +123,8 @@ pub struct Draft {
     /// The layout's name; empty leaves it to the command.
     pub name: String,
     pub style: String,
+    /// A deliberate style choice survives changing between paper and slide sizes.
+    pub style_chosen: bool,
     /// A mosaic sheet's detail maps, from 1 to [`PUBLICATION_MAX_PANELS`]; sent only with the mosaic style.
     pub panels: Vec<PanelDraft>,
     /// The identity the next panel added takes ([`PanelDraft::id`]).
@@ -184,6 +186,7 @@ impl Draft {
             coords: None,
             name: String::new(),
             style: "classic".into(),
+            style_chosen: false,
             panels: vec![PanelDraft::from_view(s, 0)],
             next_panel: 1,
             title: s.map().name.clone(),
@@ -269,10 +272,14 @@ impl Draft {
     /// `layout.publication`'s parameters: the fields set; one left empty is left to the command's
     /// default, but for the title, which empty means none.
     pub fn params(&self) -> Value {
-        let profile = match (self.figure(), self.orientation) {
-            (true, _) | (false, Orientation::Auto) => self.size.clone(),
-            (false, Orientation::Portrait) => format!("{}-portrait", self.size),
-            (false, Orientation::Landscape) => format!("{}-landscape", self.size),
+        let profile = if rustgis_engine::map::layout::is_slide_page(&self.size) {
+            self.size.clone()
+        } else {
+            match (self.figure(), self.orientation) {
+                (true, _) | (false, Orientation::Auto) => self.size.clone(),
+                (false, Orientation::Portrait) => format!("{}-portrait", self.size),
+                (false, Orientation::Landscape) => format!("{}-landscape", self.size),
+            }
         };
         let mut p = json!({"profile": profile});
         if let Some(arrangement) = self.arrangement.value() {
@@ -280,6 +287,11 @@ impl Draft {
         }
         if !self.name.trim().is_empty() {
             p["name"] = json!(self.name.trim());
+        }
+        // The sheet's own words in the interface's language, when a sheet is written in it (#3740).
+        let language = sheet_language();
+        if language != SheetLanguage::ENGLISH {
+            p["language"] = json!(language.code);
         }
         let reference: Vec<&str> = lines(&self.reference).collect();
         if self.no_reference || !reference.is_empty() {
@@ -335,7 +347,7 @@ impl Draft {
         let given = |i: usize| self.left_out(Field::Heading(i)).is_none() && !self.headings[i].trim().is_empty();
         let Some(last) = (0..self.headings.len()).rev().find(|&i| given(i)) else { return Vec::new() };
         (0..=last)
-            .map(|i| if given(i) { self.headings[i].trim() } else { PUBLICATION_HEADINGS.get(i).copied().unwrap_or_default() })
+            .map(|i| if given(i) { self.headings[i].trim() } else { sheet_language().headings.get(i).copied().unwrap_or_default() })
             .collect()
     }
 
@@ -520,11 +532,21 @@ fn style_accent(style: &str, fallback: egui::Color32) -> egui::Color32 {
     publication_style_accent(style).map_or(fallback, |c| egui::Color32::from_rgb(c.r(), c.g(), c.b()))
 }
 
+/// The language a sheet made here writes its own words in (#3740): the interface's when a sheet
+/// is written in it, else English. Its headings, reference and decimal mark are the defaults shown.
+pub(crate) fn sheet_language() -> SheetLanguage {
+    SheetLanguage::of(i18n::current().code()).unwrap_or(SheetLanguage::ENGLISH)
+}
+
 /// How the wizard names the credit line `layout.publication` writes when none is given: kept as a
 /// literal here so catalog extraction sees it, and verified against the engine's
 /// `PUBLICATION_DEFAULT_CREDIT` in tests.
 fn default_credit() -> String {
-    i18n::fmt("Made with RustGIS · {date}", &[("date", tl_raw!("today's date"))])
+    // The sheet writes its own language's credit (#3740): shown as it will be drawn.
+    match sheet_language() {
+        l if l == SheetLanguage::ENGLISH => i18n::fmt("Made with RustGIS · {date}", &[("date", tl_raw!("today's date"))]),
+        l => l.credit.replace("{date}", tl_raw!("today's date")),
+    }
 }
 
 /// A field's width beside its label: 260 points, or what the row leaves once a longer label
@@ -604,6 +626,7 @@ pub fn show(app: &mut RustGisApp, ctx: &egui::Context) {
     if !d.title_typed {
         d.title.clone_from(&app.session.map().name);
     }
+    d.elements.follow_language();
     drop_stale_preview(&app.session, &mut d);
     let t = Tokens::get(ctx);
     let (mut open, mut close, mut create) = (true, false, false);

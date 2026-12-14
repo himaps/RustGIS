@@ -12,7 +12,7 @@ use std::fmt::Write as _;
 
 use rustgis_data::capped::Limit;
 use rustgis_map::Map;
-use rustgis_map::layout::{ElementKind, FontFamily, Layout, LineHead, PT_PER_MM, TextAlign, frame_camera};
+use rustgis_map::layout::{ElementKind, FontFamily, Layout, LineHead, PT_PER_MM, TextAlign, TextFill, frame_camera};
 
 use crate::layout::{MAX_PIXELS, PageInfo, expand, page_geometry, record_element, render_element};
 
@@ -33,6 +33,8 @@ pub fn layout_svg_within(
     limit: &Limit,
 ) -> Result<(String, Vec<(u32, String)>), String> {
     let _budget = crate::layout::legend_budget();
+    let placed = crate::layout::with_anchors(layout, maps);
+    let layout = placed.as_ref().unwrap_or(layout);
     let revisions = crate::layout::archive_revisions(layout, maps);
     let mut source_error = None;
     let result = layout_svg_inner(layout, maps, dpi, info, limit, &mut source_error);
@@ -113,10 +115,19 @@ fn elements(
         // Stopped here, before the next element is drawn, once the document has passed its limit.
         defs.fits(s.len())?;
         let _ = writeln!(s, r#"<g id="element-{}" inkscape:label="{}" inkscape:groupmode="layer">"#, e.id, esc(&e.name));
-        // Its background first, as a shape of its own (#2257): the content drawn as a picture
+        // Its soft shadow first (#3458), under its background and itself: a picture, worked out
+        // at the page's resolution up to 300 dpi, as a PDF page keeps it.
+        shadow(&mut s, layout, e, dpi, defs)?;
+        // Its background next, as a shape of its own (#2257): the content drawn as a picture
         // below leaves it out (`draw_page` draws backgrounds only on the whole page).
-        background(&mut s, e);
+        background(&mut s, (layout, &*maps), e, ppp * PT_PER_MM);
         let (x, y, w, h) = (e.x, e.y, e.w, e.h);
+        // Turned about its box's centre: what is written below, or its picture, is upright. A
+        // text writes its own turn.
+        let turned = crate::layout::turn_of(e);
+        if let Some(degrees) = turned {
+            let _ = writeln!(s, r#"<g transform="rotate({} {} {})">"#, num(degrees), num(x + w / 2.0), num(y + h / 2.0));
+        }
         match &e.kind {
             ElementKind::Text {
                 text: t,
@@ -134,6 +145,8 @@ fn elements(
                 line_spacing,
                 case,
                 halo,
+                outline,
+                fill,
             } => {
                 let first = layout.first_frame().and_then(|id| layout.element(id)).and_then(|f| match &f.kind {
                     ElementKind::MapFrame { map, center, scale, bearing, pitch, .. } => {
@@ -217,7 +230,43 @@ fn elements(
                     element(&mut s, &stroked);
                     s.push_str("</g>\n");
                 }
-                element(&mut s, &paint("fill", *color));
+                // Its outline (#3459): the text's own stroke, over its fill or alone, as a PDF writes
+                // it, its width in points as the size is. Hatched letters are filled with a
+                // pattern of lines in the text's colour, at its angle, spacing and width.
+                let mut painted = match fill.kept() {
+                    TextFill::Hatch(hatch) => {
+                        let (spacing, width) = hatch.drawn(*size);
+                        let mm = |pt: f64| pt * 1.33 / PT_PER_MM;
+                        let (spacing, width) = (mm(spacing), mm(width));
+                        // A band `width` tall in each tile `spacing` tall, turned to the angle
+                        // (counter-clockwise, as SVG's `rotate` turns clockwise on a page whose y runs
+                        // down).
+                        let _ = writeln!(
+                            s,
+                            r#"<defs><pattern id="hatch-{}" patternUnits="userSpaceOnUse" width="{}" height="{}" patternTransform="rotate({})"><rect y="{}" width="{}" height="{}"{}/></pattern></defs>"#,
+                            e.id,
+                            num(spacing),
+                            num(spacing),
+                            num(-hatch.angle),
+                            num((spacing - width) / 2.0),
+                            num(spacing),
+                            num(width),
+                            paint("fill", *color)
+                        );
+                        format!(r#" fill="url(#hatch-{})""#, e.id)
+                    }
+                    TextFill::None if outline.is_some() => r#" fill="none""#.to_string(),
+                    _ => paint("fill", *color),
+                };
+                if let Some(o) = outline.map(|o| o.in_range()) {
+                    let _ = write!(
+                        painted,
+                        r#"{} stroke-width="{}" stroke-linejoin="round""#,
+                        paint("stroke", o.color),
+                        num(o.width * 1.33 / PT_PER_MM)
+                    );
+                }
+                element(&mut s, &painted);
             }
             ElementKind::Rectangle { fill, outline, width, radius, dash } => {
                 let rx = radius.clamp(0.0, w.min(h) / 2.0);
@@ -264,6 +313,9 @@ fn elements(
                         let (_, _, items) = drawing.finish();
                         vectors::items(&mut s, defs, &items)?;
                         s.push_str("</g>\n");
+                        if turned.is_some() {
+                            s.push_str("</g>\n");
+                        }
                         s.push_str("</g>\n");
                         continue;
                     }
@@ -274,6 +326,9 @@ fn elements(
                 s.push_str(&place);
                 as_pictures.push(e.id);
             }
+        }
+        if turned.is_some() {
+            s.push_str("</g>\n");
         }
         s.push_str("</g>\n");
     }
@@ -320,13 +375,18 @@ fn written_as_svg(e: &rustgis_map::layout::Element) -> bool {
 /// together they would take more than twice the pixels of the page (surrounds usually sit on a map
 /// frame), in which case all of them are drawn at the resolution that fits, so many large frames
 /// don't grow the SVG without bound.
-fn picture_dpi(layout: &Layout, dpi: f64, drawn: impl Fn(&rustgis_map::layout::Element) -> bool) -> f64 {
+pub(crate) fn picture_dpi(layout: &Layout, dpi: f64, drawn: impl Fn(&rustgis_map::layout::Element) -> bool) -> f64 {
     let on_page = |start: f64, len: f64, page: f64| ((start + len).min(page) - start.max(0.0)).max(0.0);
     let area: f64 = layout
         .elements
         .iter()
         .filter(|e| e.visible && drawn(e))
-        .map(|e| on_page(e.x, e.w, layout.width) * on_page(e.y, e.h, layout.height))
+        .map(|e| match crate::layout::turn_of(e) {
+            // A turned element on the page is drawn whole (`render_element`); one off it, not at all.
+            Some(_) if crate::layout::inks_page(layout, e) => e.w * e.h,
+            Some(_) => 0.0,
+            None => on_page(e.x, e.w, layout.width) * on_page(e.y, e.h, layout.height),
+        })
         .sum();
     let k = page_geometry(layout, dpi).2;
     let fit = (2.0 * MAX_PIXELS / (area * k * k)).sqrt();
@@ -387,11 +447,46 @@ fn stroke(color: rustgis_map::Rgba, width: f64, dash: Option<&rustgis_map::symbo
     }
 }
 
+/// An element's soft shadow (#3458) as an `<image>` on the page, in millimetres: the picture
+/// [`crate::layout::element_shadow`] casts, turned with a turned element, worked out at the page's
+/// resolution at `dpi`, up to [`crate::layout::SHADOW_RECORDED_K`]. Nothing when it has none; past
+/// what memory allows it is left out, and that is said. `None` once the document passes its limit.
+fn shadow(s: &mut String, layout: &Layout, e: &rustgis_map::layout::Element, dpi: f64, defs: &vectors::Defs) -> Option<()> {
+    if !e.shadow.is_some_and(|_| e.kind.casts_shadow()) {
+        return Some(());
+    }
+    let (w, h, k) = page_geometry(layout, dpi);
+    let sk = k.min(crate::layout::SHADOW_RECORDED_K);
+    let page = tiny_skia::IntRect::from_xywh(0, 0, w, h)?;
+    match crate::layout::element_shadow(e, sk, (page, k)) {
+        crate::shadow::Cast::Shadow { pixmap, x, y } => {
+            let png = defs.picture_base64(&pixmap, s.len())?;
+            let _ = writeln!(
+                s,
+                r#"<image x="{}" y="{}" width="{}" height="{}" preserveAspectRatio="none" xlink:href="data:image/png;base64,{}"/>"#,
+                num(f64::from(x) / sk),
+                num(f64::from(y) / sk),
+                num(f64::from(pixmap.width()) / sk),
+                num(f64::from(pixmap.height()) / sk),
+                png
+            );
+        }
+        crate::shadow::Cast::Nothing => {}
+        crate::shadow::Cast::NoMemory => {
+            let name = if e.name.trim().is_empty() { e.kind.code() } else { &e.name };
+            crate::approximations::element_shadow_left_out(format!("layout {:?}, {name} ({})", layout.name, e.id));
+        }
+    }
+    Some(())
+}
+
 /// An element's background (#2257) as a `<rect>`: its box grown by the padding, its corners
 /// rounded as the page rounds them (at most half the shorter side), turned with a turned text.
-fn background(s: &mut String, e: &rustgis_map::layout::Element) {
+/// A scale bar's follows what it draws, measured at `k` pixels a millimetre as the page draws it
+/// ([`crate::layout::drawn_background_box`]).
+fn background(s: &mut String, (layout, maps): (&Layout, &[Map]), e: &rustgis_map::layout::Element, k: f64) {
     let Some(b) = e.background else { return };
-    let (x, y, w, h) = e.background_box();
+    let (x, y, w, h) = crate::layout::drawn_background_box(layout, maps, e, k);
     let _ = write!(
         s,
         r#"<rect x="{}" y="{}" width="{}" height="{}" rx="{}"{}{}"#,
@@ -545,11 +640,14 @@ mod tests {
                 fit: rustgis_map::layout::LegendFit::Manual,
                 show_layer_names: rustgis_map::layout::LayerNames::Shown,
                 class_labels: Default::default(),
+                hidden_classes: Default::default(),
                 show_counts: Default::default(),
                 subtitle: Default::default(),
                 sizes: Default::default(),
                 patch_width: rustgis_map::layout::LEGEND_PATCH_WIDTH_PT,
                 patch_height: rustgis_map::layout::LEGEND_PATCH_HEIGHT_PT,
+                patch_shape: Default::default(),
+                wrap_width: None,
                 font: Default::default(),
                 font_name: None,
                 styles: Default::default(),
@@ -602,11 +700,14 @@ mod tests {
                 fit: rustgis_map::layout::LegendFit::Manual,
                 show_layer_names: rustgis_map::layout::LayerNames::Shown,
                 class_labels: Default::default(),
+                hidden_classes: Default::default(),
                 show_counts: Default::default(),
                 subtitle: Default::default(),
                 sizes: Default::default(),
                 patch_width: rustgis_map::layout::LEGEND_PATCH_WIDTH_PT,
                 patch_height: rustgis_map::layout::LEGEND_PATCH_HEIGHT_PT,
+                patch_shape: Default::default(),
+                wrap_width: None,
                 font: Default::default(),
                 font_name: None,
                 styles: Default::default(),
@@ -1299,5 +1400,33 @@ mod tests {
         let mut wrong = crate::layout::pin_mismatches("SVG", &svg, &PINNED_PICTURE_SVG);
         wrong.extend(crate::layout::pin_mismatches("PDF", &pdf, &PINNED_PICTURE_PDF));
         assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+    }
+
+    /// Two layouts drawn in one export (a report) say their SVG arrows are pictures in one notice
+    /// that counts them and names each with its layout, though the arrows share an id.
+    #[test]
+    fn two_layouts_with_svg_arrows_of_one_id_say_they_are_pictures_in_one_notice() {
+        let svg: std::sync::Arc<str> =
+            r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10"><path d="M5 0 L10 9 L0 9 Z"/></svg>"#.into();
+        let mut layouts = Vec::new();
+        for name in ["First", "Second"] {
+            let (mut layout, maps, frame) = page();
+            layout.name = name.to_string();
+            let mut arrow = ElementKind::north_arrow(frame);
+            if let ElementKind::NorthArrow { svg: slot, .. } = &mut arrow {
+                *slot = Some(svg.clone());
+            }
+            layout.add("N", (10.0, 10.0, 20.0, 30.0), arrow);
+            layouts.push((layout, maps));
+        }
+        let ((), said) = crate::shadows_said(|| {
+            for (layout, maps) in &mut layouts {
+                layout_svg(layout, maps, 72.0, &PageInfo::default()).unwrap();
+            }
+        });
+        let texts: Vec<&str> = said.notices.iter().map(|n| n.text.as_str()).filter(|t| t.contains("as a picture")).collect();
+        assert_eq!(texts.len(), 1, "{texts:?}");
+        assert!(texts[0].starts_with("2 north-arrow SVG(s)"), "{texts:?}");
+        assert!(texts[0].contains("in layout 'First'") && texts[0].contains("in layout 'Second'"), "{texts:?}");
     }
 }

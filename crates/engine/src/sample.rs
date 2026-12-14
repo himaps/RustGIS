@@ -11,12 +11,30 @@ pub use rustgis_render::sample_data::{
     CITIES, COUNTRIES, COUNTRIES_CHN, LAKES, RIVERS, View, Worldview, countries, dataset, set_view, text, view, worldview,
 };
 
+/// Whether [`system_worldview`] gives China's view, the default: on unless a test turns it off.
+/// The engine's unit tests give China's view without asking (their samples are written for it);
+/// its integration tests, which link the library as it ships, turn this off with
+/// [`detect_worldview`] and get the world view, as upstream's are written for. Nothing is ever
+/// downloaded: both views are built in.
+static DETECT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(!cfg!(test));
+
+/// Turns giving China's view on or off, for the engine's integration tests, which call it before
+/// their first session: off, they get the world view unless `RUSTGIS_WORLDVIEW` names another,
+/// which always comes first.
+#[doc(hidden)]
+pub fn detect_worldview(on: bool) {
+    DETECT.store(on, std::sync::atomic::Ordering::Relaxed);
+}
+
 /// The worldview this system calls for: `RUSTGIS_WORLDVIEW` (a view's code, `chn` or `default`)
-/// when set and known, else China's. Nothing is looked up over the network. Test builds of the
-/// engine don't look at the system.
+/// when set and known, else China's. Nothing is looked up over the network, and nothing is
+/// downloaded: both views are built in. Test builds of the engine don't look at the system.
 pub fn system_worldview() -> Worldview {
     if cfg!(test) {
         return Worldview::CHINA;
+    }
+    if !DETECT.load(std::sync::atomic::Ordering::Relaxed) {
+        return Worldview::WORLD;
     }
     std::env::var("RUSTGIS_WORLDVIEW").ok().and_then(|v| Worldview::from_code(&v)).unwrap_or(Worldview::CHINA)
 }
@@ -84,7 +102,13 @@ pub fn world_project() -> Project {
     // sample session never shares identities with an earlier one.
     if view() == View::CHINA {
         static CHINA_WORLD: std::sync::OnceLock<Project> = std::sync::OnceLock::new();
-        let mut p = CHINA_WORLD.get_or_init(|| build_world_project(COUNTRIES_CHN)).clone();
+        let mut p = CHINA_WORLD
+            .get_or_init(|| {
+                // This bundled project is shared by later sessions, even if its first caller cancels.
+                let _probe = rustgis_data::progress::install(None);
+                build_world_project(COUNTRIES_CHN)
+            })
+            .clone();
         for map in &mut p.maps {
             map.renew_instance_id();
             for layer in &mut map.layers {

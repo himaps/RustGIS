@@ -81,6 +81,10 @@ downloaded again when the map needs them, so offline they stay blank until there
 **Capture** adds features to one of the map's point, line or polygon layers. A cross marks the
 middle of the map: move the map under it, then fill in the sheet's fields.
 
+With an in-place elevation surface, **Saving feature…** keeps the fields, photos and drawn
+vertices while heights are read. The draft is frozen until the edit finishes: success clears it,
+and Cancel or a failed save keeps it for another try.
+
 - For a point layer, **Add Point Here** puts the point at the cross.
 - For a line or polygon layer, **Add Vertex Here** places a vertex at the cross. The shape so far
   is drawn over the map. **Undo Vertex** and **Start Over** take vertices back, and **Finish Line**
@@ -102,8 +106,13 @@ The form has a field for each of the layer's attributes, and follows the layer's
 - A field a constraint rule requires is marked with `*`. A feature with it empty is not added, and
   the sheet names the fields to fill in.
 - A field in a contingent value set offers only the values that fit the set's other fields.
-- A date field has a calendar button, with **Today** and, for a date and time, **Now**. Both are
-  in UTC.
+- A date field has a calendar button, with **Today** and, for a date and time, **Now**. On a date
+  field, **Today** sets the phone's date, in its own time zone, and the calendar rings that day.
+  On a date and time it keeps the time: a time without a zone stays as written, and a time with a
+  zone (`Z`, or an offset such as `+09:00`) is written in the phone's offset today, at the time it
+  shows there. On a phone at UTC−03:00 on 10 December, `2026-12-11T01:00:00Z` becomes
+  `2026-12-10T22:00:00-03:00`, the same moment.
+  **Now** fills in the moment in UTC, ending in `Z`.
 
 While you type in a field, the sheet stays above the soft keyboard. Tapping a text or number field
 opens the phone's own text box above the keyboard (Android's, or iOS's on an iPhone or iPad), so
@@ -164,9 +173,13 @@ the map's **Tracks** layer (made if the map has none), named for when it started
 of positions and its length in minutes. Positions less exact than 50 m are left out, and the
 notice says how many.
 
+When an in-place elevation surface is selected, **Saving track…** keeps the recorded positions
+while heights are read. Recording pauses while saving. The track is cleared only when
+the edit succeeds; Cancel or a failed save keeps it for another **Stop** attempt.
+
 Recording goes on while the app is out of sight or the screen is off. Android shows a notice,
 "RustGIS is recording a track"; iOS shows its indicator that an app is using the location. The
-track is kept in memory until it is stopped: if the app is closed or the system ends it, the track
+track is kept in memory until saving succeeds: if the app is closed or the system ends it, the track
 is lost.
 
 ## Offline basemaps

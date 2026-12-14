@@ -14,6 +14,9 @@ change the entered coordinates' meaning.
 The dialog stays open and clears X, Y and Name after success; ++esc++ closes it when
 its fields have focus or no other work owns the key. On the map, Escape still cancels a sketch.
 
+A surface read keeps X, Y and Name in the form while it runs. They clear only after the point
+is added; a failed or cancelled read keeps them for retry.
+
 Points join the selected loaded point layer. Otherwise, a new **Points** layer is created
 in the project using the existing point-layer template and the project's coordinate system;
 a layer read in place must first be loaded to receive edits. A name uses a
@@ -21,9 +24,12 @@ text field named `name` (ignoring case); new Points layers include it. Leave Nam
 an existing layer has no such field. Each addition, including a new layer, is one Undo step.
 The same operation is available through Command Search and `edit.addPoint`, for example:
 `edit.addPoint {"x":14.3,"y":-41.2,"name":"Survey"}`.
+Set `"newLayer":true` to create a Points layer regardless of selection; do not combine it with `layer`. Recorded pending additions that admitted a new layer keep this option when replayed.
 
 **Edit › Create** draws new points, lines and polygons into the layer selected in Layers: click once
-for a point, or click each vertex and double-click to finish a line or polygon (++esc++ cancels).
+for a point, or click each vertex and double-click to finish a line or polygon (++esc++ cancels;
+++backspace++ or ++ctrl+z++ removes the last vertex, a traced edge a point at a time, and Undo works
+as usual once none is left).
 **Delete** (++delete++) removes the selected features across the map's layers. Edit attributes in
 the attribute table (++ctrl+t++): double-click a cell to change it. **Data › Data Design** (and
 **Data › Fields**) adds and deletes fields and calculates a field from an expression; **Calculate
@@ -34,9 +40,28 @@ acres (`ac`) and square miles (`mi2`). An unrecognized `edit.calculateGeometry` 
 the valid unit keys for the chosen property. A feature with a place that can't be given in
 longitude/latitude (one far past where its layer's own system reaches) is left empty, and a notice
 counts them. Every edit is one undo step. Areas, perimeters and lengths measure on the WGS 84
-ellipsoid, the same measure as the network tools and the Measure panel (Spatial Join still measures
-on the sphere). A ring with a full-turn edge, -180° to 180° along a parallel that the ring reaches
-down one meridian and leaves back up the other (a globe-wide band, or a cap closed along the pole),
+ellipsoid, the same measure as the network tools, Spatial Join and the Measure panel. With
+`"epsg"` set to a projected system's code, `edit.calculateGeometry` measures them planar in that
+system instead, as ArcGIS Pro's Area and Perimeter (not their geodesic forms) and QGIS with the
+ellipsoid set to None / Planimetric do: a square with 1000 m sides in SIRGAS 2000 / UTM zone 23S
+gives 100 ha with `"epsg": 31983` and 99.967 ha on the ellipsoid. A geographic code (such as 4326
+or 4674) is refused, as degrees are no length, and so are Web Mercator and the other world
+projections, geocentric systems and codes RustGIS doesn't know. A notice and the result's
+`measured` say when a measure is planar. A feature with a place the system can't hold, a polygon
+whose ring turns the whole parallel from -180° to 180° (a globe-wide band, or a cap closed along a
+parallel; no straight line on a plane), or a line with a step of whole turns (360° or 720°) of longitude away from the
+poles refuses the whole calculation, and nothing is written. A short step across ±180°, a
+polygon's edge along the ±180° meridian written from 180° to -180° (a polygon split there) and an
+edge along a pole are measured as projected; in a projection cut at ±180°, such a seam stretches
+across the map, and the notice below counts it.
+The measure is as true as the system is where the features lie: when a planar value is more than
+2% off the ellipsoid's, as in a UTM zone used far from its meridian, a notice counts those
+features. The dialog's EPSG code is for projected X and Y only, so its
+areas, perimeters and lengths stay on the ellipsoid; `$area`, `$perimeter` and `$length` in
+[expressions](expressions.md) are always on the ellipsoid. X and Y in degrees don't use a code,
+and a notice says so when one is given. A ring with
+a full-turn edge, -180° to 180° along a parallel that the ring reaches down one meridian and leaves
+back up the other (a globe-wide band, or a cap closed along the pole),
 counts that whole parallel, as long as the ring's turns leave it closed around the globe; an edge
 from 180° to -180° anywhere else is a seam along the antimeridian (a polygon split there), so a 1°
 cell written that way is the cell. A ring winding around a pole is measured as the region it traces,
@@ -62,7 +87,9 @@ This is a measurement of the mapped boundary, not a deed acreage or a terrain-su
 
 A State Plane area is measured on that projection's flat grid, so its scale distortion and units
 (often US survey square feet rather than international ones) make it differ slightly: on Shelby
-County, Tennessee parcels, by about 0.01% from the same boundaries in EPSG:2274.
+County, Tennessee parcels, by about 0.01% from the same boundaries in EPSG:2274. To report that
+grid area, give `edit.calculateGeometry` the system's code (`"epsg": 2274`): the area is then
+measured on that grid and given in the unit you choose, its feet turned to metres first.
 
 A stored `Shape__Area` field is the area when the file was made, in that file's units; it isn't
 updated when a boundary is edited, so check both before comparing. A deed acreage describes the
@@ -201,7 +228,20 @@ you edit the value or choose units; click **Apply elevation** to apply the new i
 - **Elevation**: new features get a `z` attribute, constant or sampled from a raster surface at
   the feature's label point, as the layer holds it, placed on the surface by the transformation
   between the two systems; this is not a change to its geometry's coordinates. An edit whose
-  label point the surface's system can't give is refused.
+  label point the surface's system can't give is refused. For an in-place raster, new features,
+  coordinate points, traverses and pasted features read band 1 of the original file at full
+  resolution. The app reads in the background with Cancel; it adds the features and their heights
+  together as one Undo step, and cancelling leaves neither behind. No-data or an off-grid label
+  point leaves `z` null with a `dropped.calculation-result` notice. A reduced raster that is not
+  read in place still uses its held cells and reports `approximated.overview`.
+  Large pastes are limited to the height batch that fits the memory budget; paste fewer features
+  at a time if refused. Text pastes prepared for an in-place surface use one eighth of the
+  preparation budget (at most 8 MiB), compared with ordinary Paste's 64 MiB text cap: parsing one
+  text cannot yield or check Cancel, and the read also needs space for parsed rows and heights.
+  CLI and Python scripts read full-resolution heights. A surface-height line inside
+  a desktop or browser script uses held cells when it cannot prepare a source read, reporting
+  `approximated.overview` with a count when those cells are coarser. Run the creation command
+  separately in the app for full-resolution values.
 - **Ground to grid**: a scale factor and rotation applied to entered distances and directions
   (Move, and `edit.traverse`, which draws a line or polygon from distances and bearings). Into a
   layer held in a projected system, a traverse starts at the given longitude/latitude converted
@@ -243,7 +283,12 @@ you edit the value or choose units; click **Apply elevation** to apply the new i
 ### Annotating an image
 
 **Analyze → Annotate** opens the annotation pane. It is also available from **View → Windows**
-and Command Search. Choose an optional GeoTIFF as the **Image**, choose an editable **Target layer**, and enable editing.
+and Command Search. Choose an optional GeoTIFF as the **Image**. Under **Target layer**, choose an
+existing layer or click **Create layer…**. Give the new layer a name (default **Annotations**)
+and choose **Polygon** or **Point**. **Add class field** is checked by default. Click **Create**
+to select the new target and its text field `class`. **Active class** starts at **No class default**.
+Clear the checkbox before creating the layer to skip the field.
+Turn on **Enable editing** to draw.
 For a point layer, choose **Point** and click to place each feature. For a polygon layer, choose
 **Polygon** and click vertices, then double-click to finish or press Escape to cancel.
 Polygon layers also offer **Circle** and **Rotated Box**. Only these constrained tools use the construction grid.
@@ -300,6 +345,8 @@ Save Edits reports fields with no matching column and keeps their local values. 
 or export GeoJSON to preserve them, or create the database column before annotating.
 A point captures its class on click, a polygon at its first vertex, and a circle or rotated box when the drag starts;
 changing the default afterwards affects subsequent shapes. Other template defaults are kept.
+The default stays with the target layer after Annotate closes, so the Edit tab's Circle and Rotated Box
+tools on that layer use it too; choose **No class default** to stop it.
 **No class default** leaves the class to the normal template/default rules.
 
 Opening Annotate from Explore starts in **Select / Edit** instead of opening feature-information popups.
@@ -378,10 +425,8 @@ local location: for a new layer, add the copy with **Add Data**; for an existing
 the copy with **Repair Data Source** (**Reload Data** reads only the layer's current source, so it
 does not pick up the copy). This load-time check also applies outside annotation workflows.
 
-Original image grids are not offered for an image opened as a scan or laid over the view, which is
-drawn where it was placed rather than where its file puts it, nor for an image read in place a view
-at a time; choose map metres, or add the georeferenced GeoTIFF (clipped, if it is too large to open
-whole).
+Original image grids work for local georeferenced GeoTIFFs, including those read in place. For an
+image opened as a scan or laid over the view, choose map metres or add the georeferenced image.
 
 Grid reads require loaded pixels and a matching verified revision. After known external edits,
 reload the image layer and retry the operation. Detection compares metadata, not content hashes:

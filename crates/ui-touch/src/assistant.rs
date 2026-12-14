@@ -419,8 +419,8 @@ fn full_access(app: &mut RustGisApp, ui: &mut Ui, t: &Tokens) {
 /// What the assistant runs without asking, as chips over the message box, with why the chosen
 /// level asks when it has to.
 fn access_chips(app: &mut RustGisApp, ui: &mut Ui, t: &Tokens) {
-    if let Some(note) = assistant::access_note(app) {
-        ui.add(egui::Label::new(RichText::new(note).size(13.0).color(t.amber)).wrap());
+    if let Some((note, color)) = assistant::access_note(app, t) {
+        ui.add(egui::Label::new(RichText::new(note).size(13.0).color(color)).wrap());
     }
     let held = assistant::access(app);
     let choices = assistant::access_choices();
@@ -550,7 +550,7 @@ fn messages(app: &RustGisApp, ui: &mut Ui, t: &Tokens) -> Option<usize> {
     if app.assistant.waiting() {
         match app.assistant.preview() {
             Some(text) => {
-                assistant::reply(ui, text, t, app.assistant.messages().len());
+                assistant::reply(ui, text, t, app.assistant.messages().len(), true);
                 ui.spinner();
             }
             None => {
@@ -1255,25 +1255,6 @@ mod tests {
         assert!(said(&held, mark).is_empty(), "{:?}", said(&held, mark));
     }
 
-    /// In a right-to-left language the words of a tool call stay logical, to be put in display
-    /// form with the line they go into; words already in display form come out the same there.
-    #[test]
-    fn the_words_of_a_tool_call_are_put_in_display_form_once() {
-        let mut held = Held::new();
-        provider(&mut held, "custom", "test");
-        let before = i18n::current();
-        i18n::set_current(i18n::Lang::from_code("fa").unwrap());
-        let logical = tl_raw!("Add PostGIS Layer").to_string();
-        let words = assistant::plain_call(&held.app, "run_command", "pg.addLayer {}");
-        let line = |step: &str| i18n::fmt("{step} · thinking…", &[("step", step)]);
-        let (once, twice) = (line(&format!("✓ {words}")), line(&format!("✓ {}", i18n::display(&words))));
-        i18n::set_current(before);
-        assert_eq!(words, logical);
-        assert!(!words.is_ascii() && words.contains("PostGIS"), "{words}");
-        assert_ne!(i18n::display(&words), words, "the words are rewritten for display");
-        assert_eq!(once, twice);
-    }
-
     /// The Layers button isn't on a strip of map too short for it, and is back as the sheet lowers.
     #[test]
     fn layers_is_not_on_a_strip_of_map_too_short_for_it() {
@@ -1789,7 +1770,7 @@ mod tests {
         provider(&mut held, "custom", "test");
         raise(&held.ctx, Height::Full);
         held.frame(Vec::new());
-        const UNSAVED: &str = "This project isn't saved, so it has no folder: the assistant asks, as at Ask.";
+        const UNSAVED: &str = "Asks before opening or writing files until the project is saved.";
         assert!(held.find(UNSAVED).is_none());
         let chip = held.find("Project folder").expect("the chip");
         let send = held.find("Send").expect("Send");

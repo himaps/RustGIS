@@ -402,6 +402,19 @@ impl<'a> Styler<'a> {
         Styler { layer, by, classer, sized, widths }
     }
 
+    /// Whether the row's class is switched off ([`crate::Renderer::switched_off`]): left out of a
+    /// point layer's clusters and displacement.
+    pub fn switched_off(&self, row: usize) -> bool {
+        let l = self.layer;
+        if l.graphics || !l.renderer.has_off() {
+            return false;
+        }
+        match &self.classer {
+            Some(c) => l.renderer.switched_off_with(&l.dataset, row, c),
+            None => l.renderer.switched_off(&l.dataset, row),
+        }
+    }
+
     /// Whether no expression or size mapping applies: every row draws as the layer's own methods
     /// give it.
     pub fn is_plain(&self) -> bool {
@@ -554,6 +567,30 @@ mod tests {
             l.dataset.push(Some(Geometry::Point(Coord::new(0.0, 0.0))), vec![pop, Value::Text(kind.into()), Value::Float(deg)]);
         }
         l
+    }
+
+    /// A row is switched off as its class is (by a field or by an expression), the rest as
+    /// `other_off` says; a layer of drawn graphics never is.
+    #[test]
+    fn a_row_is_switched_off_as_its_class_is() {
+        let mut l = points();
+        let base = l.symbol(0);
+        l.renderer = crate::Renderer::unique(&l.dataset, &[], "kind", crate::Ramp::Harbour, base).unwrap();
+        assert!(!l.renderer.has_off() && !l.styler(None).switched_off(0));
+        let crate::Renderer::Unique { classes, off, other_off, .. } = &mut l.renderer else { panic!() };
+        classes.retain(|(k, _)| k != "c");
+        off.insert("a".into());
+        *other_off = true;
+        let s = l.styler(None);
+        assert_eq!((0..3).map(|r| s.switched_off(r)).collect::<Vec<_>>(), [true, false, true]);
+        // By an expression.
+        l.renderer = crate::Renderer::unique_by(&l.dataset, &[], "kind || 'x'", crate::Ramp::Harbour, base).unwrap();
+        let crate::Renderer::Unique { off, .. } = &mut l.renderer else { panic!() };
+        off.insert("bx".into());
+        let s = l.styler(None);
+        assert_eq!((0..3).map(|r| s.switched_off(r)).collect::<Vec<_>>(), [false, true, false]);
+        l.graphics = true;
+        assert!(!l.styler(None).switched_off(1));
     }
 
     #[test]
@@ -797,6 +834,8 @@ mod tests {
             other_fills: Vec::new(),
             expression: None,
             keep_order: false,
+            off: Default::default(),
+            other_off: false,
         };
         let by = SizeBy { field: "pop".into(), min: 0.0, max: 4e6, min_size: 2.0, max_size: 22.0, scaling: SizeScaling::Radius };
         l.size_by = Some(by.clone());
@@ -824,7 +863,7 @@ mod tests {
         assert_eq!(l.with_size_legend(l.renderer.legend()).len(), 6);
         l.size_by = Some(by.clone());
         // Nor do bins, drawn instead of the points while they're aggregated.
-        l.aggregation = Some(crate::effects::Aggregation { hexagons: true, size: 24.0 });
+        l.aggregation = Some(crate::effects::Aggregation::bins(true, 24.0));
         assert_eq!(l.with_size_legend(l.renderer.legend()).len(), 6);
         l.aggregation = None;
         // Size samples use the first class's own marks, scaled just as on the map.
@@ -986,7 +1025,7 @@ mod tests {
         l.symbol_by.stroke_width = None;
         // Only points are binned: lines kept under an aggregation setting (a source replaced) draw
         // their widths, and the legend lists them.
-        l.aggregation = Some(crate::effects::Aggregation { hexagons: true, size: 24.0 });
+        l.aggregation = Some(crate::effects::Aggregation::bins(true, 24.0));
         assert_eq!(l.styler(None).symbol(2).stroke_width, mapped);
         assert!(l.with_size_legend(Vec::new()).iter().any(|e| e.sized), "the widths the map draws");
         l.aggregation = None;

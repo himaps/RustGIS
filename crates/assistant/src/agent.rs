@@ -324,7 +324,7 @@ impl Agent {
             && let Some(folder) = folder.to_str()
         {
             context.push_str(&format!(
-                "\nProject folder access: adding data from files in {} and exporting to new files there need no approval; give full paths. Overwriting a file, hidden files and files elsewhere ask.",
+                "\nProject folder access: adding data from files in {} and exporting to new files there need no approval; give full paths, or paths relative to that folder. Overwriting a file, hidden files and files elsewhere ask.",
                 serde_json::json!(folder)
             ));
         }
@@ -1139,8 +1139,8 @@ impl Agent {
             match tools::policy_call(&call) {
                 Ok(Some(engine)) => match s.review(&self.scope(), &engine) {
                     Outcome::Allowed => {}
-                    Outcome::NeedsApproval(pending) => {
-                        let covered = self.always.iter().any(|r| pending.covered_by(r));
+                    Outcome::NeedsApproval(mut pending) => {
+                        let covered = self.always.iter().any(|r| pending.adopt_remembered(r));
                         self.pending_policy = Some(pending);
                         if !covered {
                             return Step::Confirm;
@@ -1162,7 +1162,7 @@ impl Agent {
         let State::Calls(_, results) = std::mem::replace(&mut self.state, State::Idle) else { return Step::Done };
         self.turns.push(Turn::Results(results));
         self.steps += 1;
-        if let Some(((name, args), n)) = self.failures.iter().find(|(_, n)| **n >= SAME_FAILURES) {
+        if let Some(((name, args), n)) = self.repeated_failure() {
             let note = Note::with(
                 "Paused: the same action failed {n} times ({action}).",
                 [("n", n.to_string()), ("action", tools::clip(&format!("{name} {args}"), 80))],
@@ -1229,7 +1229,7 @@ impl Agent {
     }
 
     fn interrupt_read_batch(&mut self) {
-        let why = "Interrupted: the project or active map changed while Identify was reading.";
+        let why = "Interrupted: the project or active map changed while reading.";
         if let Some(child) = &mut self.child {
             child.interrupt_read_batch();
         }
@@ -1250,17 +1250,21 @@ impl Agent {
         let State::Calls(q, _) = &mut self.state else { return };
         let Some(call) = q.pop_front() else { return };
         let permit = self.pending_policy.take().filter(|_| allow).map(Pending::allow);
-        // Identify's source reads retain this exact scope and permit. The adapter waits for
+        // Source point reads retain this exact scope and permit. The adapter waits for
         // their real completion; neither the model nor the UI receives a pending pixel as data.
+        let target = tools::target(&call);
+        let command = target.as_ref().map(|(command, _)| command.trim());
+        let params = target.as_ref().map(|(_, params)| params).unwrap_or(&serde_json::Value::Null);
+        let identify = command == Some("identify") && params.get("defer").and_then(rustgis_engine::cmd::bool_value) != Some(true);
+        let spectral = command == Some("raster.spectral") && rustgis_engine::cmd::imagery::spectral_reads_in_place(s, params);
         if allow
             && call.name == "run_command"
-            && call.args.get("command").and_then(serde_json::Value::as_str).map(str::trim) == Some("identify")
-            && call.args.get("params").and_then(|p| p.get("defer")).and_then(rustgis_engine::cmd::bool_value) != Some(true)
+            && (identify || spectral || command.is_some_and(|c| rustgis_engine::cmd::surface::reads_in_place(s, c, params)))
             && s.map().layers.iter().any(|l| l.raster.as_ref().is_some_and(|r| r.reads_in_place()))
         {
             let mut completion = tools::CommandCompletion::capture(s);
             let ahead = tools::policy_call(&call)
-                .and_then(|c| c.ok_or_else(|| "missing identify call".to_string()))
+                .and_then(|c| c.ok_or_else(|| "missing point read call".to_string()))
                 .and_then(|engine| s.start_scoped_archive_read(self.scope(), &engine, permit));
             match ahead {
                 Ok(ahead) => {
@@ -1474,10 +1478,16 @@ impl Agent {
         self.child_shown = child.transcript.len();
     }
 
+    /// The call that failed [`SAME_FAILURES`] times or more: the one that failed most, the first
+    /// by name and arguments on a tie, so the note names the same call on every run.
+    fn repeated_failure(&self) -> Option<(&(String, String), &u32)> {
+        self.failures.iter().filter(|(_, n)| **n >= SAME_FAILURES).max_by(|a, b| a.1.cmp(b.1).then_with(|| b.0.cmp(a.0)))
+    }
+
     /// A subagent's report: its last reply, or what stopped it.
     fn report(&self) -> (String, bool) {
         if self.paused {
-            let why = match self.failures.iter().find(|(_, n)| **n >= SAME_FAILURES) {
+            let why = match self.repeated_failure() {
                 Some(((name, args), n)) => format!("the same call failed {n} times: {}", tools::clip(&format!("{name} {args}"), 200)),
                 None => "this message's steps ran out".to_string(),
             };
@@ -1842,6 +1852,64 @@ mod tests {
 
     #[cfg(not(target_arch = "wasm32"))]
     #[test]
+    fn spectral_points_and_zones_wait_for_source_values() {
+        for zone in [false, true] {
+            let mut s = identify_session();
+            let source = tempfile::Builder::new().suffix(".tif").tempfile().unwrap();
+            let layer = s.map_mut().layer_by_name("pixel").unwrap().id;
+            let raster = s.map().layer(layer).unwrap().raster.as_ref().unwrap().data.as_ref().unwrap();
+            let mut full = raster.as_ref().clone();
+            full.bands[0].data[0] = 19.25;
+            std::fs::write(source.path(), rustgis_engine::data::raster::cogwrite::write(&full, 0).unwrap()).unwrap();
+            let layer = s.map_mut().layer_mut(layer).unwrap().raster.as_mut().unwrap();
+            layer.path = Some(source.path().display().to_string());
+            let revision = rustgis_engine::data::raster::FileRevision::of(source.path()).unwrap();
+            std::sync::Arc::make_mut(layer.data.as_mut().unwrap()).set_embedded_source_revision(revision);
+            let mut polygon = rustgis_engine::data::Dataset::new("zone", rustgis_engine::data::GeometryType::Polygon, vec![]);
+            let ring = [(10., 45.), (11., 45.), (11., 46.), (10., 46.), (10., 45.)]
+                .into_iter()
+                .map(|(x, y)| rustgis_engine::geom::Coord::new(x, y))
+                .collect();
+            polygon.push(Some(rustgis_engine::data::Geometry::Polygon(vec![vec![ring]])), vec![]);
+            s.map_mut().add_dataset(polygon);
+            let params = if zone { json!({"layer":"pixel","zone":"zone"}) } else { json!({"layer":"pixel","points":[[10.5,45.5]]}) };
+            let mut a = Agent::new(test_cfg(), &s);
+            assert!(matches!(a.ask("sample spectrum", &s), Step::Send(_)));
+            let tool = |id: &str, name: &str, args: serde_json::Value| json!({"id":id,"type":"function","function":{"name":name,"arguments":args.to_string()}});
+            let response = json!({"choices":[{"message":{"role":"assistant","content":null,"tool_calls":[
+                tool("spectrum","run_command",json!({"command":"raster.spectral","params":params})),
+                tool("suffix","list_layers",json!({}))
+            ]}}]});
+            assert_eq!(
+                a.receive(
+                    a.generation(),
+                    Ok(HttpResponse { status: 200, body: response.to_string().into_bytes(), headers: vec![] }),
+                    &mut s
+                ),
+                Step::Confirm
+            );
+            let asked = a.asking().unwrap();
+            assert_eq!(a.decide(&asked, true, false, &mut s), Some(Step::Read));
+            assert!(!a.transcript.iter().any(|e| matches!(e, Entry::Tool { .. })));
+            let read = a.take_read().unwrap().run(&rustgis_engine::analysis::control::Control::new());
+            let step = a.finish_read(a.generation(), read, &mut s);
+            assert!(matches!(step, Step::Send(_)));
+            let answers: Vec<_> = a
+                .transcript
+                .iter()
+                .filter_map(|e| match e {
+                    Entry::Tool { result, .. } => Some(result),
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(answers.len(), 2);
+            assert!(answers[0].contains("19.25"), "{:?}", answers[0]);
+            assert!(!answers[0].contains("pending"));
+        }
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
     fn identify_waits_for_its_admitted_read_before_running_the_batch_suffix() {
         identify_batch("finish");
         identify_batch("stop");
@@ -2014,6 +2082,44 @@ mod tests {
         s
     }
 
+    /// Two calls past the count in one reply: the pause names the one that failed most, then the
+    /// first by name and arguments, whatever order the map holds them in.
+    #[test]
+    fn the_repeated_failure_named_is_the_same_on_every_run() {
+        let s = identify_session();
+        let mut a = Agent::new(test_cfg(), &s);
+        let key = |name: &str| (name.to_string(), "{}".to_string());
+        a.failures.extend([(key("b"), SAME_FAILURES), (key("a"), SAME_FAILURES), (key("c"), SAME_FAILURES - 1)]);
+        assert_eq!(a.repeated_failure().map(|(k, _)| k.0.as_str()), Some("a"));
+        a.failures.insert(key("b"), SAME_FAILURES + 1);
+        assert_eq!(a.repeated_failure().map(|(k, n)| (k.0.as_str(), *n)), Some(("b", SAME_FAILURES + 1)));
+        a.failures.clear();
+        a.failures.insert(key("c"), SAME_FAILURES - 1);
+        assert!(a.repeated_failure().is_none());
+    }
+
+    #[test]
+    fn encoded_table_params_do_not_start_a_surface_read() {
+        for encoded in [false, true] {
+            let mut s = identify_session();
+            s.project.add_table(rustgis_engine::data::Dataset::new("T", rustgis_engine::data::GeometryType::None, Vec::new()));
+            s.run("edit.elevation", &json!({"mode":"surface","surface":"pixel"})).unwrap();
+            let mut a = Agent::new(test_cfg(), &s);
+            let params = json!({"table":"T"});
+            let params = if encoded { serde_json::Value::String(params.to_string()) } else { params };
+            a.state = State::Calls(
+                std::collections::VecDeque::from([ToolCall {
+                    id: "table".into(),
+                    name: "run_command".into(),
+                    args: json!({"command":"edit.addFeature","params":params}),
+                }]),
+                vec![],
+            );
+            a.run_front(&mut s, true);
+            assert!(a.pending_read.is_none(), "table params encoded={encoded} were classified as a surface read");
+        }
+    }
+
     #[test]
     fn identify_deferred_boolean_aliases_stay_synchronous() {
         let mut s = identify_session();
@@ -2133,7 +2239,11 @@ mod tests {
 
         // Approve one action with always=true, then delegate to a subagent three times.
         assert!(matches!(a.ask("add data", &s), Step::Send(_)));
-        let add = call_msg("e0", "run_command", json!({"command": "layer.addData", "params": {"path": "nonexistent-always.geojson"}}));
+        let add = call_msg(
+            "e0",
+            "run_command",
+            json!({"command": "layer.addData", "params": {"path": std::env::temp_dir().join("nonexistent-always.geojson")}}),
+        );
         assert_eq!(a.receive(a.generation(), add, &mut s), Step::Confirm);
         let asked = a.asking().unwrap_or_else(|| panic!("no approval waiting"));
         assert!(matches!(a.decide(&asked, true, true, &mut s), Some(Step::Send(_))));
@@ -2154,7 +2264,7 @@ mod tests {
             let c = call_msg(
                 &format!("k{i}"),
                 "run_command",
-                json!({"command": "layer.addData", "params": {"path": format!("nonexistent-{i}.geojson")}}),
+                json!({"command": "layer.addData", "params": {"path": std::env::temp_dir().join(format!("nonexistent-{i}.geojson"))}}),
             );
             assert_eq!(parent.receive(parent.generation(), c, &mut s), Step::Confirm);
             let asked = parent.asking().unwrap_or_else(|| panic!("no approval waiting"));
@@ -2172,8 +2282,11 @@ mod tests {
         assert!(matches!(parent.receive(parent.generation(), say_msg("done"), &mut s), Step::Send(_)));
         assert_eq!(parent.always.len(), 64);
         // Re-running the oldest approved call must still be covered without prompting again.
-        let repeat_first =
-            call_msg("k0-again", "run_command", json!({"command": "layer.addData", "params": {"path": "nonexistent-0.geojson"}}));
+        let repeat_first = call_msg(
+            "k0-again",
+            "run_command",
+            json!({"command": "layer.addData", "params": {"path": std::env::temp_dir().join("nonexistent-0.geojson")}}),
+        );
         assert!(
             matches!(parent.receive(parent.generation(), repeat_first, &mut s), Step::Send(_)),
             "duplicate key from child evicted oldest approval"

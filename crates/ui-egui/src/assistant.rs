@@ -42,6 +42,8 @@ pub struct AssistantState {
     pub input: String,
     /// The pictures attached to the message being written.
     pub(crate) pictures: crate::assistantpictures::Pictures,
+    /// The providers whose saved pause this version can't read, said this session.
+    pause_unread_said: std::collections::HashSet<String>,
     /// The input box's height, set by dragging the grip above it (0 until dragged: two lines).
     pub(crate) input_height: f32,
     /// The message being written ([`AssistantState::input`]) is sent once the key and the pictures
@@ -291,11 +293,17 @@ pub fn access(app: &RustGisApp) -> AssistantAccess {
 /// The preference that remembers Ask or Project folder ("project"). Full access is not one.
 const ACCESS_PREF: &str = "assistant_access";
 
-/// The level a launch starts at: Project folder where that was the choice, else Ask. A value
-/// this version doesn't know asks, and is kept until another choice is made.
-fn remembered_access(app: &RustGisApp) -> AssistantAccess {
-    match pref(app, ACCESS_PREF).as_deref() {
+/// The level a launch starts at. A missing preference gets the platform default; an
+/// unrecognized value asks and is kept until another choice is made.
+fn remembered_access(app: &RustGisApp, key: &str) -> AssistantAccess {
+    let saved = app.services.load_access_pref.as_ref().or(app.services.load_pref.as_ref()).and_then(|load| load(key));
+    match saved.as_deref() {
         Some("project") if !cfg!(target_arch = "wasm32") => AssistantAccess::ProjectFolder,
+        // A touch chrome on a desktop build is the phone layout in tests: it keeps the phone's
+        // default, Ask.
+        None if app.chrome.is_none() && !cfg!(any(target_arch = "wasm32", target_os = "android", target_os = "ios")) => {
+            AssistantAccess::ProjectFolder
+        }
         _ => AssistantAccess::Ask,
     }
 }
@@ -337,13 +345,20 @@ pub(crate) const AGENT_WINDOWS_ACCESS: &str = "assistant_agent_windows_access";
 #[cfg(not(target_arch = "wasm32"))]
 const LEGACY_AGENTS_AUTO: &str = "assistant_agents_auto";
 
-/// The remembered level: Ask or Project folder. Unknown or missing levels act as Ask, and Full
-/// access is never restored, as for the built-in assistant.
+/// Restores an outside agent's own preference using the same defaults as the built-in assistant.
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn outside_access(app: &RustGisApp, key: &str) -> AssistantAccess {
-    match pref(app, key).as_deref() {
-        Some("project") => AssistantAccess::ProjectFolder,
-        _ => AssistantAccess::Ask,
+    remembered_access(app, key)
+}
+
+/// Both places that run ACP agents use the same live and remembered access.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn set_agent_window_access(app: &mut RustGisApp, access: AssistantAccess) {
+    app.assistant.agents_access = access;
+    app.assistant.threads.set_access(access);
+    save_outside_access(app, AGENT_WINDOWS_ACCESS, access);
+    if let Some(agent) = app.assistant.agent.as_mut() {
+        agent.set_agents_auto(access == AssistantAccess::Full);
     }
 }
 
@@ -372,7 +387,7 @@ pub(crate) fn notice_agent_access_upgrade(app: &mut RustGisApp) {
         return;
     }
     app.session.notify(
-        tl!("Agent windows now start at Ask. To use automatic approval, choose Full access under Agent window access in the Assistant settings."),
+        tl!("The old automatic approval setting for agent windows has been retired, and agent windows now start at Project folder. To use automatic approval, choose Full access under Agent access in the Assistant settings."),
         false,
     );
     save_pref(app, LEGACY_AGENTS_AUTO, "off");
@@ -402,8 +417,8 @@ pub(crate) fn outside_access_picker(ui: &mut egui::Ui, label: &str, level: Assis
     .inner
 }
 
-/// Why the chosen level acts as Ask just now, if it does: Project folder without a folder.
-pub fn access_note(app: &mut RustGisApp) -> Option<&'static str> {
+/// The explanation and colour when Project folder access falls back to Ask.
+pub fn access_note(app: &mut RustGisApp, theme: &crate::theme::Tokens) -> Option<(&'static str, egui::Color32)> {
     if app.assistant.access != AssistantAccess::ProjectFolder {
         return None;
     }
@@ -413,9 +428,9 @@ pub fn access_note(app: &mut RustGisApp) -> Option<&'static str> {
     }
     match app.assistant.folder.as_ref()?.1 {
         Ok(()) => None,
-        Err(NoProjectFolder::Unsaved) => Some(tl!("This project isn't saved, so it has no folder: the assistant asks, as at Ask.")),
+        Err(NoProjectFolder::Unsaved) => Some((tl!("Asks before opening or writing files until the project is saved."), theme.text_dim)),
         Err(NoProjectFolder::TooBroad) => {
-            Some(tl!("The project is saved in your home folder or above it, so the assistant asks, as at Ask."))
+            Some((tl!("The project is saved in your home folder or above it, so the assistant asks, as at Ask."), theme.amber))
         }
     }
 }
@@ -486,7 +501,7 @@ fn pause_pref(provider: &str) -> String {
 }
 
 /// A provider's settings: its defaults and the environment, then what the user saved.
-fn load_config(app: &mut RustGisApp, provider: &str, ctx: &egui::Context) -> Config {
+pub(crate) fn load_config(app: &mut RustGisApp, provider: &str, ctx: &egui::Context) -> Config {
     let mut c = Config::from_env(provider);
     if let Some(m) = pref(app, &format!("assistant_model_{provider}")) {
         c.model = m;
@@ -536,6 +551,7 @@ pub(crate) fn ensure_loaded(app: &mut RustGisApp, ctx: &egui::Context) {
         .or_else(|| provider::first_keyed(Config::from_env).map(str::to_string))
         .unwrap_or_else(|| "anthropic".into());
     let mut cfg = load_config(app, &provider, ctx);
+    say_unread_pause(app, &provider);
     #[cfg(not(target_arch = "wasm32"))]
     migrate_keys(app, ctx);
     if let Ok(m) = std::env::var("RUSTGIS_ASSISTANT_MODEL")
@@ -570,8 +586,8 @@ pub(crate) fn ensure_loaded(app: &mut RustGisApp, ctx: &egui::Context) {
     {
         app.session.notify(
             crate::i18n::fmt(
-                "{name} is {value}, not a number of steps or off: the default is used.",
-                &[("name", provider::PAUSE_ENV), ("value", &asked)],
+                "{name} is {value}, not a number of steps from 1 to {max} or off: the default is used.",
+                &[("name", provider::PAUSE_ENV), ("value", &asked), ("max", &provider::MAX_PAUSE.to_string())],
             ),
             true,
         );
@@ -582,14 +598,15 @@ pub(crate) fn ensure_loaded(app: &mut RustGisApp, ctx: &egui::Context) {
     }
     // The skills switched on (the plugins' too), and the local agents the user allows (desktop).
     agent.set_skills(rustgis_assistant::skills::installed());
-    app.assistant.access = remembered_access(app);
+    app.assistant.access = remembered_access(app, ACCESS_PREF);
     agent.set_access(app.assistant.access);
     #[cfg(not(target_arch = "wasm32"))]
     agent.set_agents_auto(app.assistant.agents_access == AssistantAccess::Full);
     app.assistant.skills_rev = rustgis_engine::plugins::revision();
     #[cfg(not(target_arch = "wasm32"))]
     if app.assistant.local_agents {
-        agent.set_harnesses(rustgis_assistant::acp::installed().0.into_iter().map(|(spec, _)| spec).collect());
+        let (found, _) = app.assistant.agents_found.get_or_insert_with(rustgis_assistant::acp::installed);
+        agent.set_harnesses(found.iter().map(|(spec, _)| *spec).collect());
     }
     app.assistant.agent = Some(agent);
 }
@@ -601,6 +618,25 @@ fn init_settings(app: &mut RustGisApp, cfg: &Config) {
     app.assistant.provider_closed = !missing && pref(app, "assistant_provider_closed").as_deref() == Some("on");
 }
 
+/// Says a saved pause for `provider` this version doesn't read (a newer one's), once a session for
+/// each provider: the default is used, and the saved value stays until another is chosen
+/// (`save_config`).
+fn say_unread_pause(app: &mut RustGisApp, provider: &str) {
+    let Some(stored) = pref(app, &pause_pref(provider)).filter(|v| !v.trim().is_empty() && !provider::Pause::understood(v)) else {
+        return;
+    };
+    if !app.assistant.pause_unread_said.insert(provider.to_string()) {
+        return;
+    }
+    app.session.notify(
+        crate::i18n::fmt(
+            "The saved pause for {provider}, {value}, isn't one this version reads: the default is used, and the saved value is kept until you choose another.",
+            &[("provider", provider), ("value", &stored)],
+        ),
+        false,
+    );
+}
+
 /// An explicit settings choice takes precedence over startup's pending key read.
 pub(crate) fn toggle_settings(app: &mut RustGisApp) {
     #[cfg(not(target_arch = "wasm32"))]
@@ -608,7 +644,9 @@ pub(crate) fn toggle_settings(app: &mut RustGisApp) {
         app.assistant.settings_pending = None;
         // Asked for from the connect view: the settings show, whether or not they were open
         // under it.
-        if std::mem::take(&mut app.connect.view) {
+        let from_connect = std::mem::take(&mut app.connect.view);
+        if from_connect || !app.assistant.settings {
+            app.assistant.agents_found = None;
             app.assistant.settings = true;
             return;
         }
@@ -835,6 +873,10 @@ pub(crate) fn poll_keys(app: &mut RustGisApp, ctx: &egui::Context) {
         app.assistant.settings_pending = None;
         if let Some(cfg) = cfg {
             init_settings(app, &cfg);
+            // Not under the connect view: Back shows the conversation (`connectui::open_view`).
+            if app.connect.view {
+                app.assistant.settings = false;
+            }
         }
     }
 }
@@ -1056,18 +1098,20 @@ pub(crate) fn follow(app: &mut RustGisApp, step: Step, ctx: &egui::Context) {
 /// Runs `f` on the agent and the session; errors of the commands it ran show in the transcript,
 /// not as notices too.
 fn with_agent<T>(app: &mut RustGisApp, f: impl FnOnce(&mut Agent, &mut rustgis_engine::Session) -> T) -> Option<T> {
-    let mut agent = app.assistant.agent.take()?;
-    let before = app.session.notices.len();
-    let position = app.session.history_position();
-    let step = f(&mut agent, &mut app.session);
-    remember_reply_edits(app, &agent, position, agent.turn_has_late_edit());
-    let mut i = 0;
-    app.session.notices.retain(|n| {
-        i += 1;
-        i <= before || !n.error
-    });
-    app.assistant.agent = Some(agent);
-    Some(step)
+    crate::panes::without_drag_previews(app, true, |app| {
+        let mut agent = app.assistant.agent.take()?;
+        let before = app.session.notices.len();
+        let position = app.session.history_position();
+        let step = f(&mut agent, &mut app.session);
+        remember_reply_edits(app, &agent, position, agent.turn_has_late_edit());
+        let mut i = 0;
+        app.session.notices.retain(|n| {
+            i += 1;
+            i <= before || !n.error
+        });
+        app.assistant.agent = Some(agent);
+        Some(step)
+    })
 }
 
 /// A turn's project edits, attached to its latest visible reply or tool result.
@@ -1280,7 +1324,7 @@ pub(crate) fn turned_off(app: &mut RustGisApp) {
     // Full access ends with the assistant: turned on again, it is back at the remembered level.
     let had_full = app.assistant.access == AssistantAccess::Full;
     if had_full {
-        apply_access(app, remembered_access(app));
+        apply_access(app, remembered_access(app, ACCESS_PREF));
     }
     if let Some(agent) = app.assistant.agent.as_mut() {
         agent.suspend();
@@ -1931,6 +1975,7 @@ pub fn choose_provider(app: &mut RustGisApp, cfg: &mut Config, id: &str, ctx: &e
         save_config(app, cfg, ctx);
     }
     *cfg = load_config(app, id, ctx);
+    say_unread_pause(app, id);
     app.assistant.models_slot = None;
     app.assistant.models.clear();
     app.assistant.catalog.clear();
@@ -2140,6 +2185,22 @@ mod reply_undo_tests {
     use serde_json::json;
 
     #[test]
+    fn assistant_session_queues_a_vector_area_for_the_app() {
+        let mut app = RustGisApp::with_sample();
+        let p = json!({"url": "http://127.0.0.1:1/roads.fgb", "bbox": [1, 2, 3, 4], "where": "kind = 2"});
+        // The Assistant runs commands directly on the app's session.
+        let result = app.session.run("layer.addUrl", &p).unwrap();
+        assert_eq!(result["pending"], true);
+        let request = app.session.take_url_requests().pop().unwrap();
+        assert_eq!(request.params()["bbox"], p["bbox"]);
+        assert_eq!(request.params()["where"], p["where"]);
+        app.ws.recording = Some(Vec::new());
+        let result = app.run("layer.addUrl", p).unwrap();
+        assert_eq!(result["pending"], true);
+        assert!(app.ws.recording.as_ref().unwrap().is_empty());
+    }
+
+    #[test]
     fn assistant_reply_undo_is_disabled_after_a_pending_add_url() {
         let mut app = RustGisApp::with_sample();
         let mut agent = Agent::new(Config::from_env("custom"), &app.session);
@@ -2198,5 +2259,17 @@ mod point_read_tests {
             delay = output.viewport_output[&egui::ViewportId::ROOT].repaint_delay;
         }
         assert!(delay >= std::time::Duration::from_millis(50) && delay <= std::time::Duration::from_millis(100), "{delay:?}");
+    }
+}
+
+#[cfg(test)]
+mod access_key_tests {
+    /// Recovery from malformed preferences starts these at Ask, so it must know every one.
+    #[test]
+    fn recovered_preferences_name_every_access_level() {
+        let keys = rustgis_engine::prefs::ACCESS_KEYS;
+        for key in [super::ACCESS_PREF, crate::connectui::ACCESS_PREF, super::AGENT_WINDOWS_ACCESS] {
+            assert!(keys.contains(&key), "{key}");
+        }
     }
 }

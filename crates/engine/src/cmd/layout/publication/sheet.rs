@@ -25,20 +25,26 @@ pub(in crate::cmd::layout) const FIGURES: &[PublicationProfile] = &[
     PublicationProfile { id: "thesis-half", label: "Thesis figure, half page (160 × 110 mm)", sheet: false, width: 160.0, height: 110.0 },
 ];
 
-/// `layout.publication`'s profiles: a sheet for printing on every page size `layout.new` offers
-/// ([`PAGES`], in its order), portrait then landscape (`a4-portrait`, "A4 portrait sheet"), then
-/// the journal and thesis figures. Built once from the two lists, so a page size added to `PAGES`
-/// is a sheet too; its names live for the program, as a constant's would.
+/// `layout.publication`'s profiles, in [`PAGES`] order: paper in portrait then landscape
+/// (`a4-portrait`, "A4 portrait sheet"), slides once under their landscape page ids, then figures.
+/// Built once from the page and figure lists, so a new page size is a sheet too; generated names
+/// live for the program, as a constant's would.
 pub static PUBLICATION_PROFILES: LazyLock<Vec<PublicationProfile>> = LazyLock::new(|| {
     let name = |text: String| -> &'static str { Box::leak(text.into_boxed_str()) };
     let sheets = PAGES.iter().flat_map(|&(size, label, w, h)| {
-        [("portrait", w, h), ("landscape", h, w)].map(|(orientation, width, height)| PublicationProfile {
-            id: name(format!("{size}-{orientation}")),
-            label: name(format!("{label} {orientation} sheet")),
-            sheet: true,
-            width,
-            height,
-        })
+        if rustgis_map::layout::is_slide_page(size) {
+            vec![PublicationProfile { id: size, label, sheet: true, width: w, height: h }]
+        } else {
+            [("portrait", w, h), ("landscape", h, w)]
+                .map(|(orientation, width, height)| PublicationProfile {
+                    id: name(format!("{size}-{orientation}")),
+                    label: name(format!("{label} {orientation} sheet")),
+                    sheet: true,
+                    width,
+                    height,
+                })
+                .to_vec()
+        }
     });
     sheets.chain(FIGURES.iter().copied()).collect()
 });
@@ -67,22 +73,18 @@ pub const PUBLICATION_MAX_PANELS: usize = 6;
 pub const PUBLICATION_MAX_PANEL_LABEL: usize = 80;
 
 /// The credit line `layout.publication` writes when `"author"` isn't given (`{date}` is filled
-/// with today's date when the layout is drawn).
-pub const PUBLICATION_DEFAULT_CREDIT: &str = "Made with PandaGIS · {date}";
+/// with today's date when the layout is drawn), in English; another `"language"` writes its own
+/// ([`SheetLanguage::credit`](super::SheetLanguage::credit)).
+pub const PUBLICATION_DEFAULT_CREDIT: &str = super::SheetLanguage::ENGLISH.credit;
 
 /// The headings of a publication's sources and cartographic reference when `"headings"` doesn't
 /// give them.
-pub const PUBLICATION_HEADINGS: [&str; 2] = ["Sources", "Cartographic reference"];
+/// In English; another `"language"` writes its own.
+pub const PUBLICATION_HEADINGS: [&str; 2] = super::SheetLanguage::ENGLISH.headings;
 
 /// The publication's layout name when `"name"` doesn't give one (numbered when a layout already
 /// has it): data, not translated.
 pub const PUBLICATION_NAME: &str = "Publication";
-
-/// The cartographic reference's lines when `"reference"` isn't given, with a graticule or without
-/// one (`{projection}`, `{datum}` and `{grid}` are filled with the sheet's).
-pub fn publication_default_reference(graticule: bool) -> [&'static str; 2] {
-    ["Projection: {projection}", if graticule { "Datum: {datum} · Graticule: {grid}" } else { "Datum: {datum}" }]
-}
 
 /// The most texts a publication layout takes in one list, such as its sources.
 pub const MAX_PUBLICATION_LINES: usize = 50;

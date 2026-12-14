@@ -180,6 +180,18 @@ pub(crate) fn one_step_per_press(app: &mut RustGisApp, r: &Response) {
     }
 }
 
+/// Whether a drag begun in window `viewport` is still held: the pointer down in that window and
+/// the window focused (a release outside a window that lost focus may never arrive). Read with that
+/// window's own input, so the main window's pass doesn't end a drag held in a pane's system window
+/// (#4084). A drag in a pane's window that went back (closed mid-drag) counts as let go, so the
+/// main window still ends it.
+pub(crate) fn drag_held(app: &RustGisApp, ctx: &egui::Context, viewport: egui::ViewportId) -> bool {
+    if viewport != egui::ViewportId::ROOT && !crate::panewindow::drawn(app, viewport) {
+        return false;
+    }
+    ctx.input_for(viewport, |i| i.pointer.primary_down() && i.focused)
+}
+
 /// Makes a field being typed into let go of its focus, and so set what was typed, when the pointer
 /// is pressed on a panel outside it, not when it is let go: the Layers pane is drawn before the
 /// panes, so a click there would pick another layer before the field set a number typed for the
@@ -630,6 +642,28 @@ pub fn small_for(
     small_button(ui, app, icon, label, desc, id, params, false, why.is_none(), why)
 }
 
+/// [`small_for`], drawn the same, that runs nothing: whether it was clicked while available, for
+/// the caller to build parameters too costly to build each frame (a large selection's rows).
+/// `params` are those `why` was judged with, which the tooltip's shortcut is looked up by.
+pub fn small_for_clicked(
+    ui: &mut Ui,
+    app: &mut RustGisApp,
+    icon: &str,
+    label: &str,
+    desc: &str,
+    id: &str,
+    params: &Value,
+    why: Option<&'static str>,
+) -> bool {
+    small_drawn(ui, app, icon, label, desc, id, params, false, why.is_none(), why).clicked() && why.is_none()
+}
+
+/// A small icon button for what the interface keeps itself (a standalone table's selection), with
+/// no command behind it: whether it was clicked while `on`.
+pub fn small_local(ui: &mut Ui, app: &mut RustGisApp, icon: &str, desc: &str, on: bool, why: Option<&'static str>) -> bool {
+    small_drawn(ui, app, icon, "", desc, "", &Value::Null, false, on, why).clicked() && on
+}
+
 /// The small button [`small`] and [`small_for`] draw: `on` says whether it runs `id` when
 /// clicked, `why` why it doesn't, in its tooltip.
 fn small_button(
@@ -640,6 +674,26 @@ fn small_button(
     desc: &str,
     id: &str,
     params: Value,
+    checked: bool,
+    on: bool,
+    why: Option<&str>,
+) -> Response {
+    let resp = small_drawn(ui, app, icon, label, desc, id, &params, checked, on, why);
+    if resp.clicked() && on {
+        let _ = app.run_by_user(id, params);
+    }
+    resp
+}
+
+/// Draws [`small_button`] without running anything.
+fn small_drawn(
+    ui: &mut Ui,
+    app: &mut RustGisApp,
+    icon: &str,
+    label: &str,
+    desc: &str,
+    id: &str,
+    params: &Value,
     checked: bool,
     on: bool,
     why: Option<&str>,
@@ -663,11 +717,8 @@ fn small_button(
         );
     }
     let title = if label.is_empty() { desc } else { label };
-    let resp = tooltip_for(app, resp, title, if label.is_empty() { "" } else { desc }, id, &params, why);
-    crate::showme::ring(ui, app, r, id, &params);
-    if resp.clicked() && on {
-        let _ = app.run_by_user(id, params);
-    }
+    let resp = tooltip_for(app, resp, title, if label.is_empty() { "" } else { desc }, id, params, why);
+    crate::showme::ring(ui, app, r, id, params);
     resp
 }
 
@@ -768,6 +819,10 @@ pub(crate) fn show_menu<R>(opener: &Response, close: egui::PopupCloseBehavior, a
                 })
                 .show(ui, add);
             ctx.data_mut(|d| d.insert_temp(tall, scroll.content_size.y));
+            // Shrunk to fit: drawn without the scroll area next frame, not at the next input.
+            if scroll.content_size.y <= room {
+                ctx.request_repaint();
+            }
             // egui closes a menu on a click pressed while it was open, one on its scroll bar
             // included; it reads that the press was so after drawing the menu. A press on the bar is
             // forgotten as it is let go, so it only scrolls. Any other click closes the menu, and its
@@ -793,6 +848,10 @@ pub(crate) fn show_menu<R>(opener: &Response, close: egui::PopupCloseBehavior, a
         let inner = add(ui);
         let height = ui.min_rect().max.y - top;
         ctx.data_mut(|d| d.insert_temp(tall, height));
+        // Grown past the room: scrolls from the next frame, not the next input.
+        if height > room {
+            ctx.request_repaint();
+        }
         inner
     });
     if shown.is_none() {
@@ -1121,6 +1180,13 @@ pub fn color_button(ui: &mut Ui, color: &mut egui::Color32) -> Response {
     egui::color_picker::color_edit_button_srgba(ui, color, egui::color_picker::Alpha::OnlyBlend)
 }
 
+/// A colour button with no opacity, for a colour that has none, such as a light's: at an opacity
+/// of 0, [`color_button`]'s `Color32` loses its red, green and blue, so a blue picked there would
+/// come back black.
+pub fn opaque_color_button(ui: &mut Ui, color: &mut egui::Color32) -> Response {
+    egui::color_picker::color_edit_button_srgba(ui, color, egui::color_picker::Alpha::Opaque)
+}
+
 /// A colour button for a symbol's fill, which may be transparent: its hue survives an opacity of
 /// 0, where `Color32` (and [`color_button`]) loses it. The colour picked, if one was.
 pub fn rgba_button(ui: &mut Ui, color: rustgis_engine::map::Rgba) -> (Response, Option<rustgis_engine::map::Rgba>) {
@@ -1349,6 +1415,34 @@ mod tests {
             let [r, g, b, a] = c.to_srgba_unmultiplied();
             super::rgba_button(ui, rustgis_engine::map::Rgba([r, g, b, a]));
         }));
+    }
+
+    /// Opens a colour button's picker and counts its number fields: red, green and blue, and
+    /// opacity when it offers one.
+    fn number_fields(button: fn(&mut egui::Ui, &mut egui::Color32)) -> usize {
+        let mut h = egui_kittest::Harness::builder()
+            .build_ui_state(|ui, c: &mut egui::Color32| button(ui, c), egui::Color32::from_rgb(40, 90, 220));
+        h.get_by_role(egui::accesskit::Role::ColorWell).click();
+        h.run();
+        h.query_all_by_role(egui::accesskit::Role::SpinButton).count()
+    }
+
+    /// A light's colour picker offers no opacity, which would turn its colour black at 0.
+    #[test]
+    fn the_opaque_colour_button_offers_no_opacity() {
+        // The ordinary button offers it, so the count can tell.
+        assert_eq!(
+            number_fields(|ui, c| {
+                super::color_button(ui, c);
+            }),
+            4
+        );
+        assert_eq!(
+            number_fields(|ui, c| {
+                super::opaque_color_button(ui, c);
+            }),
+            3
+        );
     }
 
     /// A field being typed into lets go of its focus on a press on the panel outside it, but keeps

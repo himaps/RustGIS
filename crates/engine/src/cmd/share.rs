@@ -59,13 +59,16 @@ pub fn commands() -> Vec<C> {
             super::tiles::follow_style_view(s, web_time::Duration::from_secs(30));
             super::exports::write_here(s, p, "share.exportMap")
         }).inputs(map_inputs).roles(&[]).effects(crate::policy::Effects::NONE.with(crate::policy::Effect::Files))
+            .export("Export Map", map_work)
         .view()
             .params(r#"{"path": "*.png|*.tif|*.tiff", "width"?: "points (pixels at 96 dpi), the view fitted in it", "height"?: points, "dpi"?: "48..600 (default 96)", "fit"?: "true to lower the dpi until a side fits 8192 pixels, saying so", "cog"?: "true for a cloud-optimised GeoTIFF"}"#),
         C::new("share.exportLayer", "Export Features", "Publish › Output", |s, p| super::exports::write_here(s, p, "share.exportLayer")).inputs(layer_inputs).roles(&[]).effects(crate::policy::Effects::NONE.with(crate::policy::Effect::Files))
+            .export("Export Features", layer_work)
             .view()
             .when(need_layer)
             .params(r#"{"layer"?, "path": "*.geojson|*.csv|*.fgb|*.gpkg|*.parquet|*.shp|*.zip|*.kml|*.kmz|*.gpx", "crs"?: "EPSG:… (or WKT) for a GeoPackage, Shapefile or FlatGeobuf, EPSG:… for a GeoParquet (default: the system the layer was read in, else EPSG:4326), or for a CSV's coordinate columns, x and y in a projected one (default: EPSG:4326)", "mode"?: "newFile (default: refuses an existing file) | addTable | replaceTable, for a GeoPackage", "tableName"?: "the GeoPackage table (default: the layer's name)", "rfc7946"?: "bool, GeoJSON: RFC 7946 compliance (default on): WGS 84, no crs member; turning it off writes a legacy crs member and honors crs", "coordinatePrecision"?: "integer 0-15, GeoJSON: digits per coordinate, trailing zeros stripped (default: 7 under RFC 7946, else 15)", "writeBbox"?: "bool, GeoJSON (default on): a bbox member on the collection and every feature", "pretty"?: "bool, GeoJSON (default off): pretty-print, each feature on its own line (the file grows about 30%)", "nameMember"?: "bool, GeoJSON (default on): the collection's name member"} Applies the layer's definition query and reports how many features it leaves out."#),
         C::new("share.exportTable", "Export Table", "Publish › Output", |s, p| super::exports::write_here(s, p, "share.exportTable")).roles(&[]).effects(crate::policy::Effects::NONE.with(crate::policy::Effect::Files))
+            .export("Export Table", table_work)
         .params(
             r#"{"table": name|id (a standalone table), "path": "*.geojson|*.csv|*.fgb|*.gpkg|*.parquet|*.shp|*.zip|*.kml|*.kmz|*.gpx", "mode"?: "newFile (default: refuses an existing file) | addTable | replaceTable, for a GeoPackage", "tableName"?: "the GeoPackage table (default: the table's name)", "sort"?: [{"field": name, "descending"?: false}], "limit"?: "nonnegative integer: keep the first N rows after sorting"}"#,
         )
@@ -344,11 +347,10 @@ pub(crate) fn saying_shadows<T>(s: &mut Session, what: &str, draw: impl FnOnce(&
 /// file exported there, by a script or while a style's view loads), that some were still being
 /// worked out. What was drawn is written all the same.
 pub(crate) fn shadow_warnings(what: &str, said: rustgis_render::ShadowsSaid) -> Vec<Note> {
+    let to_come = said.to_come_text();
     let mut out: Vec<_> = said.notices.into_iter().map(|note| note.prefixed(what)).collect();
-    if said.to_come {
-        out.push(format!(
-            "{what}: made without the cast shadows or sky visibility still being worked out, as the window doesn't wait for them: once the map shows them, draw or export it again"
-        ).into());
+    if let Some(text) = to_come {
+        out.push(format!("{what}: {text}").into());
     }
     out
 }
@@ -785,17 +787,19 @@ pub(crate) fn layer_work(s: &Session, p: &Value) -> Result<Work, String> {
     // The GeoJSON export options (QGIS's GeoJSON driver's three layer options, plus the
     // collection's name member). Defaults follow the driver: RFC 7946 on (WGS 84, precision 7),
     // bbox on, the name member on.
+    let rfc7946 = p.get("rfc7946").and_then(Value::as_bool).unwrap_or(true);
     let geojson = (ext == "geojson")
         .then(|| -> Result<rustgis_data::io::GeoJsonExportOptions, String> {
-            let rfc7946 = p.get("rfc7946").and_then(Value::as_bool).unwrap_or(true);
             let precision = match p.get("coordinatePrecision").and_then(Value::as_u64) {
                 Some(v) if v > 15 => return Err("coordinatePrecision is 0–15".into()),
                 v => v.unwrap_or(if rfc7946 { 7 } else { 15 }) as u8,
             };
             let mut crs_member = None;
             if !rfc7946 {
+                // Off, the file is in the system asked for, else the layer's own, which the member
+                // names. A system without an EPSG code no member can name: WGS 84 then, said.
                 let crs = asked.unwrap_or_else(|| l.dataset.coord_crs());
-                crs_member = (crs.epsg() != 4326).then(|| u32::from(crs.epsg()));
+                crs_member = (crs.epsg() > 0 && crs.epsg() != 4326).then(|| u32::from(crs.epsg()));
             }
             Ok(rustgis_data::io::GeoJsonExportOptions {
                 precision: Some(precision),
@@ -806,6 +810,17 @@ pub(crate) fn layer_work(s: &Session, p: &Value) -> Result<Work, String> {
             })
         })
         .transpose()?;
+    // RFC 7946 off for a layer in a system no `crs` member can name: what is said of the file,
+    // then in WGS 84.
+    let unnamed = (ext == "geojson" && !rfc7946 && asked.is_none())
+        .then(|| l.dataset.coord_crs())
+        .filter(|crs| crs.epsg() == 0)
+        .map(|crs| {
+            format!(
+                "{path}: RFC 7946 is off, but {} has no EPSG code for a GeoJSON crs member to name, so the file is written in WGS 84 (EPSG:4326)",
+                crs.label()
+            )
+        });
     let compatibility = ps(p, "crs").and_then(|text| asked.and_then(|crs| rustgis_data::raster::wkt::typed_crs_note(text, crs)));
     let (boxes, map) = (s.constructions.clone(), s.map().instance_id());
     let project = s.project.coordinate_system;
@@ -823,10 +838,11 @@ pub(crate) fn layer_work(s: &Session, p: &Value) -> Result<Work, String> {
     }
     Ok(Box::new(move || {
         let note = boxes.export_notes(map, &l)?;
-        let mut wrote = write_layer(&l, &path, asked, project, gpkg, download, geojson)?;
+        let mut wrote = write_layer(&l, &path, &path, asked, project, gpkg, download, geojson)?;
         wrote.notes.extend(note);
+        wrote.notes.extend(unnamed);
         if let Some(note) = compatibility {
-            wrote.notes.insert(0, format!("crs: {note}"));
+            wrote.notes.insert(0, note.prefixed("crs"));
         }
         Ok(wrote)
     }))
@@ -868,7 +884,7 @@ pub fn gpkg_dates_note(ds: &rustgis_data::Dataset, ext: &str, path: &str) -> Vec
         fine_dates, fine_dates_note, offset_dates, text_in_dates, text_in_dates_note, unheld_yes_no, unheld_yes_no_note, utc_dates_note,
     };
     if ext == "fgb" {
-        return rustgis_data::io::fgb_empty_dates_note(&ds.fields, &rustgis_data::io::written_values(ds.features.iter(), &ds.fields), path)
+        return rustgis_data::io::fgb_empty_dates_note(&ds.fields, &rustgis_data::io::written_values(ds.features.rows(), &ds.fields), path)
             .map(rustgis_data::loss::Note::plain)
             .into_iter()
             .collect();
@@ -876,12 +892,12 @@ pub fn gpkg_dates_note(ds: &rustgis_data::Dataset, ext: &str, path: &str) -> Vec
     if ext != "gpkg" {
         return Vec::new();
     }
-    let utc = utc_dates_note(&ds.fields, &offset_dates(ds.features.iter(), &ds.fields), path);
-    let fine = fine_dates_note(&ds.fields, &fine_dates(ds.features.iter(), &ds.fields), path);
+    let utc = utc_dates_note(&ds.fields, &offset_dates(ds.features.rows(), &ds.fields), path);
+    let fine = fine_dates_note(&ds.fields, &fine_dates(ds.features.rows(), &ds.fields), path);
     let yes_no = unheld_yes_no_note(&ds.fields, &unheld_yes_no(ds), path);
     utc.into_iter()
         .chain(fine)
-        .chain(text_in_dates_note(&ds.fields, &text_in_dates(ds.features.iter(), &ds.fields), path))
+        .chain(text_in_dates_note(&ds.fields, &text_in_dates(ds.features.rows(), &ds.fields), path))
         .chain(yes_no)
         .collect()
 }
@@ -889,10 +905,12 @@ pub fn gpkg_dates_note(ds: &rustgis_data::Dataset, ext: &str, path: &str) -> Vec
 /// Writes layer `l` to `path`, in `asked` or the system the format defaults to (the project's,
 /// `project`, for a layer with none of its own); a GeoPackage's table goes where `gpkg` says.
 /// With `download`, the file is made in memory, within that room, and given back instead
-/// ([`Wrote::download`]).
-fn write_layer(
+/// ([`Wrote::download`]). What it says once it lands calls the file `shown`: `path`, or the name
+/// of a temporary file's upload.
+pub(crate) fn write_layer(
     l: &rustgis_map::Layer,
     path: &str,
+    shown: &str,
     asked: Option<Crs>,
     project: Option<Crs>,
     gpkg: GpkgTable,
@@ -929,9 +947,12 @@ fn write_layer(
     let unread = unreadable.rows;
     let ds = chunks.as_ref().map_or(whole.as_ref(), |(_, layer)| layer);
     // GeoJSON, KML, GPX and CSV are longitude/latitude (CSV takes another when asked); the others
-    // keep the layer's own system unless told another, or take the project's when it has none.
+    // keep the layer's own system unless told another, or take the project's when it has none. A
+    // GeoJSON export with RFC 7946 off keeps its own too, as QGIS's driver writes it: its legacy
+    // `crs` member names it.
     let (crs, default_note) = match asked {
         Some(c) => (c, None),
+        None if geojson.as_ref().is_some_and(|o| o.crs_member.is_some()) => (ds.coord_crs(), None),
         None => rustgis_data::io::default_export_in(ds, path, project),
     };
     // Another body's layer projected onto another ellipsoid would be wrong data, not a wrong name.
@@ -942,13 +963,20 @@ fn write_layer(
     // Whether a CSV has coordinate columns: a streamed layer that declares no type takes its
     // first geometry's, which the chunks written say.
     let mut csv_points = ds.geometry_type == rustgis_data::GeometryType::Point;
-    let mut lonlat_extent = None;
-    let mut declaration_changes = DeclarationChanges::Unchanged;
+    let lonlat_extent;
+    let declaration_changes;
+    let mut stream_zm_noted = false;
     let (written, left_out, skipped, table, unfit, null_numbers, moved, format_notes, dates) = match &chunks {
         Some((src, layer)) => {
-            let (e, table) = rustgis_data::export::write_source_filtered(src.as_ref(), layer, Path::new(&path), crs, &gpkg, query)
-                .map_err(|e| e.to_string())?;
+            let (e, table) =
+                rustgis_data::export::write_source_filtered(src.as_ref(), layer, Path::new(&path), crs, &gpkg, query, geojson.as_ref())
+                    .map_err(|e| e.to_string())?;
             query_report = e.query;
+            declaration_changes = e.declaration_changes;
+            lonlat_extent = e.lonlat_extent;
+            if lonlat_extent.is_some() {
+                stream_zm_noted = e.read_notes.iter().any(|n| n.loss == Some(rustgis_data::loss::LossCode::DroppedZm));
+            }
             csv_points |= e.csv.points;
             // Counted as the chunks were written, as the layer holds none of them.
             let unfit = rustgis_data::source::parquet::unfit_note(&layer.fields, &e.unfit, path);
@@ -978,12 +1006,16 @@ fn write_layer(
             dates.extend(
                 e.read_notes.iter().map(|n| n.clone().map_text(|t| format!("{path}: {}: {t} when read for the export", layer.name))),
             );
+            if lonlat_extent.is_some() {
+                dates.extend(l.added_source_fields_note(&layer.fields).map(|n| n.prefixed(&format!("{path}: {}", layer.name))));
+            }
             let mut format_notes: rustgis_data::loss::Notes = e.csv.notes(&ds.fields, path).into();
             format_notes.extend(e.csv.coordinates_note_in(&ds.fields, path, crs));
             format_notes.extend(rustgis_data::io::unplaced_export_note(path, &layer.name, e.unplaced, crs));
             // Text that reading the file back changes: CSV reads a blank cell as null; KML and GPX trim
             // their values.
             format_notes.extend(e.text.notes(&ds.fields, path));
+            format_notes.extend(e.format_notes);
             (e.written, e.left_out, e.skipped, table, unfit, e.null_numbers, moved, format_notes, dates)
         }
         None => {
@@ -1011,13 +1043,14 @@ fn write_layer(
             (ds.features.len().saturating_sub(left_out), left_out, unread, table, unfit, null_numbers, None, format_notes, dates)
         }
     };
-    // The features written give their own extent, in longitude/latitude. A streamed layer written
-    // a chunk at a time has none at hand: its vertices beyond 85.05° in Web Mercator are counted
-    // as they're written (`e.beyond_web_mercator`), and its source's extent only serves the
-    // out-of-place check. A raster layer's extent is its raster's, which the file doesn't hold.
+    // Use the extent of the rows kept by the export when available. Streamed writers count
+    // vertices moved in Web Mercator separately. A raster layer's extent is its raster's.
     let extent = lonlat_extent.unwrap_or_else(|| l.extent());
     let mut notes: rustgis_data::loss::Notes = rustgis_data::export_notes([(ds, extent)], path, crs);
     coalesce_read_zm(&mut notes, path, ds, &unreadable);
+    if stream_zm_noted && let Some(generic) = rustgis_data::zm_export_note([ds], path) {
+        notes.retain(|note| *note != generic);
+    }
     notes.extend(default_note);
     let csv_type = if csv_points { rustgis_data::GeometryType::Point } else { ds.geometry_type };
     notes.extend(rustgis_data::io::csv_system_note(path, csv_type, crs));
@@ -1027,7 +1060,9 @@ fn write_layer(
     let mut dbf_notes = rustgis_data::loss::Notes::new();
     if shapefile {
         dbf_notes.extend(rustgis_data::io::shapefile_names_note(&ds.fields, path));
-        dbf_notes.extend(rustgis_data::io::shapefile_geometry_notes(ds, path, crs));
+        if chunks.is_none() {
+            dbf_notes.extend(rustgis_data::io::shapefile_geometry_notes(ds, path, crs));
+        }
     }
     if ext == "gpkg" {
         dbf_notes.extend(rustgis_data::io::geopackage_names_note(&ds.fields, path));
@@ -1052,11 +1087,15 @@ fn write_layer(
         ));
     }
     said.push(format!("Exported {path}"));
-    let answer = json!({"path": path, "features": written, "leftOut": left_out, "crs": crs.label()});
+    let mut answer = json!({"path": path, "features": written, "leftOut": left_out, "filtered": query_report.filtered, "crs": crs.label()});
+    // Publishing reads it: a definition query skipped sends every feature.
+    if let Some(error) = &query_report.parse_error {
+        answer["queryError"] = json!(error);
+    }
     // The table written, said and put in the answer once the export lands, where the session
     // (layers reading a replaced table) is at hand.
     let written_path = Some(path.to_string());
-    let path = path.to_string();
+    let path = shown.to_string();
     let default = ds.name.clone();
     let mut refused_notes =
         table.iter().flat_map(|t| table_write_notes(&path, &gpkg, &default, t)).map(|note| note.english()).collect::<Vec<_>>();
@@ -1094,6 +1133,8 @@ fn write_layer(
         owner: None,
         #[cfg(not(target_arch = "wasm32"))]
         crs_used: Vec::new(),
+        #[cfg(not(target_arch = "wasm32"))]
+        crs_converted: Vec::new(),
     })
 }
 

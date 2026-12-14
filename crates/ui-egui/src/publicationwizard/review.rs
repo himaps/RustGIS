@@ -44,10 +44,14 @@ fn picked_rows(ui: &mut egui::Ui, s: &Session, d: &Draft) {
             row(tl!("Reference"), reference_value(d));
             return;
         }
-        let turned = match d.orientation {
-            Orientation::Auto => tl!("Auto: the way the map comes out larger"),
-            Orientation::Portrait => tl!("Portrait"),
-            Orientation::Landscape => tl!("Landscape"),
+        let turned = if rustgis_engine::map::layout::is_slide_page(&d.size) {
+            tl!("Landscape")
+        } else {
+            match d.orientation {
+                Orientation::Auto => tl!("Auto: the way the map comes out larger"),
+                Orientation::Portrait => tl!("Portrait"),
+                Orientation::Landscape => tl!("Landscape"),
+            }
         };
         row(tl!("Orientation"), turned.to_string());
         let style = crate::ribbon::publication_style(&d.style).map(|s| s.0.to_string()).unwrap_or_else(|| d.style.clone());
@@ -64,9 +68,10 @@ fn picked_rows(ui: &mut egui::Ui, s: &Session, d: &Draft) {
         figures_row(&mut row, d);
         let sources = lines(&d.sources).collect::<Vec<_>>().join("\n");
         row(tl!("Sources"), or_none(&sources));
-        heading_row(&mut row, d, 0, tl!("Sources heading"), PUBLICATION_HEADINGS[0]);
+        let headings = sheet_language().headings;
+        heading_row(&mut row, d, 0, tl!("Sources heading"), headings[0]);
         row(tl!("Reference"), reference_value(d));
-        heading_row(&mut row, d, 1, tl!("Reference heading"), PUBLICATION_HEADINGS[1]);
+        heading_row(&mut row, d, 1, tl!("Reference heading"), headings[1]);
         heading_row(&mut row, d, 2, tl!("Column heading"), none);
         row(tl!("Credit line"), credit_value(d));
         let accent = d.accent.map(hex).unwrap_or_else(|| tl!("The style's own").to_string());
@@ -312,7 +317,7 @@ fn preview_part(ui: &mut egui::Ui, s: &Session, d: &mut Draft, off_frame: bool) 
             ui.add(egui::Label::new(egui::RichText::new(e).color(ui.visuals().error_fg_color)).wrap());
         }
         Ok(shown) => {
-            let size = shown.texture.size_vec2();
+            let size = shown.texture.resolution_vec2();
             let size = size * (ui.available_width() / size.x);
             let picture = egui::Image::new((shown.texture.id(), size)).alt_text(tl!("Preview of the sheet"));
             ui.add(picture);
@@ -454,6 +459,67 @@ mod tests {
     use super::*;
     use egui::accesskit::Role;
     use egui_kittest::kittest::{NodeT, Queryable};
+
+    #[test]
+    fn slide_review_shows_landscape_and_preserves_each_paper_choice() {
+        for size in ["slide-16x9", "slide-4x3"] {
+            for (orientation, radio, paper_value, profile) in [
+                (Orientation::Auto, "Auto", "Auto: the way the map comes out larger", "a4"),
+                (Orientation::Portrait, "Portrait", "Portrait", "a4-portrait"),
+                (Orientation::Landscape, "Landscape", "Landscape", "a4-landscape"),
+            ] {
+                let mut app = app();
+                open(&mut app);
+                let mut h = harness(app);
+                h.get_by_role_and_label(Role::RadioButton, radio).click();
+                h.run_steps(4);
+                h.get_by_role(Role::ComboBox).click();
+                h.run_steps(4);
+                h.get_by_label(&size_label(size)).scroll_to_me();
+                h.run_steps(4);
+                h.get_by_label(&size_label(size)).click();
+                h.run_steps(4);
+                h.get_by_role_and_label(Role::Button, "Review").click();
+                h.run_steps(4);
+                assert!(h.query_by_label("Landscape").is_some(), "{size} with {radio}");
+                assert!(h.query_by_label("Portrait").is_none());
+                assert!(h.query_by_label("Auto: the way the map comes out larger").is_none());
+                let d = h.state().dialogs.publication.as_ref().unwrap();
+                assert_eq!(d.orientation, orientation);
+                assert_eq!(d.params()["profile"], size);
+                h.get_by_role_and_label(Role::Button, "Size").click();
+                h.run_steps(4);
+                h.get_by_role(Role::ComboBox).click();
+                h.run_steps(4);
+                h.get_by_label(&size_label("a4")).scroll_to_me();
+                h.run_steps(4);
+                h.get_by_label(&size_label("a4")).click();
+                h.run_steps(4);
+                h.get_by_role_and_label(Role::Button, "Review").click();
+                h.run_steps(4);
+                assert!(h.query_by_label(paper_value).is_some(), "paper after {size} with {radio}");
+                let d = h.state().dialogs.publication.as_ref().unwrap();
+                assert_eq!(d.orientation, orientation);
+                assert_eq!(d.params()["profile"], profile);
+            }
+        }
+    }
+
+    #[test]
+    fn figure_review_omits_orientation_without_changing_the_paper_choice() {
+        for size in ["figure-1col", "thesis-full"] {
+            let h = reviewing(|app| {
+                let d = app.dialogs.publication.as_mut().unwrap();
+                d.size = size.into();
+                d.orientation = Orientation::Portrait;
+            });
+            assert!(h.query_by_label("Orientation").is_none());
+            assert!(h.query_by_label("Portrait").is_none());
+            let d = h.state().dialogs.publication.as_ref().unwrap();
+            assert_eq!(d.orientation, Orientation::Portrait);
+            assert_eq!(d.params()["profile"], size);
+        }
+    }
 
     /// The review says what will be drawn: the default credit line, dated when the layout is made, and for
     /// a figure, that its texts and accent are left to the caption.

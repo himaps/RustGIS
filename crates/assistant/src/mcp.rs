@@ -12,7 +12,7 @@
 //! network use left is drawing web tile layers that the project the user opened already has.
 
 use rustgis_engine::Session;
-use rustgis_engine::policy::{AgentAccess, AssistantAccess, Effects, Outcome, Permit, Scope};
+use rustgis_engine::policy::{AgentAccess, AssistantAccess, Effects, Permit, Scope};
 use serde_json::{Value, json};
 use std::sync::Arc;
 
@@ -37,9 +37,9 @@ const INSTRUCTIONS: &str = "RustGIS is a desktop GIS. This server holds one Rust
 - read_features reads rows of a layer or table, with a where clause and read-only computed values.\n\
 - search_docs and read_doc look things up in the RustGIS documentation.\n\
 - Before you use a command for the first time, read its params in search_commands, and pass only the keys it lists.\n\
-- A notice \"<command> ignores …\" in a result's notices means the command already ran without those keys: do not repeat the same change, and pass only the keys it lists in later calls. Read every result's notices.\n\
-- File paths: give them in full. ~ is not expanded, and a relative path is read from the working folder.\n\
-- Skills are step-by-step guides. Read one before a task it covers, with prompts/get or the resource rustgis://skills/<name>: thematic-map (style a layer by its data and export the map), explore-data (questions about a layer's data), print-layout (for a printable layout, read this first), geoprocessing (run and chain tools), add-data (open files, web addresses and databases), share-web-map (web maps, layers and images as files).\n\
+- Read every result's notices. A \"<command> ignores …\" notice names the skipped keys and says which keys the command reads, if any. A successful call ran without those keys. Check the result against the requested change and apply only the remaining work, passing the keys it reads. After a failed call, check the project state before retrying a change.\n\
+- File paths: a command's path may start with ~ (the home folder) or be relative to the saved project's folder; with the project not saved yet, in other file parameters and in plugin commands, give a full path.\n\
+- Skills are step-by-step guides. Discover enabled guides with resources/list and read their rustgis://skills/<name> resources. Clients that offer MCP prompts can also find them with prompts/list and read them with prompts/get.\n\
 Open data with the layer.addData command ({\"path\": …}) and save with project.saveAs ({\"path\": \"*.rgis\"}); \
 the server checks access before running operations.";
 
@@ -123,7 +123,7 @@ impl ArchiveBatch {
     }
     /// The command's reply reports changes made from the moment it actually runs, not from its
     /// admission: the queue may run user work or other reads first.
-    pub(crate) fn begin_landing(&mut self, s: &Session) {
+    pub(crate) fn begin_landing(&mut self, s: &mut Session) {
         if let Some((_, completion)) = &mut self.pending {
             completion.resume(s);
         }
@@ -169,9 +169,17 @@ impl ArchiveBatch {
                         args.get("command").and_then(Value::as_str).map(str::trim),
                         Some(
                             "identify"
+                                | "raster.spectral"
+                                | "edit.addFeature"
+                                | "edit.addPoint"
+                                | "edit.traverse"
+                                | "edit.paste"
+                                | "edit.addBox"
+                                | "edit.addCircle"
                                 | "map.reloadTiles"
                                 | "map.repairTiles"
                                 | "table.statistics"
+                                | "info.chart"
                                 | "data.similar"
                                 | "topology.validate"
                                 | "edit.previewShapeConversion"
@@ -180,6 +188,19 @@ impl ArchiveBatch {
                         )
                     )
                 {
+                    return None;
+                }
+                // Classify on the parameters as the command reads them (JSON text decoded), as the
+                // Assistant does (`tools::target`); ones that don't decode take the ordinary path.
+                let params = rustgis_engine::params_envelope(args.get("params")).ok()?;
+                if args.get("command").and_then(Value::as_str).map(str::trim) == Some("raster.spectral")
+                    && !rustgis_engine::cmd::imagery::spectral_reads_in_place(s, &params)
+                {
+                    return None;
+                }
+                if args.get("command").and_then(Value::as_str).map(str::trim).is_some_and(|c| {
+                    rustgis_engine::cmd::surface::COMMANDS.contains(&c) && !rustgis_engine::cmd::surface::reads_in_place(s, c, &params)
+                }) {
                     return None;
                 }
                 Some((id.clone(), ToolCall { id: request.clone(), name: name.into(), args }))
@@ -439,18 +460,6 @@ impl Server {
         }
     }
 
-    /// Why this server will not run the call without approval under its configured policy.
-    pub fn refusal(&self, s: &Session, call: &ToolCall) -> Option<String> {
-        match tools::policy_call(call) {
-            Err(e) => Some(e),
-            Ok(None) => None,
-            Ok(Some(call)) => match s.review(&self.scope(s), &call) {
-                Outcome::Allowed => None,
-                Outcome::NeedsApproval(p) => Some(p.review().why.clone()),
-                Outcome::Refused(e) => Some(e),
-            },
-        }
-    }
     /// Captures this server's named ingress; nested work inherits it through Session::run.
     fn scope(&self, s: &Session) -> Scope {
         let access = if let Some(level) = self.access_level {
@@ -530,7 +539,7 @@ fn tool_list() -> Vec<Value> {
         .into_iter()
         .map(|d| {
             let description = match d.name {
-                "run_command" => "Run a RustGIS command by id with JSON parameters (see search_commands for ids and parameters). Each run that changes the project is one undo step (edit.undo undoes it). File and network commands follow the desktop access level and approval prompts, or the standalone server's --access level (or legacy --yes grant). A notice that reports lost data with a loss code is also in the result's losses, as {code, kind, text, action}; for an assumed.* code, ask the user rather than guess.".to_string(),
+                "run_command" => "Run a RustGIS command by id with JSON parameters (see search_commands for ids and parameters). Each run that changes the project is one undo step (edit.undo undoes it). For edit.addPoint, newLayer:true creates a new Points layer regardless of selection (omit layer). File and network commands follow the desktop access level and approval prompts, or the standalone server's --access level (or legacy --yes grant). A notice that reports lost data with a loss code is also in the result's losses, as {code, kind, text, action}; for an assumed.* code, ask the user rather than guess.".to_string(),
                 "read_doc" => {
                     let pages: Vec<&str> = docs::PAGES.iter().map(|p| p.path).collect();
                     format!("Read a RustGIS documentation page or section as Markdown. Use next_offset to continue budgeted results. Pages: {}.", pages.join(", "))
@@ -603,7 +612,9 @@ pub(crate) fn snapshot_result_checked(
     let saved = match rustgis_engine::policy::snapshot_save_path(a) {
         Some(path) => {
             scope.check_live(Effects::NONE.with(rustgis_engine::policy::Effect::Files))?;
-            std::fs::write(path, png).map_err(|e| format!("could not save the snapshot to '{path}': {e}"))?;
+            // Checked again as it is written, under its admission's guard (#4005).
+            rustgis_engine::data::io::write_atomic(std::path::Path::new(path), png)
+                .map_err(|e| format!("could not save the snapshot to '{path}': {e}"))?;
             Some(path)
         }
         None => None,
@@ -692,6 +703,102 @@ impl rustgis_engine::policy::Revocation for FixedLive {
 mod identify_tests {
     use super::*;
 
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn mcp_spectral_points_and_zones_wait_for_source_values() {
+        for zone in [false, true] {
+            use rustgis_engine::data::raster::{ColorHint, Crs, GeoTransform, Raster, cogwrite};
+            let full = Raster::new(
+                "scene",
+                1,
+                1,
+                vec![vec![19.25], vec![42.5], vec![91.75]],
+                GeoTransform { origin_x: 10., origin_y: 46., pixel_width: 1., pixel_height: -1. },
+                Crs::LonLat,
+                None,
+                ColorHint::Rgb { alpha: false },
+                "Float32",
+            )
+            .unwrap();
+            let file = tempfile::Builder::new().suffix(".tif").tempfile().unwrap();
+            std::fs::write(file.path(), cogwrite::write(&full, 0).unwrap()).unwrap();
+            let mut held = full.clone();
+            held.set_embedded_source_revision(rustgis_engine::data::raster::FileRevision::of(file.path()).unwrap());
+            for band in &mut held.bands {
+                band.data.fill(7.);
+            }
+            let mut layer = rustgis_engine::map::raster::RasterLayer::from_path(held, file.path().display().to_string());
+            layer.in_place = true;
+            let mut s = Session::new(rustgis_engine::Project::default());
+            s.map_mut().add_raster("scene", layer);
+            let mut polygon = rustgis_engine::data::Dataset::new("zone", rustgis_engine::data::GeometryType::Polygon, vec![]);
+            let ring = [(10., 45.), (11., 45.), (11., 46.), (10., 46.), (10., 45.)]
+                .into_iter()
+                .map(|(x, y)| rustgis_engine::geom::Coord::new(x, y))
+                .collect();
+            polygon.push(Some(rustgis_engine::data::Geometry::Polygon(vec![vec![ring]])), vec![]);
+            s.map_mut().add_dataset(polygon);
+            let params = if zone { json!({"layer":"scene","zone":"zone"}) } else { json!({"layer":"scene","points":[[10.5,45.5]]}) };
+            let mut server = Server::new(true);
+            server.full_access = true;
+            let scope = server.scope(&s);
+            let message = json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{
+                "name":"run_command","arguments":{"command":"raster.spectral","params":params}
+            }})
+            .to_string();
+            let ArchiveStep::Read(mut batch) = server.start_archive_batch(&mut s, &message, scope, vec![], "spectral") else {
+                panic!("spectral source read must wait")
+            };
+            let read = batch.take_read().unwrap().run(&rustgis_engine::analysis::control::Control::new()).unwrap();
+            batch.begin_landing(&mut s);
+            let result = rustgis_engine::cmd::reads::read_land(&mut s, read);
+            let ArchiveStep::Done(Some(reply), _) = batch.finish(&mut s, result) else { panic!("missing spectral reply") };
+            let reply: Value = serde_json::from_str(&reply).unwrap();
+            assert_eq!(reply["result"]["isError"], false, "{reply}");
+            let text = reply["result"]["content"][0]["text"].as_str().unwrap();
+            assert!(text.contains("19.25") && text.contains("42.5") && text.contains("91.75"), "{text}");
+            assert!(!text.contains("pending"));
+        }
+    }
+
+    /// A table edit is not read as a surface read, whether its parameters come as an object or as
+    /// JSON text, nor a surface command whose id has spaces around it.
+    #[test]
+    fn mcp_table_edits_do_not_start_a_surface_read() {
+        use rustgis_engine::data::raster::{ColorHint, Crs, GeoTransform, Raster};
+        let raster = Raster::new(
+            "pixel",
+            1,
+            1,
+            vec![vec![7.]],
+            GeoTransform { origin_x: 10., origin_y: 46., pixel_width: 1., pixel_height: -1. },
+            Crs::LonLat,
+            None,
+            ColorHint::Gray,
+            "Float32",
+        )
+        .unwrap();
+        for (command, encoded) in [("edit.addFeature", false), ("edit.addFeature", true), (" edit.addFeature ", true)] {
+            let mut s = Session::new(rustgis_engine::Project::default());
+            let mut layer = rustgis_engine::map::raster::RasterLayer::from_path(raster.clone(), "/nonexistent-rustgis-point/pixel.tif");
+            layer.in_place = true;
+            s.map_mut().add_raster("pixel", layer);
+            s.project.add_table(rustgis_engine::data::Dataset::new("T", rustgis_engine::data::GeometryType::None, Vec::new()));
+            s.run("edit.elevation", &json!({"mode":"surface","surface":"pixel"})).unwrap();
+            let params = json!({"table":"T"});
+            let params = if encoded { Value::String(params.to_string()) } else { params };
+            let mut server = Server::new(true);
+            server.full_access = true;
+            let scope = server.scope(&s);
+            let message = json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{
+                "name":"run_command","arguments":{"command":command,"params":params}
+            }})
+            .to_string();
+            let step = server.start_archive_batch(&mut s, &message, scope, vec![], "table");
+            assert!(matches!(step, ArchiveStep::Done(..)), "{command:?} encoded={encoded} was classified as a surface read");
+        }
+    }
+
     #[test]
     fn mcp_identify_preserves_preparation_notices_and_excludes_wait_notices() {
         let mut s = Session::new(rustgis_engine::Project::default());
@@ -725,7 +832,7 @@ mod identify_tests {
         assert!(refusal.contains("refused WMS"), "{refusal}");
         s.notify("unrelated while reading", false);
         let read = batch.take_read().unwrap().run(&rustgis_engine::analysis::control::Control::new()).unwrap();
-        batch.begin_landing(&s);
+        batch.begin_landing(&mut s);
         let result = rustgis_engine::cmd::reads::read_land(&mut s, read);
         let ArchiveStep::Done(Some(reply), _) = batch.finish(&mut s, result) else { panic!("missing reply") };
         let reply: Value = serde_json::from_str(&reply).unwrap();

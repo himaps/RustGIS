@@ -1,6 +1,6 @@
 use super::{
-    FRAMES_REDRAW_S, PageWait, RULER, first_ink, handle_at, landing, page_rect, redraw_due, resized, rotate_handle, snap_to, to_screen,
-    turned,
+    FRAMES_REDRAW_S, PageWait, RULER, first_ink, handle_at, landing, page_rect, redraw_due, redraw_pause, resized, rotate_handle, snap_to,
+    to_screen, turned,
 };
 use crate::RustGisApp;
 use egui::{Event, Key, Modifiers, PointerButton, Pos2, Rect, vec2};
@@ -18,7 +18,7 @@ fn frame_approximations_are_said_once_a_kind() {
     let said = |n: u32| rustgis_engine::render::ShadowsSaid {
         notices: vec![format!("Roads: {n} dashed line(s) drawn solid").into()],
         keys: vec!["approximated\0Roads\0dashes".to_string()],
-        to_come: false,
+        ..Default::default()
     };
     super::say_frame_shadows(&mut app, &said(5));
     super::say_frame_shadows(&mut app, &said(7));
@@ -46,6 +46,7 @@ fn inked(paper: Rgba, background: Option<Rgba>, under: impl FnOnce(&mut Layout),
             sort: None,
             descending: false,
             selected_only: false,
+            in_frame_only: false,
         },
     );
     layout.element_mut(id).unwrap().background = background.map(Background::filled);
@@ -207,6 +208,9 @@ fn ink_reads_no_map_or_picture() {
     assert_eq!(boxed(Box::new(map(full, triangle(0.4)))), PAGE, "outside the polygon");
     let reversed = FrameShape::Polygon(vec![(0.0, 0.0), (0.0, 1.0), (1.0, 0.0)]);
     assert_eq!(boxed(Box::new(map(full, reversed))), INK, "inside a polygon wound the other way");
+    // A shape from a layer's polygons (#3457) is only placed as the frame is drawn: its box counts.
+    let shaped = FrameShape::Layer { layer: "Area".into(), filter: None };
+    assert_eq!(boxed(Box::new(map(corner, shaped))), INK, "a frame shaped by a layer, by its box");
     let hidden = |l: &mut Layout| {
         map(full, FrameShape::Rectangle)(l);
         l.elements.last_mut().unwrap().visible = false;
@@ -219,11 +223,11 @@ fn ink_reads_no_map_or_picture() {
     assert_eq!(inked(PAGE, None, over_map, nothing), PAGE, "a box over a map counts");
 }
 
-/// In the browser, a page drawn while its frames' tiles were on their way is drawn again as
+/// A page drawn while its frames' tiles were on their way is drawn again as
 /// they land, at most every `FRAMES_REDRAW_S`, without asking about legends.
 #[test]
 fn a_page_missing_tiles_is_drawn_again_as_they_land() {
-    let w = PageWait { landed: (7, 3), frames: true, drawn: 10.0 };
+    let w = PageWait { landed: (7, 3), frames: true, drawn: Some(10.0), pause: FRAMES_REDRAW_S };
     let legends = || panic!("the frames' wait doesn't ask about legends");
     assert!(redraw_due(w, (8, 3), 10.0 + FRAMES_REDRAW_S, legends), "a tile landed, long enough since the last drawing");
     assert!(!redraw_due(w, (8, 3), 10.0 + FRAMES_REDRAW_S / 2.0, legends), "a tile landed, but too soon after the last drawing");
@@ -234,7 +238,7 @@ fn a_page_missing_tiles_is_drawn_again_as_they_land() {
 /// a frame drawn short of it is drawn again too (#1534).
 #[test]
 fn a_page_missing_a_streamed_read_is_drawn_again_as_it_lands() {
-    let w = PageWait { landed: (7, 3), frames: true, drawn: 10.0 };
+    let w = PageWait { landed: (7, 3), frames: true, drawn: Some(10.0), pause: FRAMES_REDRAW_S };
     assert!(redraw_due(w, (7, 4), 10.0 + FRAMES_REDRAW_S, || false), "a read landed");
     assert!(!redraw_due(w, (7, 4), 10.0 + FRAMES_REDRAW_S / 2.0, || false), "a read landed, but too soon");
 }
@@ -243,10 +247,139 @@ fn a_page_missing_a_streamed_read_is_drawn_again_as_it_lands() {
 /// every fetch: the map's own tiles land too (#1177).
 #[test]
 fn a_page_missing_legend_pictures_is_drawn_again_once_they_land() {
-    let w = PageWait { landed: (7, 3), frames: false, drawn: 10.0 };
+    let w = PageWait { landed: (7, 3), frames: false, drawn: Some(10.0), pause: FRAMES_REDRAW_S };
     assert!(redraw_due(w, (8, 3), 10.0, || false), "the pictures landed");
     assert!(!redraw_due(w, (8, 3), 60.0, || true), "a fetch landed, but a picture is still on its way");
     assert!(!redraw_due(w, (7, 3), 60.0, || false), "nothing landed");
+}
+
+/// A web tile layer's fetch, as the test's fetcher gets it: the address and where its answer goes.
+type Asked = (String, rustgis_engine::render::rustgis_tiles::cache::Done);
+
+/// The layout view on a new layout whose frame draws the web tile layer "Walls" from `host`, with
+/// the fetches it makes held until the test answers them.
+fn showing_tiles(host: &str) -> (egui_kittest::Harness<'static, RustGisApp>, std::sync::mpsc::Receiver<Asked>) {
+    use rustgis_engine::map::{TileKind, TileLayer};
+    let (tx, rx) = std::sync::mpsc::channel();
+    rustgis_engine::render::rustgis_tiles::cache::set_fetcher(move |url, done| {
+        let _ = tx.send((url, done));
+    });
+    let mut app = RustGisApp::with_sample();
+    app.session.map_mut().tiles.push(TileLayer::new("Walls", TileKind::Raster, format!("https://{host}/{{z}}/{{x}}/{{y}}.png")));
+    app.run("layout.new", json!({"name": "Tiles"})).unwrap();
+    let mut fonts = false;
+    let mut h = egui_kittest::Harness::builder().with_size(vec2(1000.0, 760.0)).build_ui_state(
+        move |ui, app: &mut RustGisApp| {
+            if !fonts {
+                crate::theme::install_fonts(ui.ctx(), &[], None);
+                fonts = true;
+                return;
+            }
+            super::show(app, ui);
+        },
+        app,
+    );
+    h.run_steps(3);
+    (h, rx)
+}
+
+/// Answers each fetch with `answer` until the page is drawn with nothing left on its way.
+fn answer_until_settled(
+    h: &mut egui_kittest::Harness<'static, RustGisApp>,
+    rx: &std::sync::mpsc::Receiver<Asked>,
+    answer: impl Fn() -> Result<Vec<u8>, String>,
+) {
+    for _ in 0..200 {
+        for (_, done) in rx.try_iter() {
+            done(answer());
+        }
+        h.run_steps(3);
+        if h.state().layout.page_wait.is_none() {
+            return;
+        }
+    }
+    panic!("the page never settled");
+}
+
+/// The busy marks shown, by their role and name.
+pub(super) fn busy_marks(h: &egui_kittest::Harness<'static, RustGisApp>) -> usize {
+    use egui_kittest::kittest::Queryable;
+    h.query_all_by_role_and_label(egui::accesskit::Role::ProgressIndicator, "Page still loading").count()
+}
+
+fn a_tile() -> Vec<u8> {
+    let mut png = std::io::Cursor::new(Vec::new());
+    image::RgbaImage::from_pixel(256, 256, image::Rgba([220, 20, 20, 255])).write_to(&mut png, image::ImageFormat::Png).unwrap();
+    png.into_inner()
+}
+
+/// The desktop's page doesn't hold the window for tiles still on their way: it is drawn with what
+/// has come, and again as the others land (#3253).
+#[test]
+fn the_desktop_page_is_drawn_before_its_tiles_and_again_as_they_land() {
+    let _turn = crate::fetching::turn();
+    let (mut h, rx) = showing_tiles("layout-tiles.test");
+    let wait = h.state().layout.page_wait.expect("drawn without waiting for the tiles");
+    assert!(wait.frames, "a frame was drawn short");
+    assert!(h.state().layout.texture.is_some(), "what there is of the page is shown");
+    assert_eq!(busy_marks(&h), 1, "the page says something is still on its way");
+    h.run_steps(3);
+    let delay = h.output().viewport_output[&egui::ViewportId::ROOT].repaint_delay;
+    assert!(delay >= std::time::Duration::from_millis(200), "the busy mark waits for the page's timer, not each frame: {delay:?}");
+    let png = a_tile();
+    answer_until_settled(&mut h, &rx, || Ok(png.clone()));
+    assert_eq!(busy_marks(&h), 0, "a whole page says nothing");
+}
+
+/// A page whose tiles fail settles, and says so once however often it was drawn (#3253).
+#[test]
+fn a_page_whose_tiles_fail_settles_and_says_so_once() {
+    let _turn = crate::fetching::turn();
+    let (mut h, rx) = showing_tiles("layout-tiles-fail.test");
+    assert!(h.state().layout.page_wait.is_some_and(|w| w.frames));
+    answer_until_settled(&mut h, &rx, || Err("refused".to_string()));
+    h.state_mut().layout.redraw();
+    h.run_steps(3);
+    let said: Vec<_> = h.state().session.notices.iter().filter(|n| n.text.contains("Walls")).map(|n| n.text.clone()).collect();
+    assert_eq!(said.len(), 1, "{said:?}");
+}
+
+/// A page that takes long to draw waits longer before what lands draws it again, so the window
+/// stays free most of the time while tiles stream in (#3253).
+#[test]
+fn a_slow_page_waits_longer_before_it_is_drawn_again() {
+    let ms = std::time::Duration::from_millis;
+    assert_eq!(redraw_pause(ms(10)), FRAMES_REDRAW_S, "a quick page keeps the shortest pause");
+    assert_eq!(redraw_pause(ms(1000)), 4.0);
+    let w = PageWait { landed: (7, 3), frames: true, drawn: Some(10.0), pause: 4.0 };
+    assert!(!redraw_due(w, (8, 3), 13.0, || false), "a tile landed, but too soon after a slow drawing");
+    assert!(redraw_due(w, (8, 3), 14.0, || false), "its pause is over");
+    let just = PageWait { drawn: None, ..w };
+    assert!(!redraw_due(just, (8, 3), 60.0, || false), "the pause hasn't started before a frame after the drawing");
+}
+
+/// What lands while the pointer drags on the page doesn't redraw it under the drag; it is drawn
+/// once the drag is over (#3253).
+#[test]
+fn tiles_landing_during_a_drag_redraw_the_page_after_it() {
+    let _turn = crate::fetching::turn();
+    let (mut h, rx) = showing_tiles("layout-tiles-drag.test");
+    let at = Pos2::new(400.0, 400.0);
+    h.drag_at(at);
+    h.step();
+    h.hover_at(at + vec2(40.0, 0.0));
+    h.step();
+    assert!(h.state().layout.drag.is_some(), "a drag is under way");
+    let drawn = h.state().layout.page_wait.expect("tiles are still on their way").drawn;
+    let png = a_tile();
+    for (_, done) in rx.try_iter() {
+        done(Ok(png.clone()));
+    }
+    h.run_steps(8);
+    assert_eq!(h.state().layout.page_wait.map(|w| w.drawn), Some(drawn), "not redrawn under the drag");
+    h.drop_at(at + vec2(40.0, 0.0));
+    h.step();
+    answer_until_settled(&mut h, &rx, || Ok(png.clone()));
 }
 
 #[test]
@@ -533,7 +666,7 @@ fn a_panned_frame_shows_map_beyond_its_edges() {
     // Mid-pan: the frame's map with its overscan is drawn, three frames wide and high.
     let (pid, map) = h.state().layout.pan_preview.clone().expect("a preview while panning");
     assert_eq!(pid, id);
-    let size = map.expect("the frame's map was drawn").size();
+    let size = map.expect("the frame's map was drawn").resolution();
     let frame_px = (e.w as f32 * s * h.ctx.pixels_per_point(), e.h as f32 * s * h.ctx.pixels_per_point());
     assert!(
         (size[0] as f32 - 3.0 * frame_px.0).abs() < 3.0 && (size[1] as f32 - 3.0 * frame_px.1).abs() < 3.0,
@@ -2008,6 +2141,97 @@ fn a_north_arrow_takes_a_halo_in_the_format_pane() {
     assert_eq!(halo(&h), TextHalo::default());
 }
 
+/// A north arrow's SVG (#4391) is chosen and removed in the Format pane, one undo step each, and
+/// while it is drawn the rows it doesn't use (Style, Font, halo) are dimmed, Fill and Outline not.
+#[test]
+fn a_north_arrows_svg_is_chosen_and_removed_in_the_format_pane() {
+    use egui::accesskit::Role;
+    use egui_kittest::kittest::{NodeT, Queryable};
+    use rustgis_engine::map::layout::ElementKind;
+    let dir = tempfile::tempdir().unwrap();
+    let at = |name: &str| dir.path().join(name).display().to_string();
+    let (arrow_file, note) = (at("north.svg"), at("note.svg"));
+    let text = r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10"><path d="M5 0L10 10H0Z"/></svg>"#;
+    std::fs::write(&arrow_file, text).unwrap();
+    std::fs::write(&note, "a note, not an SVG").unwrap();
+    crate::dialogs::PICKED.with(|p| *p.borrow_mut() = None);
+    let mut app = RustGisApp::with_sample();
+    app.run("layout.new", json!({"name": "Arrow", "template": "map"})).unwrap();
+    let li = app.session.active_layout.unwrap();
+    let id = app.session.project.layouts[li].elements.iter().find(|e| matches!(e.kind, ElementKind::NorthArrow { .. })).unwrap().id;
+    app.run("layout.update", json!({"layout": li, "element": id, "halo": true})).unwrap();
+    app.layout.selected = Some(id);
+    let svg = |h: &egui_kittest::Harness<'_, RustGisApp>| match &h.state().session.project.layouts[li].element(id).unwrap().kind {
+        ElementKind::NorthArrow { svg, .. } => svg.as_deref().map(String::from),
+        kind => panic!("{kind:?}"),
+    };
+    // Whether the rows the SVG doesn't use are dimmed, all alike.
+    let dimmed = |h: &egui_kittest::Harness<'_, RustGisApp>| {
+        let rows = [(Role::ComboBox, "Style"), (Role::ComboBox, "Font"), (Role::CheckBox, "Halo"), (Role::SpinButton, "Halo width")];
+        let off = rows.map(|(role, label)| h.get_by_role_and_label(role, label).accesskit_node().is_disabled());
+        assert!(off.iter().all(|d| *d == off[0]), "{off:?}");
+        let colours: Vec<bool> = h.query_all_by_role(Role::ColorWell).map(|n| n.accesskit_node().is_disabled()).collect();
+        assert_eq!(colours, [false, false], "Fill and Outline stay usable");
+        off[0]
+    };
+    let mut h = format_harness(app);
+    let depth = h.state().session.undo_depth();
+    h.run_steps(3);
+    assert_eq!(h.state().session.undo_depth(), depth, "opening the pane changed nothing");
+    assert!(h.query_by_label("Remove").is_none() && h.query_by_label("Custom").is_none());
+    h.get_by_label("None");
+    assert!(!dimmed(&h));
+    choose_file(&mut h, None);
+    assert_eq!(h.state().session.undo_depth(), depth, "a cancelled dialog sends nothing");
+    let mark = h.state().session.notice_mark();
+    choose_file(&mut h, Some(&note));
+    assert_eq!((svg(&h), h.state().session.undo_depth()), (None, depth), "a file that isn't an SVG changes nothing");
+    assert!(h.state().session.notices_since(mark).iter().any(|n| n.error && n.text.contains("north arrow's image")), "it says why");
+    choose_file(&mut h, Some(&arrow_file));
+    assert_eq!((svg(&h).as_deref(), h.state().session.undo_depth()), (Some(text), depth + 1));
+    h.get_by_label("Custom");
+    assert!(dimmed(&h));
+    h.get_by_label("Remove").click();
+    h.run_steps(3);
+    assert_eq!((svg(&h), h.state().session.undo_depth()), (None, depth + 2));
+    assert!(h.query_by_label("Custom").is_none() && !dimmed(&h));
+    h.state_mut().run("edit.undo", json!({})).unwrap();
+    h.run_steps(3);
+    assert!(svg(&h).is_some() && dimmed(&h), "the rows follow undo");
+}
+
+/// A saved SVG that can't be drawn leaves the built-in arrow (#4391): its rows stay usable and
+/// Remove takes the SVG away.
+#[test]
+fn a_north_arrows_undrawable_svg_keeps_its_rows_and_can_be_removed() {
+    use egui::accesskit::Role;
+    use egui_kittest::kittest::{NodeT, Queryable};
+    use rustgis_engine::map::layout::{ElementKind, Layout};
+    let mut app = RustGisApp::with_sample();
+    app.run("layout.new", json!({"name": "Arrow", "template": "map"})).unwrap();
+    let mut broken: Layout = app.session.project.layouts[app.session.active_layout.unwrap()].clone();
+    broken.name = "Broken".to_string();
+    for e in &mut broken.elements {
+        if let ElementKind::NorthArrow { svg, .. } = &mut e.kind {
+            *svg = Some("not an svg".into());
+        }
+    }
+    app.run("layout.import", json!({"text": serde_json::to_string(&broken).unwrap()})).unwrap();
+    let li = app.session.project.layouts.iter().position(|l| l.name == "Broken").unwrap();
+    app.session.active_layout = Some(li);
+    let id = app.session.project.layouts[li].elements.iter().find(|e| matches!(e.kind, ElementKind::NorthArrow { .. })).unwrap().id;
+    app.layout.selected = Some(id);
+    let mut h = format_harness(app);
+    h.run_steps(3);
+    h.get_by_label("Custom");
+    assert!(!h.get_by_role_and_label(Role::ComboBox, "Style").accesskit_node().is_disabled());
+    assert!(!h.get_by_role_and_label(Role::ComboBox, "Font").accesskit_node().is_disabled());
+    h.get_by_label("Remove").click();
+    h.run_steps(3);
+    let kind = &h.state().session.project.layouts[li].element(id).unwrap().kind;
+    assert!(matches!(kind, ElementKind::NorthArrow { svg: None, .. }), "{kind:?}");
+}
+
 /// A legend's halo (#3722) is set in the Format pane through layout.update.
 #[test]
 fn a_legend_takes_a_halo_in_the_format_pane() {
@@ -2080,6 +2304,107 @@ fn a_text_takes_a_halo_in_the_format_pane() {
     h.get_by_label("Automatic");
     h.state_mut().run("edit.undo", json!({})).unwrap();
     assert_eq!(halo(&h), TextHalo::default());
+}
+
+/// A text's outline (#3459) is set in the Format pane: its colour, width and fill shown once on,
+/// and turned off, its letters filled again.
+#[test]
+fn a_text_takes_an_outline_in_the_format_pane() {
+    use egui_kittest::kittest::Queryable;
+    use rustgis_engine::map::layout::{ElementKind, TextFill, TextOutline};
+    let mut app = RustGisApp::with_sample();
+    app.run("layout.new", json!({"name": "Text", "template": "map"})).unwrap();
+    let li = app.session.active_layout.unwrap();
+    let text = app.session.project.layouts[li].elements.iter().find(|e| matches!(e.kind, ElementKind::Text { .. })).unwrap().id;
+    app.layout.selected = Some(text);
+    let mut fonts = false;
+    let mut h = egui_kittest::Harness::builder().with_size(vec2(1200.0, 900.0)).build_ui_state(
+        move |ui, app: &mut RustGisApp| {
+            if !fonts {
+                crate::theme::install_fonts(ui.ctx(), &[], None);
+                fonts = true;
+                return;
+            }
+            with_format(app, ui);
+        },
+        app,
+    );
+    h.run_steps(3);
+    let look = |h: &egui_kittest::Harness<'_, RustGisApp>| match &h.state().session.project.layouts[li].element(text).unwrap().kind {
+        ElementKind::Text { outline, fill, color, .. } => (*outline, *fill, *color),
+        _ => panic!("a text"),
+    };
+    let ink = look(&h).2;
+    // Without an outline its Fill is still offered, for a hatch (#3459).
+    assert!(h.query_by_label("Outline width").is_none() && h.query_by_label("Fill").is_some());
+    h.get_by_label("Outline").click();
+    h.run_steps(3);
+    assert_eq!(look(&h).0, Some(TextOutline::new(ink, 0.5)));
+    assert!(h.query_by_label("Outline width").is_some() && h.query_by_label("Outline color").is_some());
+    h.get_by_label("Fill").click();
+    h.run_steps(3);
+    h.get_by_label("None").click();
+    h.run_steps(3);
+    assert_eq!(look(&h).1, TextFill::None);
+    // Off, the outline goes and the letters are filled again, in one step.
+    h.get_by_label("Outline").click();
+    h.run_steps(3);
+    assert_eq!((look(&h).0, look(&h).1), (None, TextFill::Solid));
+    h.state_mut().run("edit.undo", json!({})).unwrap();
+    assert_eq!(look(&h).1, TextFill::None);
+}
+
+/// A text's letters are hatched from the Format pane (#3459), without an outline: its angle,
+/// spacing and width rows show once it is, and taking an outline away keeps the hatch.
+#[test]
+fn a_text_takes_a_hatch_in_the_format_pane() {
+    use egui_kittest::kittest::Queryable;
+    use rustgis_engine::map::layout::{ElementKind, TextFill, TextHatch};
+    let mut app = RustGisApp::with_sample();
+    app.run("layout.new", json!({"name": "Text", "template": "map"})).unwrap();
+    let li = app.session.active_layout.unwrap();
+    let text = app.session.project.layouts[li].elements.iter().find(|e| matches!(e.kind, ElementKind::Text { .. })).unwrap().id;
+    app.layout.selected = Some(text);
+    let mut fonts = false;
+    let mut h = egui_kittest::Harness::builder().with_size(vec2(1200.0, 900.0)).build_ui_state(
+        move |ui, app: &mut RustGisApp| {
+            if !fonts {
+                crate::theme::install_fonts(ui.ctx(), &[], None);
+                fonts = true;
+                return;
+            }
+            with_format(app, ui);
+        },
+        app,
+    );
+    h.run_steps(3);
+    let fill = |h: &egui_kittest::Harness<'_, RustGisApp>| match &h.state().session.project.layouts[li].element(text).unwrap().kind {
+        ElementKind::Text { fill, .. } => *fill,
+        _ => panic!("a text"),
+    };
+    assert!(h.query_by_label("Hatch spacing").is_none());
+    h.get_by_label("Fill").click();
+    h.run_steps(3);
+    // Letters with neither a fill nor an outline wouldn't show: None isn't offered.
+    assert!(h.query_by_label("None").is_none());
+    h.get_by_label("Hatch").click();
+    h.run_steps(3);
+    assert_eq!(fill(&h), TextFill::Hatch(TextHatch::default()));
+    for row in ["Hatch angle", "Hatch spacing", "Hatch width"] {
+        assert!(h.query_by_label(row).is_some(), "{row}");
+    }
+    // An outline on and off again leaves the letters hatched.
+    h.get_by_label("Outline").click();
+    h.run_steps(3);
+    h.get_by_label("Outline").click();
+    h.run_steps(3);
+    assert_eq!(fill(&h), TextFill::Hatch(TextHatch::default()));
+    // An angle past the row's range, as a command may set it, isn't rewritten by showing it.
+    h.state_mut().run("layout.update", json!({"element": text, "fill": {"hatch": {"angle": 179.95}}})).unwrap();
+    let steps = h.state().session.undo_depth();
+    h.run_steps(5);
+    assert_eq!(fill(&h), TextFill::Hatch(TextHatch { angle: 179.95, ..TextHatch::default() }));
+    assert_eq!(h.state().session.undo_depth(), steps);
 }
 
 /// A scale bar's details are set in the Format pane through layout.update, each one undo step.
@@ -2590,6 +2915,42 @@ fn an_overview_frame_numbers_its_extent_indicators() {
     assert!(!numbered(h.state()), "and off again");
 }
 
+/// An extent indicator's Fill box (#4019) fills its outline with the outline's colour at a quarter
+/// of its strength, and takes the fill away again.
+#[test]
+fn an_extent_indicator_takes_a_fill_and_drops_it() {
+    use egui_kittest::kittest::Queryable;
+    let mut app = RustGisApp::with_sample();
+    app.run("layout.new", json!({"name": "Overview"})).unwrap();
+    let li = app.session.active_layout.unwrap();
+    let main = app.session.project.layouts[li].first_frame().unwrap();
+    let inset = app.run("layout.addFrame", json!({"x": 200, "y": 150, "w": 60, "h": 40})).unwrap()["element"].as_u64().unwrap() as u32;
+    app.run("layout.addElement", json!({"kind": "extentIndicator", "frame": inset, "of": main})).unwrap();
+    app.layout.selected = Some(inset);
+    let mut fonts = false;
+    let mut h = egui_kittest::Harness::builder().with_size(vec2(1200.0, 1100.0)).build_ui_state(
+        move |ui, app: &mut RustGisApp| {
+            if !fonts {
+                crate::theme::install_fonts(ui.ctx(), &[], None);
+                fonts = true;
+                return;
+            }
+            with_format(app, ui);
+        },
+        app,
+    );
+    h.run_steps(3);
+    let fill = |app: &RustGisApp| app.session.project.layouts[li].element(inset).unwrap().kind.extent_indicators()[0].fill;
+    assert_eq!(fill(h.state()), None);
+    h.get_by_role_and_label(egui::accesskit::Role::CheckBox, "Fill").click();
+    h.run_steps(3);
+    let red = rustgis_engine::map::layout::INDICATOR_COLOR.0;
+    assert_eq!(fill(h.state()), Some(rustgis_engine::map::Rgba([red[0], red[1], red[2], 0x40])));
+    h.get_by_role_and_label(egui::accesskit::Role::CheckBox, "Fill").click();
+    h.run_steps(3);
+    assert_eq!(fill(h.state()), None, "and off again");
+}
+
 /// A frame's Section Lines section (#2863) adds one each way, renames it, says one isn't drawn
 /// when its place is outside the frame, and removes it.
 #[test]
@@ -2719,7 +3080,7 @@ fn a_legend_leaves_out_the_layers_unticked() {
     app.run("layout.update", json!({"element": legend, "exclude": ["Cities"]})).unwrap();
     app.layout.selected = Some(legend);
     let mut fonts = false;
-    let mut h = egui_kittest::Harness::builder().with_size(vec2(1200.0, 900.0)).build_ui_state(
+    let mut h = egui_kittest::Harness::builder().with_size(vec2(1200.0, 1100.0)).build_ui_state(
         move |ui, app: &mut RustGisApp| {
             if !fonts {
                 crate::theme::install_fonts(ui.ctx(), &[], None);
@@ -3206,6 +3567,37 @@ fn a_legends_layers_expand_to_their_labels() {
     h.get_by_label("Hide the labels of Countries").click();
     h.run_steps(3);
     assert!(h.query_by_label("Label of Countries").is_none());
+}
+
+/// Each class of a legend's layer has a box beside its label, ticked while the legend lists the
+/// class: unticking leaves it out and ticking lists it again, one undo step each (#3735).
+#[test]
+fn a_legends_class_box_leaves_the_class_out() {
+    use egui::accesskit::{Role, Toggled};
+    use egui_kittest::kittest::{NodeT, Queryable};
+    let (mut h, li, legend) = countries_open(0, json!({}));
+    let countries = h.state().session.map().layers.iter().find(|l| l.name == "Countries").unwrap();
+    let classes = rustgis_engine::render::layout::class_row_labels(countries);
+    let hidden = |h: &egui_kittest::Harness<'_, RustGisApp>| {
+        let kind = serde_json::to_value(&h.state().session.project.layouts[li].element(legend).unwrap().kind).unwrap();
+        kind["Legend"]["hidden_classes"]["Countries"].clone()
+    };
+    let tick = |c: &str| format!("List {c} of Countries");
+    let ticked = |h: &egui_kittest::Harness<'_, RustGisApp>, c: &str| {
+        h.get_by_role_and_label(Role::CheckBox, &tick(c)).accesskit_node().toggled() == Some(Toggled::True)
+    };
+    assert!(classes.iter().all(|c| ticked(&h, c)), "every class listed at first");
+    let depth = h.state().session.undo_depth();
+    // Saved in order, whichever goes first.
+    let mut both = vec![classes[0].clone(), classes[1].clone()];
+    both.sort();
+    for (c, left_out) in [(&classes[1], json!([classes[1]])), (&classes[0], json!(both)), (&classes[1], json!([classes[0]]))] {
+        h.get_by_role_and_label(Role::CheckBox, &tick(c)).click();
+        h.run_steps(3);
+        assert_eq!(hidden(&h), left_out, "{c}");
+    }
+    assert_eq!(h.state().session.undo_depth(), depth + 3);
+    assert!(!ticked(&h, &classes[0]) && ticked(&h, &classes[1]));
 }
 
 /// What the box labelled `label` holds.
@@ -3756,6 +4148,52 @@ fn with_format(app: &mut RustGisApp, ui: &mut egui::Ui) {
     super::save_drafts(app);
 }
 
+/// The grid's Type picked in the Format pane goes through `layout.update`, so the step a type
+/// change clears is said with its loss code, once (#4067).
+#[test]
+fn the_format_panes_grid_type_says_the_step_it_cleared() {
+    use egui::accesskit::Role;
+    use egui_kittest::kittest::Queryable;
+    use rustgis_engine::data::loss::LossCode;
+    use rustgis_engine::map::layout::{ElementKind, GridKind};
+    let mut app = RustGisApp::with_sample();
+    app.run("layout.new", json!({"name": "Hike"})).unwrap();
+    let li = app.session.active_layout.unwrap();
+    let frame = app.session.project.layouts[li].elements.iter().find(|e| e.kind.code() == "mapFrame").unwrap().id;
+    app.run("layout.addElement", json!({"kind": "grid", "step": 10})).unwrap();
+    app.run("ui.pane.format", json!({})).unwrap();
+    app.layout.selected = Some(frame);
+    let mark = app.session.notice_mark();
+    let mut fonts = false;
+    let mut h = egui_kittest::Harness::builder().with_size(vec2(1200.0, 1400.0)).build_ui_state(
+        move |ui, app: &mut RustGisApp| {
+            if !fonts {
+                crate::theme::install_fonts(ui.ctx(), &[], None);
+                fonts = true;
+                return;
+            }
+            with_format(app, ui);
+        },
+        app,
+    );
+    h.run_steps(3);
+    h.get_by_role_and_label(Role::ComboBox, "Type").click();
+    h.run_steps(2);
+    h.get_by_label("Measured grid").click();
+    h.run_steps(3);
+    let kind = &h.state().session.project.layouts[li].element(frame).unwrap().kind;
+    assert!(matches!(kind, ElementKind::MapFrame { grid: Some(g), .. } if g.kind == GridKind::Measured && g.step == 0.0), "{kind:?}");
+    let said: Vec<_> = h
+        .state()
+        .session
+        .notices_since(mark)
+        .iter()
+        .filter(|n| n.loss() == Some(LossCode::ChangedGridTypeStep))
+        .map(|n| n.text.clone())
+        .collect();
+    assert!(said.len() == 1 && said[0].contains("step of 10\u{b0}"), "{said:?}");
+}
+
 /// A frame's grid in the Format pane: a graticule's degree rows, or a measured grid's
 /// coordinate system (typed, set once left), short labels and MGRS labels.
 #[test]
@@ -3992,9 +4430,11 @@ fn stack_by_stacks_a_charts_bars() {
     assert_eq!(stack(&h), None);
     h.get_by_role_and_label(Role::ComboBox, "Stack by").click();
     h.run_steps(2);
-    h.get_by_label("income_grp").click();
+    // One near the top of the list: the countries' fields come in their file's order (#4196),
+    // and the last is past the list's height.
+    h.get_by_label("region_un").click();
     h.run_steps(3);
-    assert_eq!(stack(&h).as_deref(), Some("income_grp"));
+    assert_eq!(stack(&h).as_deref(), Some("region_un"));
     // Taking a mean lets the stack go, and the row with it.
     h.state_mut().run("layout.update", json!({"layout": li, "element": id, "statistic": "mean"})).unwrap();
     h.run_steps(2);
@@ -4112,6 +4552,59 @@ fn a_typed_section_name_or_crs_with_no_box_left_is_dropped() {
     super::save_drafts(&mut app);
     assert_eq!((names_and_crs(&app, li, frame), app.session.undo_depth()), before);
     assert!(app.layout.typing.is_empty());
+}
+
+#[test]
+fn moving_the_open_layout_does_not_reopen_format() {
+    let mut app = RustGisApp::with_sample();
+    for name in ["First", "Second"] {
+        app.run("layout.new", json!({"name": name})).unwrap();
+    }
+    let layout = &app.session.project.layouts[app.session.active_layout.unwrap()];
+    app.layout.selected = layout.elements.first().map(|element| element.id);
+    let mut h = format_harness(app);
+    h.run_steps(3);
+    assert_eq!(h.state().ui.right, Some(crate::RightPane::Format));
+    h.state_mut().ui.right = None;
+    h.state_mut().run("layout.move", json!({"name": "Second", "to": 0})).unwrap();
+    h.run_steps(3);
+    assert!(h.state().layout.selected.is_some());
+    assert_eq!(h.state().ui.right, None);
+}
+
+#[test]
+fn moving_a_layout_keeps_the_draft_in_the_open_format_field() {
+    let mut app = RustGisApp::with_sample();
+    for name in ["First", "Second"] {
+        app.run("layout.new", json!({"name": name})).unwrap();
+    }
+    let before = app.session.active_layout.unwrap();
+    let element = app.session.project.layouts[before].elements.iter().find(|e| e.name == "Title").unwrap();
+    let (id, original) = (element.id, element.kind.clone());
+    app.layout.drawn = Some((before, id));
+    app.layout.typing.insert((before, id, "text".into()), "Still typing".into());
+    app.run("layout.move", json!({"name": "Second", "to": 0})).unwrap();
+    let after = app.session.active_layout.unwrap();
+    assert_ne!(before, after);
+    super::save_drafts(&mut app);
+    assert_eq!(app.layout.typing.get(&(after, id, "text".into())).map(String::as_str), Some("Still typing"));
+    assert_eq!(app.session.project.layouts[after].element(id).unwrap().kind, original);
+}
+
+#[test]
+fn nudge_undo_keys_follow_the_layout_when_it_moves() {
+    let mut app = RustGisApp::with_sample();
+    for name in ["First", "Second"] {
+        app.run("layout.new", json!({"name": name})).unwrap();
+    }
+    let active = |app: &RustGisApp| app.session.project.layouts[app.session.active_layout.unwrap()].instance_id();
+    let key = app.layout.nudge_key(active(&app), 1, 0.0);
+    app.run("layout.move", json!({"name": "Second", "to": 0})).unwrap();
+    let same = app.layout.nudge_key(active(&app), 1, 0.2);
+    assert_eq!(same, key);
+    app.run("layout.activate", json!({"name": "First"})).unwrap();
+    let other = app.layout.nudge_key(active(&app), 1, 0.3);
+    assert_ne!(other, key);
 }
 
 /// Text being typed for a layout's element stays that layout's when the layouts change places
@@ -4449,6 +4942,15 @@ fn format_harness(app: RustGisApp) -> egui_kittest::Harness<'static, RustGisApp>
     )
 }
 
+/// Clicks Choose File… with the dialog answering `picked` (cancelled when `None`).
+fn choose_file(h: &mut egui_kittest::Harness<'_, RustGisApp>, picked: Option<&str>) {
+    use egui_kittest::kittest::Queryable;
+    crate::dialogs::PICKED.with(|p| *p.borrow_mut() = picked.map(String::from));
+    h.get_by_label("Choose File…").click();
+    h.run_steps(3);
+    assert!(crate::dialogs::PICKED.with(|p| p.borrow().is_none()), "the dialog was asked");
+}
+
 /// A picture's file in the Format pane: its name shown (the folders never in the label's text, only
 /// on hover and as its description for screen readers), opening sends nothing, Choose File…
 /// cancelled sends nothing, a file picked is read and remembered in one undo step, and a file
@@ -4483,17 +4985,10 @@ fn a_pictures_file_is_shown_and_chosen_again_in_one_undo_step() {
     assert_eq!(source.as_deref(), Some(first.as_str()));
     h.get_by_label("first.png");
     assert!(h.query_by_label(&first).is_none(), "the folders are never the label's text");
-    // Choose File… once the dialog has answered `picked` (cancelled when `None`).
-    let choose = |h: &mut egui_kittest::Harness<'_, RustGisApp>, picked: Option<&str>| {
-        crate::dialogs::PICKED.with(|p| *p.borrow_mut() = picked.map(String::from));
-        h.get_by_label("Choose File…").click();
-        h.run_steps(3);
-        assert!(crate::dialogs::PICKED.with(|p| p.borrow().is_none()), "the dialog was asked");
-    };
-    choose(&mut h, None);
+    choose_file(&mut h, None);
     assert_eq!(h.state().session.undo_depth(), depth, "a cancelled dialog sends nothing");
     assert_eq!(picture(h.state()), (Some(first.clone()), first_image.clone()));
-    choose(&mut h, Some(&second));
+    choose_file(&mut h, Some(&second));
     let (source, second_image) = picture(h.state());
     assert_eq!(source.as_deref(), Some(second.as_str()));
     assert_ne!(second_image, first_image, "the picked file is read");
@@ -4501,7 +4996,7 @@ fn a_pictures_file_is_shown_and_chosen_again_in_one_undo_step() {
     h.get_by_label("second.png");
     assert!(h.query_by_label("first.png").is_none());
     let mark = h.state().session.notice_mark();
-    choose(&mut h, Some(&note));
+    choose_file(&mut h, Some(&note));
     assert_eq!(picture(h.state()), (Some(second.clone()), second_image), "a file that isn't a picture changes nothing");
     assert_eq!(h.state().session.undo_depth(), depth + 1, "a refused file is no step");
     let refused: Vec<String> = h.state().session.notices_since(mark).iter().filter(|n| n.error).map(|n| n.text.clone()).collect();
@@ -4553,8 +5048,9 @@ fn the_layout_view_says_a_picture_drawn_as_a_grey_box_once() {
     let said = |app: &mut RustGisApp| -> Vec<String> {
         let mark = app.session.notice_mark();
         let layout = app.session.project.layouts[li].clone();
-        super::say_pictures_not_drawn(app, &layout);
-        super::say_pictures_not_drawn(app, &layout);
+        use rustgis_engine::render::layout::{pictures_not_drawn, pictures_notices};
+        super::say_pictures(app, pictures_notices(&pictures_not_drawn(&layout, &[])));
+        super::say_pictures(app, pictures_notices(&pictures_not_drawn(&layout, &[])));
         let notices = app.session.notices_since(mark);
         notices.iter().map(|n| n.text.clone()).filter(|t| t.contains("layout picture(s)")).collect()
     };
@@ -4959,6 +5455,343 @@ fn a_legend_takes_its_patch_size_in_the_format_pane() {
     assert_eq!(patch(&h), (100.0, 3.0), "the limits");
 }
 
+/// A legend's area patch shape is picked in the Format pane through layout.update, each choice one
+/// undo step; the shape already set, or the default over a file's unknown name, sends nothing (#3835).
+#[test]
+fn a_legends_area_patch_shape_is_picked_in_the_format_pane() {
+    use egui::accesskit::Role;
+    use egui_kittest::kittest::Queryable;
+    use rustgis_engine::map::layout::{ElementKind, LegendPatchShape};
+    let (mut h, li, legend) = legend_format(vec2(1200.0, 900.0));
+    let set = |h: &egui_kittest::Harness<'_, RustGisApp>| match &h.state().session.project.layouts[li].element(legend).unwrap().kind {
+        ElementKind::Legend { patch_shape, .. } => *patch_shape,
+        other => panic!("{other:?}"),
+    };
+    let shown = |h: &egui_kittest::Harness<'_, RustGisApp>| h.get_by_role_and_label(Role::ComboBox, "Area patch").value();
+    let pick = |h: &mut egui_kittest::Harness<'_, RustGisApp>, item: &str| {
+        h.get_by_role_and_label(Role::ComboBox, "Area patch").click();
+        h.run_steps(2);
+        // The item, not the combo box showing the same words.
+        h.get_by_role_and_label(Role::Button, item).click();
+        h.run_steps(3);
+    };
+    let depth = h.state().session.undo_depth();
+    assert_eq!(shown(&h).as_deref(), Some("Rectangle"));
+    pick(&mut h, "Rectangle");
+    assert_eq!(h.state().session.undo_depth(), depth, "the shape already set is no step");
+    pick(&mut h, "Rounded");
+    assert_eq!(set(&h), LegendPatchShape::Rounded);
+    assert_eq!(h.state().session.undo_depth(), depth + 1, "one step");
+    pick(&mut h, "Circle");
+    assert_eq!(set(&h), LegendPatchShape::Circle);
+    assert_eq!(h.state().session.undo_depth(), depth + 2, "one step");
+    assert_eq!(shown(&h).as_deref(), Some("Circle"));
+    h.state_mut().run("edit.undo", json!({})).unwrap();
+    h.run_steps(3);
+    assert_eq!(set(&h), LegendPatchShape::Rounded);
+    assert_eq!(shown(&h).as_deref(), Some("Rounded"));
+    for e in &mut h.state_mut().session.project.layouts[li].elements {
+        if let ElementKind::Legend { patch_shape, .. } = &mut e.kind {
+            *patch_shape = LegendPatchShape::Invalid;
+        }
+    }
+    // Changed by hand, so say so: the pane copies the layout again only at a new revision.
+    h.state_mut().session.revision += 1;
+    let depth = h.state().session.undo_depth();
+    h.run_steps(3);
+    assert_eq!(shown(&h).as_deref(), Some("Rectangle"));
+    pick(&mut h, "Rectangle");
+    assert_eq!(h.state().session.undo_depth(), depth);
+    assert_eq!(set(&h), LegendPatchShape::Invalid);
+}
+
+/// A legend's wrap is switched on in the Format pane at the room a class label has, the width typed
+/// within and past its limits, and switched off again, each change one undo step; the pane follows
+/// an undo and a legend that already has a width (#3854).
+#[test]
+fn a_legends_wrap_is_set_in_the_format_pane() {
+    use egui::accesskit::Role;
+    use egui_kittest::kittest::Queryable;
+    use rustgis_engine::map::layout::{ElementKind, LEGEND_WRAP_RANGE};
+    use rustgis_engine::render::layout::legend_wrap_room_mm;
+    let (mut h, li, legend) = legend_format(vec2(1200.0, 900.0));
+    let wrap = |h: &egui_kittest::Harness<'_, RustGisApp>| match &h.state().session.project.layouts[li].element(legend).unwrap().kind {
+        ElementKind::Legend { wrap_width, .. } => *wrap_width,
+        other => panic!("{other:?}"),
+    };
+    // What ticking offers: the room a label has in the legend's own box, columns, text and patch.
+    let room = |h: &egui_kittest::Harness<'_, RustGisApp>| {
+        let e = h.state().session.project.layouts[li].element(legend).unwrap();
+        match &e.kind {
+            ElementKind::Legend { columns, text_size, patch_width, .. } => legend_wrap_room_mm(e.w, *columns, *text_size, *patch_width),
+            other => panic!("{other:?}"),
+        }
+    };
+    let type_in = |h: &mut egui_kittest::Harness<'_, RustGisApp>, label: &str, text: &str| {
+        h.get_by_role_and_label(Role::SpinButton, label).focus();
+        h.run();
+        h.event(egui::Event::Text(text.into()));
+        h.run();
+        h.key_press(egui::Key::Enter);
+        h.run();
+    };
+    let tick = |h: &mut egui_kittest::Harness<'_, RustGisApp>| {
+        h.get_by_role_and_label(Role::CheckBox, "Wrap names").click();
+        h.run_steps(3);
+    };
+    let row_shown = |h: &egui_kittest::Harness<'_, RustGisApp>| h.query_by_role_and_label(Role::SpinButton, "Wrap width").is_some();
+    let depth = h.state().session.undo_depth();
+    assert_eq!((wrap(&h), row_shown(&h)), (None, false), "off: no width row");
+    tick(&mut h);
+    let start = room(&h).clamp(*LEGEND_WRAP_RANGE.start(), *LEGEND_WRAP_RANGE.end());
+    assert_eq!(wrap(&h), Some(start), "the room a label has");
+    assert!(
+        start < h.state().session.project.layouts[li].element(legend).unwrap().w,
+        "less than the box: the patch and the indent are in it"
+    );
+    assert!(row_shown(&h));
+    assert_eq!(h.state().session.undo_depth(), depth + 1, "one step");
+    type_in(&mut h, "Wrap width", "40");
+    assert_eq!(wrap(&h), Some(40.0), "within the limits, as typed");
+    assert_eq!(h.state().session.undo_depth(), depth + 2, "one step");
+    type_in(&mut h, "Wrap width", "1");
+    assert_eq!(wrap(&h), Some(*LEGEND_WRAP_RANGE.start()), "the lower limit");
+    type_in(&mut h, "Wrap width", "99999");
+    assert_eq!(wrap(&h), Some(*LEGEND_WRAP_RANGE.end()), "the upper limit");
+    assert_eq!(h.state().session.undo_depth(), depth + 4, "one step each");
+    tick(&mut h);
+    assert_eq!((wrap(&h), row_shown(&h)), (None, false), "off again");
+    assert_eq!(h.state().session.undo_depth(), depth + 5, "one step");
+    h.state_mut().run("edit.undo", json!({})).unwrap();
+    h.run_steps(3);
+    assert_eq!((wrap(&h), row_shown(&h)), (Some(*LEGEND_WRAP_RANGE.end()), true), "an undo brings the width back into the pane");
+    // A legend that already has a width, as a file or a script gives it, shows it ticked.
+    h.state_mut().run("layout.update", json!({"element": legend, "wrapWidth": 22.5})).unwrap();
+    h.run_steps(3);
+    assert!(row_shown(&h));
+    assert_eq!(h.get_by_role_and_label(Role::SpinButton, "Wrap width").value().as_deref(), Some("22.5 mm"));
+}
+
+/// The width the Format pane offers for a wrap is the room in the columns the legend is drawn in:
+/// those its column breaks open, and one for each class in one row, not its `columns` box, which
+/// those two leave disabled (#3854).
+#[test]
+fn a_legends_wrap_starts_from_the_columns_it_is_drawn_in() {
+    use egui::accesskit::Role;
+    use egui_kittest::kittest::Queryable;
+    use rustgis_engine::map::layout::{ElementKind, MAX_LEGEND_COLUMNS};
+    use rustgis_engine::render::layout::{class_row_labels, legend_lists, legend_wrap_room_mm};
+    let (mut h, li, legend) = legend_format(vec2(1200.0, 900.0));
+    let room_in = |h: &egui_kittest::Harness<'_, RustGisApp>, columns: usize| {
+        let e = h.state().session.project.layouts[li].element(legend).unwrap();
+        match &e.kind {
+            ElementKind::Legend { text_size, patch_width, .. } => legend_wrap_room_mm(e.w, columns, *text_size, *patch_width).max(5.0),
+            other => panic!("{other:?}"),
+        }
+    };
+    let start = |h: &mut egui_kittest::Harness<'_, RustGisApp>| {
+        h.get_by_role_and_label(Role::CheckBox, "Wrap names").click();
+        h.run_steps(3);
+        let got = match &h.state().session.project.layouts[li].element(legend).unwrap().kind {
+            ElementKind::Legend { wrap_width, .. } => wrap_width.expect("ticked"),
+            other => panic!("{other:?}"),
+        };
+        h.get_by_role_and_label(Role::CheckBox, "Wrap names").click();
+        h.run_steps(3);
+        got
+    };
+    let one_column = start(&mut h);
+    assert_eq!(one_column, room_in(&h, 1), "the columns box, one");
+    // A break at Rivers opens a second column: the room is that of two.
+    h.state_mut().run("layout.update", json!({"element": legend, "columnBreaks": ["Rivers"]})).unwrap();
+    h.run_steps(3);
+    assert_eq!(start(&mut h), room_in(&h, 2), "one column break, two columns");
+    assert!(room_in(&h, 2) < one_column);
+    // In one row each class has a column, with no limit: the sample map has more classes than the
+    // most columns a legend takes by its breaks or its box, and the start counts them all.
+    h.state_mut().run("layout.update", json!({"element": legend, "columnBreaks": []})).unwrap();
+    // A box wide enough that the room of 6 columns and of every entry differ above the 5 mm floor.
+    h.state_mut().run("layout.update", json!({"element": legend, "oneRow": true, "x": 10, "w": 259})).unwrap();
+    h.run_steps(3);
+    let entries: usize = h
+        .state()
+        .session
+        .project
+        .maps
+        .first()
+        .map(|m| m.layers.iter().filter(|l| legend_lists(l)).map(|l| class_row_labels(l).len().max(1)).sum())
+        .expect("the sample's map");
+    assert!(entries > MAX_LEGEND_COLUMNS, "{entries} entries: more than a legend's columns box takes");
+    assert_eq!(start(&mut h), room_in(&h, entries), "one row, a column for each entry");
+}
+
+/// The three levels of a legend's texts, as its element holds them.
+fn legend_levels(h: &egui_kittest::Harness<'_, RustGisApp>, li: usize, legend: u32) -> rustgis_engine::map::layout::LegendStyles {
+    match &h.state().session.project.layouts[li].element(legend).unwrap().kind {
+        rustgis_engine::map::layout::ElementKind::Legend { styles, .. } => *styles,
+        other => panic!("{other:?}"),
+    }
+}
+
+/// A legend's title, layer name and label levels, in the order of their rows.
+fn levels(h: &egui_kittest::Harness<'_, RustGisApp>, li: usize, legend: u32) -> [rustgis_engine::map::layout::LegendLevel; 3] {
+    let styles = legend_levels(h, li, legend);
+    [styles.title, styles.layer, styles.label]
+}
+
+/// Types `text` in the number box called `label` and presses Enter.
+fn type_number(h: &mut egui_kittest::Harness<'_, RustGisApp>, label: &str, text: &str) {
+    use egui_kittest::kittest::Queryable;
+    h.get_by_role_and_label(egui::accesskit::Role::SpinButton, label).focus();
+    h.run();
+    h.event(egui::Event::Text(text.into()));
+    h.run();
+    h.key_press(egui::Key::Enter);
+    h.run();
+}
+
+/// Each level's size in the Format pane (#3676), in percent of its usual one: one undo step, none
+/// kept at 100 %, held to 50 to 300 %, and the other levels and keys left alone.
+#[test]
+fn a_legends_level_size_is_typed_in_the_format_pane() {
+    let (mut h, li, legend) = legend_format(vec2(1200.0, 1100.0));
+    for (i, label) in ["Title size", "Layer name size", "Label size"].into_iter().enumerate() {
+        let before = levels(&h, li, legend);
+        assert_eq!(before[i].size, None, "{label}");
+        let undo = h.state().session.undo_depth();
+        type_number(&mut h, label, "150");
+        let mut expected = before;
+        expected[i].size = Some(1.5);
+        assert_eq!(levels(&h, li, legend), expected, "{label}");
+        assert_eq!(h.state().session.undo_depth(), undo + 1, "{label}: one step");
+        h.state_mut().run("edit.undo", json!({})).unwrap();
+        h.run_steps(3);
+        assert_eq!(levels(&h, li, legend), before, "{label}");
+        type_number(&mut h, label, "150");
+        type_number(&mut h, label, "100");
+        assert_eq!(levels(&h, li, legend), before, "{label}: 100 % is the usual size, not kept");
+        // Kept to the decimal the box shows, as the factor that reads so.
+        for (typed, kept) in [("53.3", 0.533), ("53.33", 0.533), ("99.96", 1.0)] {
+            type_number(&mut h, label, typed);
+            assert_eq!(levels(&h, li, legend)[i].size, rustgis_engine::map::layout::LegendLevel::own_size(kept), "{label}: {typed}");
+        }
+        type_number(&mut h, label, "20");
+        assert_eq!(levels(&h, li, legend)[i].size, Some(0.5), "{label}");
+        type_number(&mut h, label, "900");
+        assert_eq!(levels(&h, li, legend)[i].size, Some(3.0), "{label}");
+    }
+}
+
+/// Each level's weight in the Format pane (#3676): its usual one, bold or regular.
+#[test]
+fn a_legends_level_weight_is_picked_in_the_format_pane() {
+    use egui::accesskit::Role;
+    use egui_kittest::kittest::Queryable;
+    let (mut h, li, legend) = legend_format(vec2(1200.0, 1100.0));
+    for (i, list) in ["Title weight", "Layer name weight", "Label weight"].into_iter().enumerate() {
+        for (choice, bold) in [("Bold", Some(true)), ("Regular", Some(false)), ("Usual", None)] {
+            let mut expected = levels(&h, li, legend);
+            expected[i].bold = bold;
+            let undo = h.state().session.undo_depth();
+            h.get_by_role_and_label(Role::ComboBox, list).click();
+            h.run_steps(2);
+            h.get_by_role_and_label(Role::Button, choice).click();
+            h.run_steps(3);
+            assert_eq!(levels(&h, li, legend), expected, "{list}: {choice}");
+            assert_eq!(h.state().session.undo_depth(), undo + 1, "{list}: {choice}: one step");
+        }
+    }
+}
+
+/// Each level's weight list says what its own usual weight is (#3676).
+#[test]
+fn a_legends_level_weight_says_what_usual_is_for_its_level() {
+    use egui::accesskit::Role;
+    use egui_kittest::kittest::Queryable;
+    for (list, hint) in [
+        ("Title weight", "Usual: bold"),
+        ("Layer name weight", "Usual: bold over classes, regular for a layer drawn in one symbol"),
+        ("Label weight", "Usual: regular"),
+    ] {
+        let (mut h, _, _) = legend_format(vec2(1200.0, 1100.0));
+        h.get_by_role_and_label(Role::ComboBox, list).hover();
+        h.run_steps(8);
+        assert!(h.query_by_label(hint).is_some(), "{list}");
+    }
+}
+
+/// Each level's ink check says that, unticked, the level's colour is its own (#3676).
+#[test]
+fn a_legends_level_ink_check_says_the_colour_is_the_levels_own() {
+    use egui::accesskit::Role;
+    use egui_kittest::kittest::Queryable;
+    for check in ["Title in the legend's ink", "Layer name in the legend's ink", "Label in the legend's ink"] {
+        let (mut h, _, _) = legend_format(vec2(1200.0, 1100.0));
+        h.get_by_role_and_label(Role::CheckBox, check).hover();
+        h.run_steps(8);
+        let hint =
+            "Unticked, the level keeps a colour of its own, starting at the legend's ink: a later change of that ink doesn't change it";
+        assert!(h.query_by_label(hint).is_some(), "{check}");
+    }
+}
+
+/// Each level's colour in the Format pane (#3676): the legend's ink while ticked; unticked, it
+/// starts at that ink, so nothing changes on the page until another is picked.
+#[test]
+fn a_legends_level_colour_is_taken_at_the_legends_ink_and_given_back() {
+    use egui::accesskit::Role;
+    use egui_kittest::kittest::Queryable;
+    use rustgis_engine::map::Rgba;
+    let (mut h, li, legend) = legend_format(vec2(1200.0, 1100.0));
+    let rows = [
+        ("Title in the legend's ink", "Title color"),
+        ("Layer name in the legend's ink", "Layer name color"),
+        ("Label in the legend's ink", "Label color"),
+    ];
+    for ink in [None, Some("#336699")] {
+        h.state_mut().run("layout.update", json!({"layout": li, "element": legend, "color": ink})).unwrap();
+        h.run_steps(3);
+        for (i, (check, button)) in rows.into_iter().enumerate() {
+            assert!(h.query_by_label(button).is_none(), "{button}: none while it follows the legend's ink");
+            let before = levels(&h, li, legend);
+            let undo = h.state().session.undo_depth();
+            h.get_by_role_and_label(Role::CheckBox, check).click();
+            h.run_steps(3);
+            let mut expected = before;
+            expected[i].color = Some(ink.map_or(rustgis_engine::map::layout::INK, |hex| Rgba::from_hex(hex).unwrap()));
+            assert_eq!(levels(&h, li, legend), expected, "{check}");
+            assert_eq!(h.state().session.undo_depth(), undo + 1, "{check}: one step");
+            // On its own line: beside the check it is cut off once the words run longer (AGENTS.md "Reach").
+            assert!(h.get_by_label(button).rect().top() >= h.get_by_role_and_label(Role::CheckBox, check).rect().bottom(), "{button}");
+            h.get_by_role_and_label(Role::CheckBox, check).click();
+            h.run_steps(3);
+            assert_eq!(levels(&h, li, legend), before, "{check}");
+        }
+    }
+}
+
+/// The rows show the levels a command set (#3676), and take no change while the legend is locked.
+#[test]
+fn a_legends_level_rows_show_what_a_command_set_and_lock_with_the_legend() {
+    use egui::accesskit::Role;
+    use egui_kittest::kittest::{NodeT, Queryable};
+    let (mut h, li, legend) = legend_format(vec2(1200.0, 1100.0));
+    let set = json!({"layout": li, "element": legend, "titleSizeFactor": 1.5, "titleBold": false, "titleColor": "#336699"});
+    h.state_mut().run("layout.update", set).unwrap();
+    h.run_steps(3);
+    let size = h.get_by_role_and_label(Role::SpinButton, "Title size");
+    assert_eq!(size.accesskit_node().numeric_value(), Some(150.0));
+    let weight = h.get_by_role_and_label(Role::ComboBox, "Title weight");
+    assert_eq!(weight.accesskit_node().value().as_deref(), Some("Regular"));
+    assert!(h.query_by_label("Title color").is_some());
+    h.state_mut().run("layout.update", json!({"layout": li, "element": legend, "locked": true})).unwrap();
+    h.run_steps(3);
+    for (role, name) in [(Role::SpinButton, "Title size"), (Role::ComboBox, "Title weight"), (Role::CheckBox, "Title in the legend's ink")]
+    {
+        assert!(h.get_by_role_and_label(role, name).accesskit_node().is_disabled(), "{name}");
+    }
+}
+
 /// A harness on the Format pane, `size` wide and tall, with a map layout's legend selected.
 fn legend_format(size: egui::Vec2) -> (egui_kittest::Harness<'static, RustGisApp>, usize, u32) {
     let mut app = RustGisApp::with_sample();
@@ -5043,4 +5876,166 @@ fn a_legends_missing_font_does_not_widen_the_format_pane() {
     ] {
         assert!(rect.right() <= column + 0.5, "{rect:?} past {column}");
     }
+}
+
+/// A grid's halo is on to start with in the Format pane, and set through layout.update.
+#[test]
+fn a_grids_halo_is_set_in_the_format_pane() {
+    use egui_kittest::kittest::Queryable;
+    use rustgis_engine::map::layout::{ElementKind, GRID_HALO, TextHalo};
+    let mut app = RustGisApp::with_sample();
+    app.run("layout.new", json!({"name": "Grid", "template": "map"})).unwrap();
+    app.run("layout.addElement", json!({"kind": "grid"})).unwrap();
+    let li = app.session.active_layout.unwrap();
+    let frame = app.session.project.layouts[li].elements.iter().find(|e| matches!(e.kind, ElementKind::MapFrame { .. })).unwrap().id;
+    app.layout.selected = Some(frame);
+    let mut fonts = false;
+    let mut h = egui_kittest::Harness::builder().with_size(vec2(1200.0, 1600.0)).build_ui_state(
+        move |ui, app: &mut RustGisApp| {
+            if !fonts {
+                crate::theme::install_fonts(ui.ctx(), &[], None);
+                fonts = true;
+                return;
+            }
+            with_format(app, ui);
+        },
+        app,
+    );
+    h.run_steps(3);
+    let halo = |h: &egui_kittest::Harness<'_, RustGisApp>| match &h.state().session.project.layouts[li].element(frame).unwrap().kind {
+        ElementKind::MapFrame { grid: Some(g), .. } => g.halo,
+        _ => panic!("a frame with a grid"),
+    };
+    assert_eq!(halo(&h), GRID_HALO);
+    assert!(h.query_by_label("Halo width").is_some());
+    h.get_by_label("Halo").click();
+    h.run_steps(3);
+    assert_eq!(halo(&h), TextHalo { on: false, ..GRID_HALO });
+    assert!(h.query_by_label("Halo width").is_none());
+    h.state_mut().run("edit.undo", json!({})).unwrap();
+    assert_eq!(halo(&h), GRID_HALO);
+}
+
+/// A map frame's grids each have rows of their own (#4019): added, changed and removed there.
+#[test]
+fn several_grids_are_set_in_the_format_pane() {
+    use egui_kittest::kittest::Queryable;
+    let mut app = RustGisApp::with_sample();
+    app.run("layout.new", json!({"name": "Grids"})).unwrap();
+    let li = app.session.active_layout.unwrap();
+    let frame = app.session.project.layouts[li].first_frame().unwrap();
+    app.run("layout.update", json!({"element": frame, "grid": {"step": 40}})).unwrap();
+    app.run("ui.pane.format", json!({})).unwrap();
+    app.layout.selected = Some(frame);
+    let mut fonts = false;
+    let mut h = egui_kittest::Harness::builder().with_size(vec2(1200.0, 2400.0)).build_ui_state(
+        move |ui, app: &mut RustGisApp| {
+            if !fonts {
+                crate::theme::install_fonts(ui.ctx(), &[], None);
+                fonts = true;
+                return;
+            }
+            with_format(app, ui);
+        },
+        app,
+    );
+    h.run_steps(3);
+    let steps = |app: &RustGisApp| {
+        app.session.project.layouts[li].element(frame).unwrap().kind.grid_list().map(|g| (g.step, g.labels)).collect::<Vec<_>>()
+    };
+    h.get_by_label("Add Grid").click();
+    h.run_steps(5);
+    assert_eq!(steps(h.state()), [(40.0, true), (0.0, true)]);
+    // The second grid's own Labels box changes it alone.
+    h.get_all_by_role_and_label(egui::accesskit::Role::CheckBox, "Labels").nth(1).unwrap().click();
+    h.run_steps(3);
+    assert_eq!(steps(h.state()), [(40.0, true), (0.0, false)]);
+    h.get_by_label("Remove Grid 1").click();
+    h.run_steps(3);
+    assert_eq!(steps(h.state()), [(0.0, false)]);
+}
+
+/// A coordinate system the command refused stays with its grid, to be corrected, when an earlier
+/// grid is removed (#4019), whether it was refused just now or frames ago.
+#[test]
+fn removing_a_grid_keeps_a_refused_coordinate_system_for_the_next() {
+    for earlier in [false, true] {
+        a_refused_coordinate_system_after_a_removal(earlier);
+    }
+}
+
+fn a_refused_coordinate_system_after_a_removal(refused_frames_ago: bool) {
+    use egui::accesskit::Role;
+    use egui_kittest::kittest::Queryable;
+    let mut app = RustGisApp::with_sample();
+    app.run("layout.new", json!({"name": "Grids"})).unwrap();
+    let li = app.session.active_layout.unwrap();
+    let frame = app.session.project.layouts[li].first_frame().unwrap();
+    app.run("layout.update", json!({"element": frame, "grid": {"type": "measured", "step": 1000}})).unwrap();
+    app.run("layout.update", json!({"element": frame, "grid": {"index": 1, "type": "measured", "step": 500}})).unwrap();
+    app.run("ui.pane.format", json!({})).unwrap();
+    app.layout.selected = Some(frame);
+    let mut fonts = false;
+    let mut h = egui_kittest::Harness::builder().with_size(vec2(1200.0, 2400.0)).build_ui_state(
+        move |ui, app: &mut RustGisApp| {
+            if !fonts {
+                crate::theme::install_fonts(ui.ctx(), &[], None);
+                fonts = true;
+                return;
+            }
+            with_format(app, ui);
+        },
+        app,
+    );
+    h.run_steps(3);
+    h.get_all_by_role_and_label(Role::TextInput, "Coordinate system").nth(1).unwrap().focus();
+    h.run_steps(3);
+    h.get_all_by_role_and_label(Role::TextInput, "Coordinate system").nth(1).unwrap().type_text("not a coordinate system");
+    h.run_steps(3);
+    if refused_frames_ago {
+        // Focus moves to the first box: the second one's text is sent, refused and kept.
+        h.get_all_by_role_and_label(Role::TextInput, "Coordinate system").next().unwrap().focus();
+        h.run_steps(5);
+    }
+    h.get_by_label("Remove Grid 1").click();
+    h.run_steps(5);
+    let shown = h.get_all_by_role_and_label(Role::TextInput, "Coordinate system").next().unwrap().value();
+    assert_eq!(shown.as_deref(), Some("not a coordinate system"));
+}
+
+/// A coordinate system being typed goes to its own grid when another one is removed (#4019).
+#[test]
+fn removing_a_grid_keeps_what_is_typed_for_another() {
+    use egui::accesskit::Role;
+    use egui_kittest::kittest::Queryable;
+    let mut app = RustGisApp::with_sample();
+    app.run("layout.new", json!({"name": "Grids"})).unwrap();
+    let li = app.session.active_layout.unwrap();
+    let frame = app.session.project.layouts[li].first_frame().unwrap();
+    app.run("layout.update", json!({"element": frame, "grid": {"type": "measured", "step": 1000}})).unwrap();
+    app.run("layout.update", json!({"element": frame, "grid": {"index": 1, "type": "measured", "step": 500}})).unwrap();
+    app.run("ui.pane.format", json!({})).unwrap();
+    app.layout.selected = Some(frame);
+    let mut fonts = false;
+    let mut h = egui_kittest::Harness::builder().with_size(vec2(1200.0, 2400.0)).build_ui_state(
+        move |ui, app: &mut RustGisApp| {
+            if !fonts {
+                crate::theme::install_fonts(ui.ctx(), &[], None);
+                fonts = true;
+                return;
+            }
+            with_format(app, ui);
+        },
+        app,
+    );
+    h.run_steps(3);
+    h.get_all_by_role_and_label(Role::TextInput, "Coordinate system").nth(1).unwrap().focus();
+    h.run_steps(3);
+    h.get_all_by_role_and_label(Role::TextInput, "Coordinate system").nth(1).unwrap().type_text("EPSG:25832");
+    h.run_steps(3);
+    h.get_by_label("Remove Grid 1").click();
+    h.run_steps(5);
+    let grids: Vec<_> =
+        h.state().session.project.layouts[li].element(frame).unwrap().kind.grid_list().map(|g| (g.step, g.crs.clone())).collect();
+    assert_eq!(grids, [(500.0, Some("EPSG:25832".to_string()))]);
 }

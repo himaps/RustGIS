@@ -3,11 +3,12 @@
 //! its labels text, its pictures pictures (read by the engine, from the file each names), its
 //! rectangles and ellipses those shapes, and its lines and polygons straight lines along their
 //! edges. Items are drawn in QGIS's order (its `zValue`), placed where QGIS draws them on their
-//! page in millimetres, a turned label turned about its centre as QGIS turns it. Its scale bars,
-//! north arrows, map overviews ([`surround`]) and legends ([`legend`]) show their map's frame, and
-//! a map item's first grid becomes its frame's ([`grid`]) (piece 12b). An attribute table's first
-//! frame becomes a table of its layer ([`table`], piece 12c), and its atlas a map series of the
-//! first map following it on each page ([`atlas`]).
+//! page in millimetres, each but a map frame and a line turned about its centre as QGIS turns it (a
+//! line comes in between its turned ends). Its scale bars, north arrows, map overviews
+//! ([`surround`]) and legends ([`legend`]) show their map's frame, and a map item's first grid
+//! becomes its frame's ([`grid`]) (piece 12b). An attribute table's first frame becomes a table of
+//! its layer ([`table`], piece 12c), and its atlas a map series of the first map following it on
+//! each page ([`atlas`]).
 //!
 //! What a RustGIS layout has no place for is noted, counted over all the layouts: HTML and the
 //! other item kinds, groups, blending, and settings set by expressions. A QGIS 2
@@ -101,8 +102,9 @@ pub struct LayoutPicture {
     pub element: u32,
     /// The image: a file resolved from the project's folder, or `base64:…`.
     pub source: String,
-    /// What it comes in as otherwise than QGIS draws it, as notes say it (`turned pictures, drawn
-    /// upright`): said by the engine once the picture comes in, as one that doesn't read is left out.
+    /// What it comes in as otherwise than QGIS draws it, as notes say it (`pictures whose
+    /// image is turned inside their box, drawn upright`): said by the engine once the picture
+    /// comes in, as one that doesn't read is left out.
     pub notes: Vec<&'static str>,
 }
 
@@ -160,6 +162,7 @@ pub(super) struct Tally {
     own_crs: usize,
     turned_backgrounds: usize,
     cut_names: usize,
+    renamed: usize,
     date_formats: usize,
     /// Dates, times and map scales printed in RustGIS's format.
     formats: usize,
@@ -299,13 +302,17 @@ pub(super) struct Tally {
     numeric_sizes: usize,
     overviews_off: usize,
     /// Scale bars as RustGIS's nearest: their style, colours, units, divisions (past RustGIS's),
-    /// subdivisions, fixed division values, placement, and text sizes (past a layout's).
+    /// subdivisions, division values chosen anew (a fitted bar's, or a fixed one RustGIS can't
+    /// keep), placement, and text sizes (past a layout's).
     bar_styles: usize,
     bar_colors: usize,
     bar_units: usize,
     bar_divisions: usize,
     bar_subdivisions: usize,
     bar_values: usize,
+    /// Scale bars of several divisions before zero, which QGIS draws as one division split into
+    /// that many and RustGIS as that many whole divisions.
+    bar_left_split: usize,
     bar_layout: usize,
     bar_text_sizes: usize,
 }
@@ -767,6 +774,8 @@ fn read_item(
     let given = item.attribute("id").map(str::trim).filter(|i| !i.is_empty());
     let id_cut = given.is_some_and(|i| i.chars().nth(MAX_ELEMENT_NAME).is_some());
     let id = given.map(|i| i.chars().take(MAX_ELEMENT_NAME).collect::<String>());
+    // `Layout::add` numbers it: said, as it is the user's own name that changes.
+    let id_taken = id.as_deref().is_some_and(|i| target.layout.named(i).next().is_some());
     match kind {
         MAP => map_item(item, &place, id, target, tally),
         LABEL => label_item(item, &place, (id, &pages.name), fade, target, tally),
@@ -806,6 +815,7 @@ fn read_item(
         (opacity < 1.0 && (kind == MAP || picture), &mut counted.translucent, "translucent pictures, drawn opaque"),
         (shown && !exported, &mut counted.not_exported, "pictures left out of exports, kept hidden"),
     ];
+    tally.renamed += usize::from(added && id_taken);
     for (set, count, picture_note) in counts {
         if !(added && set) {
             continue;
@@ -834,6 +844,8 @@ fn read_item(
     // A hidden item, and one QGIS leaves out of its exports, is kept hidden.
     let locked = item.attribute("positionLock") == Some("true");
     for e in target.layout.elements.iter_mut().skip(first) {
+        // Turned as QGIS turns it; a map frame and a line don't turn.
+        e.set_rotation(place.turn);
         e.visible = shown && exported;
         e.locked = locked;
     }
@@ -934,6 +946,7 @@ fn map_item(item: Node, place: &Placed, id: Option<String>, target: &mut Project
         scale: 1.0,
         shape: Default::default(),
         grid,
+        grids: Vec::new(),
         sections: Vec::new(),
         extent_of: None,
         extent_color: INDICATOR_COLOR,
@@ -942,6 +955,7 @@ fn map_item(item: Node, place: &Placed, id: Option<String>, target: &mut Project
         border_width,
         bearing,
         pitch: 0.0,
+        extent_fill: None,
         more_extents: Vec::new(),
         extent_numbers: false,
     };
@@ -1061,8 +1075,8 @@ fn label_item(
         *wrap = true;
     }
     // Its margins inside its box, on both sides; its background and frame fill the whole box:
-    // a rectangle under it, or, turned, its own background (a rectangle doesn't turn), reaching
-    // the smaller margin past it.
+    // a rectangle under it, or, turned, its own background (one element that turns with it),
+    // reaching the smaller margin past it.
     let (mx, my) = (num(item, "marginX").unwrap_or(0.0).max(0.0), num(item, "marginY").unwrap_or(0.0).max(0.0));
     let (mx, my) = (mx.min(place.w / 2.0), my.min(place.h / 2.0));
     let name = name_or(id, "Text");
@@ -1274,8 +1288,8 @@ fn picture_item(
         return;
     }
     let mut notes = Vec::new();
-    if place.turn.rem_euclid(360.0) != 0.0 || num(item, "pictureRotation").is_some_and(|r| r.rem_euclid(360.0) != 0.0) {
-        notes.push("turned pictures, drawn upright");
+    if num(item, "pictureRotation").is_some_and(|r| r.rem_euclid(360.0) != 0.0) {
+        notes.push("pictures whose image is turned inside their box, drawn upright");
     }
     // Resize modes: zoom 0 and zoom-and-resize-frame 3 fit it keeping its aspect, as RustGIS
     // draws a picture; stretch 1, clip 2 and frame-to-image-size 4 don't.
@@ -1322,7 +1336,7 @@ pub fn picture_named(file: &str) -> String {
 fn fill_of(item: Node, fade: &impl Fn(Rgba) -> Rgba, notes: &mut Report) -> (Rgba, Rgba, f64, Option<crate::symbology::Dash>) {
     match item.children().find(|c| c.has_tag_name("symbol")) {
         Some(s) => {
-            let c = symbol::read(s, None, false, "", notes);
+            let c = symbol::read_alone(s, "", notes);
             let dash = c.strokes.first().and_then(|st| st.dash);
             (fade(c.symbol.fill), fade(c.symbol.stroke), f64::from(c.symbol.stroke_width), dash)
         }
@@ -1334,8 +1348,6 @@ fn shape_item(item: Node, place: &Placed, id: Option<String>, fade: impl Fn(Rgba
     let (fill, outline, width, dash) = fill_of(item, &fade, &mut tally.notes);
     let (x, y, w, h) = (place.x, place.y, place.w, place.h);
     let shape = item.attribute("shapeType").unwrap_or("1");
-    // A triangle's edges turn with it; a rectangle or an ellipse is drawn upright.
-    tally.turned_items += usize::from(shape != "2" && place.turn.rem_euclid(360.0) != 0.0);
     match shape {
         "0" => {
             target.layout.add(name_or(id, "Ellipse"), (x, y, w, h), ElementKind::Ellipse { fill, outline, width, dash });
@@ -1373,7 +1385,7 @@ fn line_item(
     let (color, width, dash) = if kind == POLYLINE {
         match item.children().find(|c| c.has_tag_name("symbol")) {
             Some(s) => {
-                let c = symbol::read(s, None, false, "", &mut tally.notes);
+                let c = symbol::read_alone(s, "", &mut tally.notes);
                 let dash = c.strokes.first().and_then(|st| st.dash);
                 (fade(c.symbol.stroke), f64::from(c.symbol.stroke_width), dash)
             }
@@ -1584,6 +1596,7 @@ impl Tally {
             );
         }
         let approximated = [
+            (self.renamed, "items whose id another element's name had, numbered"),
             (self.groups, "item groups, their items kept on their own"),
             (self.north_arrows, "north arrows (pictures turned with a map), drawn as RustGIS's arrow"),
             (self.true_north, "north arrows to true north or offset from the map's, pointing to the map's north"),
@@ -1661,13 +1674,17 @@ impl Tally {
             ),
             (self.bar_values, "scale bars' division values, chosen anew to fit their box"),
             (
+                self.bar_left_split,
+                "scale bars' divisions before zero, drawn each a whole division where QGIS splits one division into them",
+            ),
+            (
                 self.bar_layout,
                 "scale bars' heights, line widths, spacing, alignment in their box or labels over their divisions' middles, as RustGIS draws them",
             ),
             (self.bar_text_sizes, "scale bars' text sizes outside 4 to 100 pt, drawn at the nearest"),
             (self.map_backgrounds, "map items' background colours, drawn as the map's own"),
             (self.locked_layers, "map items showing a set of layers or a map theme of their own, showing the map's layers"),
-            (self.turned_items, "turned maps, shapes, scale bars, north arrows and attribute tables, drawn upright"),
+            (self.turned_items, "turned maps, drawn upright"),
             (self.blended, "items' blending modes, drawn normally"),
             (self.translucent, "translucent maps, drawn opaque"),
             (self.data_defined, "items with settings set by expressions, drawn as set"),

@@ -1,10 +1,11 @@
 //! Adding and duplicating elements, and the style shapes share.
 
 use super::*;
+use rustgis_map::layout::LINE_BOX_MM;
 
 /// Copies an element, offset a little so the copy shows, on top of the others.
 pub(in crate::cmd::layout) fn duplicate_element(s: &mut Session, p: &Value) -> CmdResult {
-    let id = element_id(p)?;
+    let id = element_id(s, p)?;
     let (dx, dy) = (f(p, "dx").unwrap_or(5.0), f(p, "dy").unwrap_or(5.0));
     if dx.abs() > 5000.0 || dy.abs() > 5000.0 {
         return Err("the copy's offset is up to 5000 mm".into());
@@ -12,18 +13,25 @@ pub(in crate::cmd::layout) fn duplicate_element(s: &mut Session, p: &Value) -> C
     let li = index(s, p)?;
     let l = active(s, p)?;
     let e = l.element(id).cloned().ok_or_else(|| format!("no element {id}"))?;
-    let name = numbered(&e.name, |n| l.elements.iter().any(|x| x.name == n));
+    let name = numbered(&e.name, |n| l.named(n).next().is_some());
     let profile = e.kind.is_profile();
     let copy = l.add(name.clone(), (e.x + dx, e.y + dy, e.w, e.h), e.kind);
     if let Some(c) = l.element_mut(copy) {
         c.visible = e.visible;
         c.background = e.background;
+        c.rotation = e.rotation;
+        c.anchor = e.anchor;
+        c.shadow = e.shadow;
     }
     // A profile's copy keeps beside the same frame: its box is the frame's side.
     l.fit_profiles();
     if profile {
         let why = "Duplicate Element: a profile's copy is put beside its frame, over the original";
         s.notify(format!("{why}: its box is the frame's side, so it takes no offset"), false);
+    }
+    if e.anchor.is_some() {
+        let why = "Duplicate Element: the copy follows the same place on its frame's map";
+        s.notify(format!("{why}, so it sits over the original; change its anchor to move it"), false);
     }
     crate::cmd::say_name_cut(s, "Duplicate Element", "the copy's name", &e.name, &name);
     // Its offset can take a text's ink past the page's edge, as a move does (#2703); the lines it
@@ -75,9 +83,9 @@ pub(in crate::cmd::layout) fn table_rows(p: &Value) -> Result<Option<usize>, Str
 }
 
 /// The keys only a table takes.
-pub(in crate::cmd::layout) const TABLE_ONLY_KEYS: [&str; 5] = ["fields", "header", "sort", "descending", "selectedOnly"];
+pub(in crate::cmd::layout) const TABLE_ONLY_KEYS: [&str; 6] = ["fields", "header", "sort", "descending", "selectedOnly", "inFrameOnly"];
 
-pub(in crate::cmd::layout) const ONLY_TABLE_LOOK: &str = "only tables take fields, header, sort, descending and selectedOnly";
+pub(in crate::cmd::layout) const ONLY_TABLE_LOOK: &str = "only tables take fields, header, sort, descending, selectedOnly and inFrameOnly";
 
 /// The field names a table is given as `"fields"`, when it's given (and not null): an error when
 /// it's not a list of names. [`table_columns`] reads them against its layer.
@@ -158,6 +166,36 @@ pub(in crate::cmd::layout) fn place(p: &Value, l: &Layout, (dx, dy, dw, dh): (f6
     Ok((x, y, w, h))
 }
 
+/// The shortest and the longest `length` (mm) `layout.addElement` and `layout.update` give a line.
+/// The shortest is the least that keeps a diagonal's box above [`MIN_ELEMENT_MM`] a side (0.0972),
+/// so no side is raised and the line is as long as asked.
+pub(in crate::cmd::layout) const LINE_LENGTH_MM: (f64, f64) = (0.1, 5000.0);
+
+/// How much shorter or longer than asked (mm) a line drawn at an angle may come out: half the least
+/// an element can show. `line_at_angle` draws a line whose ends are less than 0.25 mm apart across
+/// as level or upright, so a short one at another angle comes out much shorter than asked; a long
+/// one that near-level snap shortens by less than this keeps its length for all purposes (a line
+/// 1.3 mm or longer is always within it, a diagonal one is exact).
+const LINE_LENGTH_SLACK_MM: f64 = MIN_ELEMENT_MM / 2.0;
+
+/// A diagonal line's default box is this much as high as it is wide.
+const DIAGONAL_ASPECT: f64 = 0.6;
+
+/// The box (width, height in mm) of a line `length` mm long along `dir`: a level or upright line's is
+/// [`LINE_BOX_MM`] across, a diagonal's keeps the default shape ([`DIAGONAL_ASPECT`]).
+fn line_box(dir: LineDir, length: f64) -> (f64, f64) {
+    let (w, h) = match dir {
+        LineDir::Horizontal => (length, LINE_BOX_MM),
+        LineDir::Vertical => (LINE_BOX_MM, length),
+        LineDir::Falling | LineDir::Rising => {
+            // The diagonal is the hypotenuse of a box of width w and height w * DIAGONAL_ASPECT.
+            let w = length / DIAGONAL_ASPECT.hypot(1.0);
+            (w, w * DIAGONAL_ASPECT)
+        }
+    };
+    (w.max(MIN_ELEMENT_MM), h.max(MIN_ELEMENT_MM))
+}
+
 /// Said when a map frame is given a background: it draws its map and its paper itself.
 pub(in crate::cmd::layout) const NO_FRAME_BACKGROUND: &str = "a map frame takes no background: it draws its map and the paper behind it";
 /// Said when a grid, an extent indicator or a section is added with a background: they go on a map
@@ -209,6 +247,98 @@ pub(in crate::cmd::layout) fn element_background(p: &Value, current: Option<Back
         }
         .clamped(),
     ))
+}
+
+/// What a command's `shadow` asks for (#3458).
+pub(in crate::cmd::layout) enum ShadowParam {
+    /// Not given: the element keeps what it has.
+    Absent,
+    /// `null`: none.
+    Remove,
+    /// The shadow to cast.
+    Set(Shadow),
+}
+
+/// Said when a shadow is given to a kind that doesn't draw one yet.
+pub(in crate::cmd::layout) const NO_SHADOW: &str = "only a rectangle or an ellipse casts a shadow so far";
+
+/// An element's `shadow` from `p` (#3458): `null` for none, else `{"dx"?, "dy"?, "blur"?, "color"?,
+/// "opacity"?}` over `current`, the keys it doesn't give keeping theirs (a new one is 1.5 mm right,
+/// 2 mm down, blurred by 3 mm, black at 0.35). A number out of its range, or a bad colour, is refused.
+pub(in crate::cmd::layout) fn element_shadow(p: &Value, current: Option<Shadow>) -> Result<ShadowParam, String> {
+    let Some(v) = p.get("shadow") else { return Ok(ShadowParam::Absent) };
+    let o = match v {
+        Value::Null => return Ok(ShadowParam::Remove),
+        Value::Object(o) => o,
+        _ => return Err("shadow is an object of dx, dy, blur, color and opacity, or null for none".into()),
+    };
+    if let Some(k) = o.keys().find(|k| !matches!(k.as_str(), "dx" | "dy" | "blur" | "color" | "opacity")) {
+        return Err(format!("shadow takes dx, dy, blur, color and opacity, not '{k}'"));
+    }
+    let base = current.unwrap_or_default();
+    let amount = |k: &str, d: f64| -> Result<f64, String> {
+        match o.get(k).filter(|x| !x.is_null()) {
+            None => Ok(d),
+            Some(x) => x.as_f64().ok_or_else(|| format!("a shadow's {k} is a number")),
+        }
+    };
+    let shadow = Shadow {
+        dx: amount("dx", base.dx)?,
+        dy: amount("dy", base.dy)?,
+        blur: amount("blur", base.blur)?,
+        color: color(v, "color", base.color).map_err(|e| format!("a shadow's {e}"))?,
+        opacity: amount("opacity", base.opacity)?,
+    };
+    shadow.check()?;
+    Ok(ShadowParam::Set(shadow))
+}
+
+/// What a command's `anchor` asks for (#3925).
+pub(in crate::cmd::layout) enum AnchorParam {
+    /// Not given: the element keeps what it has.
+    Absent,
+    /// `null`: none.
+    Remove,
+    /// The place to follow.
+    Set(Anchor),
+}
+
+/// Said when an anchor is given to a kind that sits by its own box or points.
+pub(in crate::cmd::layout) const NO_ANCHOR: &str =
+    "a map frame, line, arrow, profile, grid, extent indicator or section takes no anchor: each sits by its own box, points or frame";
+
+/// An element's `anchor` from `p` (#3925): `null` for none, else `{"frame", "lon", "lat"}` over
+/// `current`, the keys it doesn't give keeping theirs; a new anchor gives all three. The frame is a
+/// map frame of `l`, the longitude within -540 to 540 and the latitude within -90 to 90.
+pub(in crate::cmd::layout) fn element_anchor(p: &Value, l: &Layout, current: Option<Anchor>) -> Result<AnchorParam, String> {
+    let Some(v) = p.get("anchor") else { return Ok(AnchorParam::Absent) };
+    let o = match v {
+        Value::Null => return Ok(AnchorParam::Remove),
+        Value::Object(o) => o,
+        _ => return Err("anchor is an object of frame, lon and lat, or null for none".into()),
+    };
+    if let Some(k) = o.keys().find(|k| !matches!(k.as_str(), "frame" | "lon" | "lat")) {
+        return Err(format!("anchor takes frame, lon and lat, not '{k}'"));
+    }
+    let number = |k: &str, range: std::ops::RangeInclusive<f64>, said: &str| -> Result<Option<f64>, String> {
+        match o.get(k) {
+            None => Ok(None),
+            Some(x) => x.as_f64().filter(|n| range.contains(n)).map(Some).ok_or_else(|| format!("an anchor's {k} is {said}")),
+        }
+    };
+    let frame = match o.get("frame") {
+        None => current.map(|a| a.frame),
+        Some(x) => Some(x.as_u64().and_then(|id| u32::try_from(id).ok()).ok_or("an anchor's frame is the id of a map frame")?),
+    };
+    let lon = number("lon", -540.0..=540.0, "a longitude in degrees, -540 to 540")?.or(current.map(|a| a.lon));
+    let lat = number("lat", -90.0..=90.0, "a latitude in degrees, -90 to 90")?.or(current.map(|a| a.lat));
+    let (Some(frame), Some(lon), Some(lat)) = (frame, lon, lat) else {
+        return Err("a new anchor gives its frame, lon and lat".into());
+    };
+    if !matches!(l.element(frame).map(|e| &e.kind), Some(ElementKind::MapFrame { .. })) {
+        return Err(format!("an anchor's frame, element {frame}, isn't a map frame"));
+    }
+    Ok(AnchorParam::Set(Anchor { frame, lon, lat }))
 }
 
 /// A rectangle's or ellipse's outline `width` in points: the least and the most a command keeps.
@@ -316,23 +446,26 @@ pub(in crate::cmd::layout) fn held_rows(p: &Value) -> Option<String> {
 }
 
 /// Says the rows and columns the box of the table `id` of layout `li` leaves out (#3416), and a
-/// sort field its layer no longer has (#3409), measured as [`super::text::text_fit_loss`] measures
+/// sort field its layer no longer has (#3409), measured as [`super::text::text_fit_losses`] measures
 /// a text; nothing of another element. With a definition query on the table's layer, the count
 /// reads it over every feature, once, on the command's thread and without a look at Cancel, as
 /// drawing the table does on every draw of the page.
+///
+/// Of a table listing only what its frame shows it says no rows: finding them projects the layer,
+/// which an export and a report do as they draw the page.
 pub(in crate::cmd::layout) fn say_table_cut(s: &mut Session, li: usize, id: u32) {
     let Some(l) = s.project.layouts.get(li) else { return };
     // The counts don't depend on the resolution: the box, its columns and its rows scale with it.
     // Nothing is drawn here, so a layer read in place counts the rows it holds now.
     let cut = rustgis_render::layout::table_cut(l, id, &s.project.maps, 300.0);
     for note in rustgis_render::layout::table_notices(cut.as_slice()) {
-        s.warn(note);
+        s.say_warning(note);
     }
 }
 
 /// What a table is given that changes what its box holds or the rows it lists, or shows it.
-pub(in crate::cmd::layout) const TABLE_FIT_KEYS: [&str; 11] =
-    ["w", "h", "rows", "fields", "textSize", "header", "sort", "descending", "selectedOnly", "layer", "visible"];
+pub(in crate::cmd::layout) const TABLE_FIT_KEYS: [&str; 12] =
+    ["w", "h", "rows", "fields", "textSize", "header", "sort", "descending", "selectedOnly", "inFrameOnly", "layer", "visible"];
 
 /// Says what [`held_to_limits`] found, in one notice for the command `title`.
 pub(in crate::cmd::layout) fn say_held(s: &mut Session, title: &str, held: Vec<String>) {
@@ -364,6 +497,10 @@ pub(in crate::cmd::layout) fn add_element(s: &mut Session, p: &Value) -> CmdResu
     let mut chart_said: Vec<String> = Vec::new();
     // A profile reads its own keys (#2863 part 2), several of them other kinds' too.
     if kind == "profile" {
+        // A scale bar's division (#3741), even null, is no profile's: refused, not ignored.
+        if p.get("divisionValue").is_some() {
+            return Err(ONLY_SCALE_BAR_DETAILS.into());
+        }
         return add_profile(s, p);
     }
     if !matches!(kind, "legend" | "scaleBar" | "table" | "colorbar") && p.get("textSize").is_some_and(|v| !v.is_null()) {
@@ -409,6 +546,12 @@ pub(in crate::cmd::layout) fn add_element(s: &mut Session, p: &Value) -> CmdResu
     if kind != "legend" && gives(p, "patchHeight") {
         return Err(ONLY_LEGEND_PATCH_HEIGHT.into());
     }
+    if kind != "legend" && gives(p, "wrapWidth") {
+        return Err(ONLY_LEGEND_WRAP_WIDTH.into());
+    }
+    if kind != "legend" && gives(p, "patchShape") {
+        return Err(ONLY_LEGEND_PATCH_SHAPE.into());
+    }
     if kind != "legend" {
         only_legend_levels(p)?;
     }
@@ -429,6 +572,9 @@ pub(in crate::cmd::layout) fn add_element(s: &mut Session, p: &Value) -> CmdResu
     if kind != "legend" && gives(p, "classLabels") {
         return Err(ONLY_LEGEND_CLASS_LABELS.into());
     }
+    if kind != "legend" && gives(p, "hiddenClasses") {
+        return Err(ONLY_LEGEND_HIDDEN_CLASSES.into());
+    }
     // A family is a text's: refused elsewhere, as a legend's left-out layers are, so a script
     // doesn't take it as applied.
     if !matches!(kind, "text" | "dynamicText" | "northArrow" | "scaleBar" | "legend") && gives_font(p) {
@@ -441,9 +587,11 @@ pub(in crate::cmd::layout) fn add_element(s: &mut Session, p: &Value) -> CmdResu
     if !matches!(kind, "line" | "arrow" | "section" | "rectangle" | "ellipse" | "circle") && p.get("dash").is_some() {
         return Err(ONLY_DASH.into());
     }
-    if !matches!(kind, "text" | "dynamicText") && gives(p, "rotation") {
-        return Err(ONLY_TEXT_ROTATION.into());
+    if matches!(kind, "line" | "arrow" | "section" | "grid" | "extentIndicator") && gives(p, "rotation") {
+        return Err(NO_ROTATION.into());
     }
+    // Read before anything is added; a text's is put in its kind below.
+    let turn = given_rotation(p)?;
     if !matches!(kind, "text" | "dynamicText") && gives(p, "wrap") {
         return Err(ONLY_TEXT_WRAP.into());
     }
@@ -457,7 +605,11 @@ pub(in crate::cmd::layout) fn add_element(s: &mut Session, p: &Value) -> CmdResu
         return Err(ONLY_SECTION.into());
     }
     // "unitLabel": null too, as layout.update refuses it, since it means something on a scale bar.
-    if kind != "scaleBar" && (gives_scale_bar_details(p) || p.get("unitLabel").is_some()) {
+    // But a grid's "labelPosition" is its own (#3847): inside or outside its frame.
+    let bar_detail = |k: &str| k != "fit" && !(kind == "grid" && k == "labelPosition");
+    if kind != "scaleBar"
+        && (SCALE_BAR_KEYS.iter().any(|k| bar_detail(k) && gives(p, k)) || p.get("unitLabel").is_some() || p.get("divisionValue").is_some())
+    {
         return Err(ONLY_SCALE_BAR_DETAILS.into());
     }
     if kind == "northArrow" && gives(p, "color") {
@@ -488,13 +640,15 @@ pub(in crate::cmd::layout) fn add_element(s: &mut Session, p: &Value) -> CmdResu
     // none, absent or null, is the default dark grey. The other kinds read "color" as their own.
     let ink = given_color(p, "color")?;
     let shape = matches!(kind, "northArrow" | "rectangle" | "ellipse" | "circle");
-    if gives(p, "fill") && !shape && kind != "scaleBar" {
+    // A text's fill and outline (#3459) are its letters', read with it.
+    let text = matches!(kind, "text" | "dynamicText");
+    if gives(p, "fill") && !shape && !text && !matches!(kind, "scaleBar" | "extentIndicator") {
         return Err(ONLY_FILL.into());
     }
     if kind == "scaleBar" && gives(p, "outline") {
         return Err(SCALE_BAR_NO_OUTLINE.into());
     }
-    if gives(p, "outline") && !shape {
+    if gives(p, "outline") && !shape && !text {
         return Err(ONLY_OUTLINE.into());
     }
     // A key the kind doesn't read is refused before anything is read or added (#3074), as a grid's
@@ -510,6 +664,14 @@ pub(in crate::cmd::layout) fn add_element(s: &mut Session, p: &Value) -> CmdResu
         BackgroundParam::Absent | BackgroundParam::Remove => None,
     };
     let i = index(s, p)?;
+    // Where it follows its frame's map (#3925); a kind that sits by its own box refuses it.
+    let anchor = match element_anchor(p, s.project.layouts.get(i).ok_or("no layout")?, None)? {
+        AnchorParam::Set(_) if matches!(kind, "line" | "arrow" | "section" | "grid" | "extentIndicator" | "profile") => {
+            return Err(NO_ANCHOR.into());
+        }
+        AnchorParam::Set(a) => Some(a),
+        AnchorParam::Absent | AnchorParam::Remove => None,
+    };
     // A picture's image, read and checked to draw before anything is added.
     let picture = if kind == "picture" { Some(picture_given(p)?.ok_or(NO_PICTURE)?) } else { None };
     let unremembered = picture.as_ref().is_some_and(|g| g.unremembered);
@@ -544,6 +706,10 @@ pub(in crate::cmd::layout) fn add_element(s: &mut Session, p: &Value) -> CmdResu
                 Some(given) => with_class_labels(&ClassLabels::default(), given)?,
                 None => ClassLabels::default(),
             };
+            let hidden_classes = match legend_hidden_classes(s, (l, frame), &HiddenClasses::NONE, p)? {
+                Some(given) => with_hidden_classes(&HiddenClasses::default(), given)?,
+                None => HiddenClasses::default(),
+            };
             let text_size =
                 text_size_param(p, "textSize", rustgis_map::layout::LEGEND_TEXT_PT)?.unwrap_or(rustgis_map::layout::LEGEND_TEXT_PT);
             let fit = legend_fit_param(p)?.unwrap_or_default();
@@ -553,6 +719,8 @@ pub(in crate::cmd::layout) fn add_element(s: &mut Session, p: &Value) -> CmdResu
             let sizes = legend_sizes_param(p)?.unwrap_or_default();
             let patch_width = legend_patch_width_param(p)?.unwrap_or(rustgis_map::layout::LEGEND_PATCH_WIDTH_PT);
             let patch_height = legend_patch_height_param(p)?.unwrap_or(rustgis_map::layout::LEGEND_PATCH_HEIGHT_PT);
+            let patch_shape = legend_patch_shape_param(p)?.unwrap_or_default();
+            let wrap_width = legend_wrap_width_param(p)?.flatten();
             let one_row = legend_one_row_param(p)?.unwrap_or(false);
             columns_set_elsewhere(one_row, (&column_breaks, true), (columns, true), (fit, true))?;
             let (font, font_name) = text_font(p, (rustgis_map::layout::FontFamily::Sans, None))?;
@@ -578,11 +746,14 @@ pub(in crate::cmd::layout) fn add_element(s: &mut Session, p: &Value) -> CmdResu
                     fit,
                     show_layer_names,
                     class_labels,
+                    hidden_classes,
                     show_counts,
                     subtitle,
                     sizes,
                     patch_width,
                     patch_height,
+                    patch_shape,
+                    wrap_width,
                     font,
                     font_name,
                     styles,
@@ -627,13 +798,15 @@ pub(in crate::cmd::layout) fn add_element(s: &mut Session, p: &Value) -> CmdResu
             let size = f(p, "size").unwrap_or(12.0).clamp(*fonts.start(), *fonts.end());
             let (italic, align, letter_spacing) = text_style(p, false, TextAlign::Left, 0.0)?;
             let (font, font_name) = text_font(p, (FontFamily::Sans, None))?;
-            let rotation = text_rotation(p)?.unwrap_or(0.0);
+            let rotation = turn.unwrap_or(0.0);
             let wrap = text_wrap(p)?.unwrap_or(false);
             let (valign, line_spacing, case) = text_block_settings(p, (TextVAlign::Top, LINE_SPACING, TextCase::None))?;
+            let ink = color(p, "color", Rgba::rgb(0x1F, 0x29, 0x37))?;
+            let (outline, fill) = text_outline_fill(p, (None, TextFill::Solid), (ink, size))?;
             let k = ElementKind::Text {
                 text,
                 size,
-                color: color(p, "color", Rgba::rgb(0x1F, 0x29, 0x37))?,
+                color: ink,
                 bold: b(p, "bold").unwrap_or(false),
                 italic,
                 align,
@@ -646,6 +819,8 @@ pub(in crate::cmd::layout) fn add_element(s: &mut Session, p: &Value) -> CmdResu
                 line_spacing,
                 case,
                 halo: text_halo(p, TextHalo::default())?,
+                outline,
+                fill,
             };
             (if kind == "text" { "Text" } else { "Dynamic Text" }, place(p, l, (15.0, 12.0, 120.0, (size * 0.5).max(8.0)))?, k)
         }
@@ -669,7 +844,20 @@ pub(in crate::cmd::layout) fn add_element(s: &mut Session, p: &Value) -> CmdResu
             };
             let descending = table_switch(p, "descending")?.unwrap_or(false);
             let selected_only = table_switch(p, "selectedOnly")?.unwrap_or(false);
-            let k = ElementKind::Table { frame, layer, rows, color: ink, fields, text_size, header, sort, descending, selected_only };
+            let in_frame_only = table_switch(p, "inFrameOnly")?.unwrap_or(false);
+            let k = ElementKind::Table {
+                frame,
+                layer,
+                rows,
+                color: ink,
+                fields,
+                text_size,
+                header,
+                sort,
+                descending,
+                selected_only,
+                in_frame_only,
+            };
             ("Table Frame", place(p, l, (15.0, ph * 0.6, pw * 0.5, ph * 0.35))?, k)
         }
         "chart" => {
@@ -763,6 +951,12 @@ pub(in crate::cmd::layout) fn add_element(s: &mut Session, p: &Value) -> CmdResu
             let dash = element_dash(p)?.flatten();
             let len = (pw.min(ph) * 0.4).max(10.0);
             let name = if head == LineHead::None { "Line" } else { "Arrow" };
+            // Held to the same range with or without an angle: line_at_angle would change a length
+            // outside it.
+            let given_length = given_num(p, "length", "a number of mm")?;
+            if given_length.is_some_and(|n| n < LINE_LENGTH_MM.0 || n > LINE_LENGTH_MM.1) {
+                return Err("length is 0.1 mm or more and up to 5000 mm".into());
+            }
             // At an angle, centred on the page unless x or y moves it; else the box is the
             // direction's, with room either side of a level or upright line to pick it up by.
             let (rect, dir, head) = match given_num(p, "angle", "a number of degrees")? {
@@ -771,12 +965,13 @@ pub(in crate::cmd::layout) fn add_element(s: &mut Session, p: &Value) -> CmdResu
                     if p.get("dir").is_some_and(|v| !v.is_null()) {
                         return Err("give a line a dir or an angle, not both".into());
                     }
-                    let length = given_num(p, "length", "a number of mm")?.unwrap_or(len);
-                    if length <= 0.0 {
-                        return Err("length is more than 0 mm".into());
-                    }
                     // The box is exact for the angle and length: place() would resize it.
+                    let length = given_length.unwrap_or(len);
                     let ((x, y, w, h), dir, head) = line_at_angle((pw / 2.0, ph / 2.0), length, angle, head);
+                    // A short line at an angle the snap to level or upright changes isn't drawn as asked.
+                    if (line_length((x, y, w, h), dir) - length).abs() > LINE_LENGTH_SLACK_MM {
+                        return Err(format!("length {length} mm at {angle}° is too short to draw at that angle"));
+                    }
                     let (x, y) = (f(p, "x").unwrap_or(x), f(p, "y").unwrap_or(y));
                     if x.abs() > 5000.0 || y.abs() > 5000.0 {
                         return Err("element positions are up to 5000 mm".into());
@@ -785,12 +980,26 @@ pub(in crate::cmd::layout) fn add_element(s: &mut Session, p: &Value) -> CmdResu
                 }
                 None => {
                     let dir = line_dir(p, LineDir::Horizontal)?;
-                    let (w, h) = match dir {
-                        LineDir::Horizontal => (len, 6.0),
-                        LineDir::Vertical => (6.0, len),
-                        LineDir::Falling | LineDir::Rising => (len, len * 0.6),
-                    };
-                    (place(p, l, ((pw - w) / 2.0, (ph - h) / 2.0, w, h))?, dir, head)
+                    if let Some(length) = given_length {
+                        // A length sizes the line itself, so a w or h as well would be overruled.
+                        if ["w", "h"].iter().any(|k| p.get(k).is_some_and(|v| !v.is_null())) {
+                            return Err("give a line a length or a w and h, not both".into());
+                        }
+                        // The box is exact for the length: place() would hold it inside the page.
+                        let (w, h) = line_box(dir, length);
+                        let (x, y) = (f(p, "x").unwrap_or((pw - w) / 2.0), f(p, "y").unwrap_or((ph - h) / 2.0));
+                        if x.abs() > 5000.0 || y.abs() > 5000.0 {
+                            return Err("element positions are up to 5000 mm".into());
+                        }
+                        ((x, y, w, h), dir, head)
+                    } else {
+                        let (w, h) = match dir {
+                            LineDir::Horizontal => (len, LINE_BOX_MM),
+                            LineDir::Vertical => (LINE_BOX_MM, len),
+                            LineDir::Falling | LineDir::Rising => (len, len * DIAGONAL_ASPECT),
+                        };
+                        (place(p, l, ((pw - w) / 2.0, (ph - h) / 2.0, w, h))?, dir, head)
+                    }
                 }
             };
             (name, rect, ElementKind::Line { color, width, dir, head, dash })
@@ -818,15 +1027,15 @@ pub(in crate::cmd::layout) fn add_element(s: &mut Session, p: &Value) -> CmdResu
             only_add_keys(p, "a grid", ADD_GRID_KEYS, &[])?;
             let frame = frame_of(l, p)?;
             unlocked(l, frame)?;
-            // Options not given keep the frame's grid's, or the defaults for a new grid.
-            let base = match l.element(frame).map(|e| &e.kind) {
-                Some(ElementKind::MapFrame { grid: Some(g), .. }) => g.clone(),
-                _ => Grid::default(),
-            };
-            let new = if b(p, "off").unwrap_or(false) { None } else { Some(grid_params(p, base)?) };
+            let kind = &l.element(frame).ok_or("no such map frame")?.kind;
+            // A grid of another type over one of the frame's clears its steps (#4067).
+            let (new, cleared) = grids_changed(kind, p, b(p, "off").unwrap_or(false))?;
             let l = active(s, p)?;
-            if let Some(ElementKind::MapFrame { grid, .. }) = l.element_mut(frame).map(|e| &mut e.kind) {
-                *grid = new;
+            if let Some(e) = l.element_mut(frame) {
+                e.kind.set_grid_list(new);
+            }
+            if let Some(text) = cleared {
+                s.notify_loss(rustgis_data::loss::LossCode::ChangedGridTypeStep, text);
             }
             if !b(p, "off").unwrap_or(false)
                 && let Some(text) = ps(p, "crs")
@@ -889,6 +1098,10 @@ pub(in crate::cmd::layout) fn add_element(s: &mut Session, p: &Value) -> CmdResu
     let id = l.add(name, rect, k);
     if let Some(e) = l.element_mut(id) {
         e.background = background;
+        e.anchor = anchor;
+        if let Some(turn) = turn {
+            e.set_rotation(turn);
+        }
     }
     if l.element(id).is_some_and(|e| tells_legend_fit(&e.kind, p)) {
         say_legend_fit(s, i, id);
@@ -910,6 +1123,7 @@ pub(in crate::cmd::layout) fn add_element(s: &mut Session, p: &Value) -> CmdResu
     {
         say_text_fit(s, i, id, true);
     }
+    say_fit_unread(s, i, id, p);
     // An element placed past the page's edge, which an export cuts (#3389).
     say_off_page(s, i, id);
     say_text_statistics(s, i, id);
@@ -924,6 +1138,9 @@ pub(in crate::cmd::layout) fn add_element(s: &mut Session, p: &Value) -> CmdResu
         held.extend(held_rows(p));
     }
     say_held(s, "Add Element", held);
+    if kind == "northArrow" {
+        update::say_svg_arrow_keys_ignored(s, i, id, p, "Add Element");
+    }
     if kind == "chart"
         && let Some(v) = p.get("barOutline")
         && let Some(said) = nested_ignored_keys("layout.addElement barOutline", v, OUTLINE_STYLE_KEYS)
@@ -972,8 +1189,21 @@ pub(in crate::cmd::layout) fn indicator_style(p: &Value, current: (Rgba, f64)) -
     outline_style(p, current, (rustgis_map::layout::MIN_INDICATOR_WIDTH, rustgis_map::layout::MAX_INDICATOR_WIDTH))
 }
 
+/// An extent indicator's fill from `fill` in `p`: `current` when not given, none for `null`, else
+/// a colour; one given but not a colour is an error, not left as it was (#4019).
+pub(in crate::cmd::layout) fn indicator_fill(p: &Value, current: Option<Rgba>) -> Result<Option<Rgba>, String> {
+    match p.get("fill") {
+        None => Ok(current),
+        Some(Value::Null) => Ok(None),
+        Some(v) => {
+            v.as_str().and_then(Rgba::from_hex).map(Some).ok_or_else(|| "fill must be #RRGGBB or #RRGGBBAA, or null for none".into())
+        }
+    }
+}
+
 /// A map frame's extent indicators with `of` outlined as `p` says: restyled when outlined
-/// already, else added after the others (#3394).
+/// already, else added after the others (#3394). A frame's first takes the colour and width of one
+/// removed before it.
 fn with_indicator(kind: &ElementKind, of: u32, p: &Value) -> Result<Vec<ExtentIndicator>, String> {
     let mut list = kind.extent_indicators();
     let at = list.iter().position(|i| i.of == of);
@@ -981,13 +1211,13 @@ fn with_indicator(kind: &ElementKind, of: u32, p: &Value) -> Result<Vec<ExtentIn
         return Err(format!("a map frame outlines at most {} other frames", rustgis_map::layout::MAX_EXTENT_INDICATORS));
     }
     let current = match (at.and_then(|i| list.get(i)), kind) {
-        (Some(i), _) => (i.color, i.width),
-        // A frame's first keeps the look of one removed before it.
-        (None, ElementKind::MapFrame { extent_color, extent_width, .. }) if list.is_empty() => (*extent_color, *extent_width),
-        _ => (rustgis_map::layout::INDICATOR_COLOR, rustgis_map::layout::INDICATOR_WIDTH),
+        (Some(i), _) => (i.color, i.width, i.fill),
+        (None, ElementKind::MapFrame { extent_color, extent_width, .. }) if list.is_empty() => (*extent_color, *extent_width, None),
+        _ => (rustgis_map::layout::INDICATOR_COLOR, rustgis_map::layout::INDICATOR_WIDTH, None),
     };
-    let (color, width) = indicator_style(p, current)?;
-    let new = ExtentIndicator { of, color, width };
+    let (color, width) = indicator_style(p, (current.0, current.1))?;
+    let fill = indicator_fill(p, current.2)?;
+    let new = ExtentIndicator { of, color, width, fill };
     match at.and_then(|i| list.get_mut(i)) {
         Some(i) => *i = new,
         None => list.push(new),
@@ -1156,8 +1386,9 @@ pub(in crate::cmd::layout) const ONLY_COLOR_UPDATED: &str =
 /// A refusal that names the keys the kind does take (#3393), ahead of the general ones.
 pub(in crate::cmd::layout) const NORTH_ARROW_NO_COLOR: &str = "a north arrow takes fill and outline, not color";
 pub(in crate::cmd::layout) const SCALE_BAR_NO_OUTLINE: &str = "a scale bar takes color and fill, not outline";
-pub(in crate::cmd::layout) const ONLY_FILL: &str = "only north arrows, rectangles, ellipses, circles and scale bars take a fill";
-pub(in crate::cmd::layout) const ONLY_OUTLINE: &str = "only north arrows, rectangles, ellipses and circles take an outline";
+pub(in crate::cmd::layout) const ONLY_FILL: &str =
+    "only texts, north arrows, rectangles, ellipses, circles, scale bars and extent indicators take a fill";
+pub(in crate::cmd::layout) const ONLY_OUTLINE: &str = "only texts, north arrows, rectangles, ellipses and circles take an outline";
 
 /// Whether `p` gives `k`: `null` is not given.
 pub(in crate::cmd::layout) fn gives(p: &Value, k: &str) -> bool {
@@ -1165,13 +1396,14 @@ pub(in crate::cmd::layout) fn gives(p: &Value, k: &str) -> bool {
 }
 
 /// Keys read by `layout.addElement` for an extent indicator (#2890).
-pub(in crate::cmd::layout) const ADD_EXTENT_INDICATOR_KEYS: &[&str] = &["layout", "kind", "frame", "of", "color", "width"];
+pub(in crate::cmd::layout) const ADD_EXTENT_INDICATOR_KEYS: &[&str] = &["layout", "kind", "frame", "of", "color", "width", "fill"];
 
 /// Keys read by [`grid_params`] (`layout.update`'s `"grid"` object and `layout.publication`'s).
 pub(in crate::cmd::layout) const GRID_OPTION_KEYS: &[&str] = &[
     "type",
     "crs",
     "step",
+    "stepY",
     "short",
     "mgrs",
     "color",
@@ -1184,6 +1416,10 @@ pub(in crate::cmd::layout) const GRID_OPTION_KEYS: &[&str] = &[
     "hemisphere",
     "edges",
     "labelOrientation",
+    "labelPosition",
+    "halo",
+    "haloColor",
+    "haloWidth",
 ];
 
 /// What `name` ("layout.update border") says of keys in `v` (when it is an object) that aren't in
@@ -1194,6 +1430,42 @@ pub(in crate::cmd::layout) fn nested_ignored_keys(name: &str, v: &Value, known: 
     crate::ignored_keys(name, unknown, known)
 }
 
+/// A map frame's grids after the one at `p`'s `"index"` (the first without one) is changed by
+/// `p`'s grid options, added as the next one, or (`off`) removed, the later ones moving up (#4019).
+/// Options not given keep that grid's, or the defaults for a new one. With them, the steps a change
+/// of that grid's type cleared, for a notice ([`cleared_steps`], #4067).
+pub(in crate::cmd::layout) fn grids_changed(
+    kind: &ElementKind,
+    p: &Value,
+    off: bool,
+) -> Result<(Vec<Grid>, Option<crate::notice_text::NoticeText>), String> {
+    let mut list: Vec<Grid> = kind.grid_list().cloned().collect();
+    let mut cleared = None;
+    let index = match p.get("index").filter(|v| !v.is_null()) {
+        None => 0,
+        // Saturates: a plain cast would wrap a huge index into range on wasm32.
+        Some(v) => usize::try_from(v.as_u64().ok_or("a grid's \"index\" is a whole number from 0")?).unwrap_or(usize::MAX),
+    };
+    if index >= rustgis_map::layout::MAX_GRIDS {
+        return Err(format!("a frame has at most {} grids", rustgis_map::layout::MAX_GRIDS));
+    }
+    if off {
+        // Past the end there is nothing to remove, whichever place it is.
+        if index < list.len() {
+            list.remove(index);
+        }
+    } else if let Some(g) = list.get_mut(index) {
+        let changed = grid_params(p, g.clone())?;
+        cleared = cleared_steps(p, g, &changed);
+        *g = changed;
+    } else if index == list.len() {
+        list.push(grid_params(p, Grid::default())?);
+    } else {
+        return Err(format!("this frame's next grid is \"index\" {}", list.len()));
+    }
+    Ok((list, cleared))
+}
+
 /// Keys read by `layout.addElement` for a grid (#2890).
 pub(in crate::cmd::layout) const ADD_GRID_KEYS: &[&str] = &[
     "layout",
@@ -1202,6 +1474,7 @@ pub(in crate::cmd::layout) const ADD_GRID_KEYS: &[&str] = &[
     "type",
     "crs",
     "step",
+    "stepY",
     "short",
     "mgrs",
     "color",
@@ -1214,7 +1487,12 @@ pub(in crate::cmd::layout) const ADD_GRID_KEYS: &[&str] = &[
     "hemisphere",
     "edges",
     "labelOrientation",
+    "labelPosition",
     "off",
+    "index",
+    "halo",
+    "haloColor",
+    "haloWidth",
 ];
 
 /// Keys `layout.addElement` takes of any kind though a kind may not read them, so its error does not
@@ -1223,7 +1501,7 @@ pub(in crate::cmd::layout) const ADD_GRID_KEYS: &[&str] = &[
 /// no frame to read for: it says so (`say_frame_ignored`), as steps recorded when the ribbon sent
 /// it with every kind still give it. The ribbon now sends it only to the kinds that read it
 /// ([`add_element_reads_frame`]).
-const ADD_ACCEPTED_KEYS: &[&str] = &["frame", "name"];
+const ADD_ACCEPTED_KEYS: &[&str] = &["frame", "name", "anchor"];
 
 /// Whether `layout.addElement` reads a `frame` for an element of `kind`: a north arrow, scale bar,
 /// legend, colorbar, table, chart, grid, extent indicator, section or profile does; the others
@@ -1242,6 +1520,7 @@ const ADD_NORTH_ARROW_KEYS: &[&str] = &[
     "w",
     "h",
     "background",
+    "rotation",
     "style",
     "fill",
     "outline",
@@ -1250,6 +1529,8 @@ const ADD_NORTH_ARROW_KEYS: &[&str] = &[
     "halo",
     "haloColor",
     "haloWidth",
+    "svg",
+    "path",
 ];
 
 /// Keys read by `layout.addElement` for a scale bar (#3074).
@@ -1262,6 +1543,7 @@ const ADD_SCALE_BAR_KEYS: &[&str] = &[
     "w",
     "h",
     "background",
+    "rotation",
     "style",
     "units",
     "divisions",
@@ -1271,6 +1553,7 @@ const ADD_SCALE_BAR_KEYS: &[&str] = &[
     "unitLabel",
     "unitLabelPosition",
     "fit",
+    "divisionValue",
     "decimals",
     "textSize",
     "color",
@@ -1292,6 +1575,7 @@ const ADD_LEGEND_KEYS: &[&str] = &[
     "w",
     "h",
     "background",
+    "rotation",
     "title",
     "subtitle",
     "allClasses",
@@ -1304,6 +1588,7 @@ const ADD_LEGEND_KEYS: &[&str] = &[
     "columns",
     "labels",
     "classLabels",
+    "hiddenClasses",
     "textSize",
     "fit",
     "showLayerNames",
@@ -1311,6 +1596,8 @@ const ADD_LEGEND_KEYS: &[&str] = &[
     "sizes",
     "patchWidth",
     "patchHeight",
+    "patchShape",
+    "wrapWidth",
     "titleBold",
     "titleColor",
     "titleSizeFactor",
@@ -1338,6 +1625,7 @@ const ADD_COLORBAR_KEYS: &[&str] = &[
     "w",
     "h",
     "background",
+    "rotation",
     "layer",
     "title",
     "orientation",
@@ -1375,10 +1663,12 @@ const ADD_TEXT_KEYS: &[&str] = &[
     "halo",
     "haloColor",
     "haloWidth",
+    "outline",
+    "fill",
 ];
 
 /// Keys read by `layout.addElement` for a picture (#3074).
-const ADD_PICTURE_KEYS: &[&str] = &["layout", "kind", "x", "y", "w", "h", "background", "image", "path"];
+const ADD_PICTURE_KEYS: &[&str] = &["layout", "kind", "x", "y", "w", "h", "background", "rotation", "image", "path"];
 
 /// Keys read by `layout.addElement` for a table (#3074).
 const ADD_TABLE_KEYS: &[&str] = &[
@@ -1390,6 +1680,7 @@ const ADD_TABLE_KEYS: &[&str] = &[
     "w",
     "h",
     "background",
+    "rotation",
     "layer",
     "rows",
     "color",
@@ -1399,6 +1690,7 @@ const ADD_TABLE_KEYS: &[&str] = &[
     "sort",
     "descending",
     "selectedOnly",
+    "inFrameOnly",
 ];
 
 /// Keys read by `layout.addElement` for a chart (#3074).
@@ -1411,6 +1703,7 @@ const ADD_CHART_KEYS: &[&str] = &[
     "w",
     "h",
     "background",
+    "rotation",
     "layer",
     "field",
     "color",
@@ -1438,10 +1731,11 @@ const ADD_CHART_KEYS: &[&str] = &[
 
 /// Keys read by `layout.addElement` for a rectangle (#3074).
 const ADD_RECTANGLE_KEYS: &[&str] =
-    &["layout", "kind", "x", "y", "w", "h", "background", "fill", "outline", "color", "width", "radius", "dash"];
+    &["layout", "kind", "x", "y", "w", "h", "background", "rotation", "fill", "outline", "color", "width", "radius", "dash"];
 
 /// Keys read by `layout.addElement` for an ellipse or a circle (#3074).
-const ADD_ELLIPSE_KEYS: &[&str] = &["layout", "kind", "x", "y", "w", "h", "background", "fill", "outline", "color", "width", "dash"];
+const ADD_ELLIPSE_KEYS: &[&str] =
+    &["layout", "kind", "x", "y", "w", "h", "background", "rotation", "fill", "outline", "color", "width", "dash"];
 
 /// Keys read by `layout.addElement` for a line or an arrow (#3074).
 const ADD_LINE_KEYS: &[&str] =
@@ -1491,6 +1785,53 @@ mod tests {
     use serde_json::{Value, json};
 
     use crate::{Project, Session};
+
+    /// `layout.addElement`'s grid keys are `grid_params`'s and its own, so a grid option added to
+    /// one list and not the other is caught here.
+    #[test]
+    fn a_grid_added_reads_the_options_a_grid_updated_reads() {
+        let own = ["layout", "kind", "frame", "off", "index"];
+        let added: std::collections::BTreeSet<_> = super::ADD_GRID_KEYS.iter().filter(|k| !own.contains(k)).collect();
+        let options: std::collections::BTreeSet<_> = super::GRID_OPTION_KEYS.iter().collect();
+        assert_eq!(added, options);
+    }
+
+    #[test]
+    fn a_grid_takes_a_step_across_apart_from_its_step() {
+        let (mut s, frame) = layout_session();
+        let grid = |s: &Session| {
+            let Some(ElementKind::MapFrame { grid: Some(g), .. }) = s.project.layouts[0].element(frame).map(|e| &e.kind) else {
+                panic!("expected grid on frame");
+            };
+            g.clone()
+        };
+        s.run("layout.addElement", &json!({"layout": 0, "kind": "grid", "frame": frame, "step": 10, "stepY": 5})).unwrap();
+        let g = grid(&s);
+        assert_eq!((g.step, g.step_y), (10.0, Some(5.0)));
+        // Past the limit it is held to it; 0 and null take the first step's again.
+        s.run("layout.update", &json!({"layout": 0, "element": frame, "grid": {"stepY": 500}})).unwrap();
+        assert_eq!(grid(&s).step_y, Some(90.0));
+        s.run("layout.update", &json!({"layout": 0, "element": frame, "grid": {"stepY": 0}})).unwrap();
+        assert_eq!(grid(&s).step_y, None);
+        s.run("layout.update", &json!({"layout": 0, "element": frame, "grid": {"stepY": 4}})).unwrap();
+        s.run("layout.update", &json!({"layout": 0, "element": frame, "grid": {"stepY": null}})).unwrap();
+        assert_eq!(grid(&s).step_y, None);
+        // A new type of grid starts with no step of its own either way, and MGRS has one.
+        s.run("layout.update", &json!({"layout": 0, "element": frame, "grid": {"stepY": 4}})).unwrap();
+        s.run("layout.update", &json!({"layout": 0, "element": frame, "grid": {"type": "measured"}})).unwrap();
+        assert_eq!((grid(&s).step, grid(&s).step_y), (0.0, None));
+        // MGRS turned on over a step across keeps it (not drawn then, back when MGRS is off), and
+        // says nothing as nothing is lost; both asked together is refused.
+        s.run("layout.update", &json!({"layout": 0, "element": frame, "grid": {"stepY": 4000}})).unwrap();
+        let mark = s.notice_mark();
+        s.run("layout.update", &json!({"layout": 0, "element": frame, "grid": {"mgrs": true}})).unwrap();
+        assert_eq!(grid(&s).step_y, Some(4000.0));
+        assert!(s.notices_since(mark).is_empty(), "{:?}", s.notices_since(mark));
+        s.run("layout.update", &json!({"layout": 0, "element": frame, "grid": {"mgrs": false}})).unwrap();
+        assert_eq!(grid(&s).step_y, Some(4000.0));
+        let err = s.run("layout.update", &json!({"layout": 0, "element": frame, "grid": {"mgrs": true, "stepY": 4000}})).unwrap_err();
+        assert!(err.contains("one step both ways"), "{err}");
+    }
 
     fn layout_session() -> (Session, u32) {
         let mut s = Session::new(Project::default());
@@ -1560,7 +1901,7 @@ mod tests {
             let err = s.run("layout.addElement", &json!({"kind": "extentIndicator", "frame": inset, "of": frame, key: val})).unwrap_err();
             assert_eq!(
                 err,
-                format!("layout.addElement: an extent indicator takes no \"{key}\" (it reads layout, kind, frame, of, color, width)"),
+                format!("layout.addElement: an extent indicator takes no \"{key}\" (it reads layout, kind, frame, of, color, width, fill)"),
                 "{key}: {err}"
             );
             assert_eq!(s.project.layouts[0], before_layout, "{key} mutated layout");
@@ -1574,7 +1915,7 @@ mod tests {
                 &json!({"kind": "extentIndicator", "frame": inset, "of": frame, "x": 10, "w": 50, "text": "hi", "step": 5, "bold": true}),
             )
             .unwrap_err();
-        assert_eq!(err, "layout.addElement: an extent indicator takes no \"bold\" (it reads layout, kind, frame, of, color, width)");
+        assert_eq!(err, "layout.addElement: an extent indicator takes no \"bold\" (it reads layout, kind, frame, of, color, width, fill)");
         assert_eq!(s.project.layouts[0], before_layout);
         assert_eq!(s.undo_depth(), before_undo);
     }
@@ -1784,13 +2125,13 @@ mod tests {
         let err = s.run("layout.addElement", &json!({"kind": "northArrow", "bold": true})).unwrap_err();
         assert_eq!(
             err,
-            "layout.addElement: a north arrow takes no \"bold\" (it reads layout, kind, frame, x, y, w, h, background, style, fill, outline, font, fallback, halo, haloColor, haloWidth)"
+            "layout.addElement: a north arrow takes no \"bold\" (it reads layout, kind, frame, x, y, w, h, background, rotation, style, fill, outline, font, fallback, halo, haloColor, haloWidth, svg, path)"
         );
 
         let err = s.run("layout.addElement", &json!({"kind": "rectangle", "angle": 30})).unwrap_err();
         assert_eq!(
             err,
-            "layout.addElement: a rectangle takes no \"angle\" (it reads layout, kind, x, y, w, h, background, fill, outline, color, width, radius, dash)"
+            "layout.addElement: a rectangle takes no \"angle\" (it reads layout, kind, x, y, w, h, background, rotation, fill, outline, color, width, radius, dash)"
         );
 
         // A picture's file is not read for a call that is refused anyway.
@@ -1854,7 +2195,7 @@ mod tests {
         let calls = [
             json!({"kind": "northArrow", "layout": 0, "frame": frame, "x": 10, "y": 10, "w": 15, "h": 20, "style": "compass", "fill": "#112233", "outline": "#445566", "font": "sans", "fallback": null, "background": {"fill": "#FFFFFF"}}),
             json!({"kind": "scaleBar", "frame": frame, "x": 10, "y": 10, "w": 60, "h": 12, "style": "stepped", "units": "miles", "divisions": 3, "subdivisions": 2, "divisionsBeforeZero": 1, "labelPosition": "below", "unitLabel": "mi", "unitLabelPosition": "afterBar", "fit": "adjustWidth", "decimals": 1, "textSize": 9, "color": "#112233", "fill": "#FFFFFF", "font": "sans", "fallback": null}),
-            json!({"kind": "legend", "frame": frame, "title": "T", "allClasses": true, "hideOther": true, "showNoData": true, "exclude": [], "layerOrder": [], "columns": 2, "labels": {}, "textSize": 8, "fit": "adjustSize", "showLayerNames": false, "showCounts": true, "sizes": "nested", "patchWidth": 20, "patchHeight": 12, "titleBold": false, "titleColor": "#112233", "layerNameBold": true, "layerNameColor": "#112233", "labelBold": true, "labelColor": "#112233", "titleSizeFactor": 2, "layerNameSizeFactor": 1.5, "labelSizeFactor": 0.5, "color": "#112233"}),
+            json!({"kind": "legend", "frame": frame, "title": "T", "allClasses": true, "hideOther": true, "showNoData": true, "exclude": [], "layerOrder": [], "columns": 2, "labels": {}, "textSize": 8, "fit": "adjustSize", "showLayerNames": false, "showCounts": true, "sizes": "nested", "patchWidth": 20, "patchHeight": 12, "patchShape": "circle", "wrapWidth": 30, "titleBold": false, "titleColor": "#112233", "layerNameBold": true, "layerNameColor": "#112233", "labelBold": true, "labelColor": "#112233", "titleSizeFactor": 2, "layerNameSizeFactor": 1.5, "labelSizeFactor": 0.5, "color": "#112233"}),
             json!({"kind": "colorbar", "frame": frame, "title": "T", "orientation": "vertical", "ticks": 3, "tickSide": "left", "reverse": true, "color": "#112233"}),
             json!({"kind": "text", "text": "A", "size": 14, "color": "#112233", "bold": true, "italic": true, "align": "center", "letterSpacing": 1, "font": "Some Family", "fallback": "serif", "rotation": 90, "wrap": true, "valign": "middle", "lineSpacing": 1.5, "case": "upper", "name": "ignored"}),
             json!({"kind": "dynamicText", "text": "{map}", "size": 10}),
@@ -1917,11 +2258,11 @@ mod tests {
         // extentIndicator: unknown keys warn; valid keys emit nothing; failing calls emit nothing.
         let mark = s.notice_mark();
         s.run("layout.update", &json!({"element": inset, "extentIndicator": {"widht": 5}})).unwrap();
-        assert_eq!(ignores(&s, mark), ["layout.update extentIndicator ignores 'widht' (it reads of, color, width, remove)"]);
+        assert_eq!(ignores(&s, mark), ["layout.update extentIndicator ignores 'widht' (it reads of, color, width, fill, remove)"]);
 
         let mark = s.notice_mark();
         s.run("layout.update", &json!({"element": inset, "extentIndicator": {"of": frame, "remvoe": true}})).unwrap();
-        assert_eq!(ignores(&s, mark), ["layout.update extentIndicator ignores 'remvoe' (it reads of, color, width, remove)"]);
+        assert_eq!(ignores(&s, mark), ["layout.update extentIndicator ignores 'remvoe' (it reads of, color, width, fill, remove)"]);
         assert_eq!(s.project.layouts[0].element(inset).unwrap().kind.extent_indicators().len(), 1);
 
         let mark = s.notice_mark();
@@ -1951,7 +2292,7 @@ mod tests {
         assert_eq!(
             ignores(&s, mark),
             [
-                "layout.update grid ignores 'stpe' (it reads type, crs, step, short, mgrs, color, width, labels, labelSize, style, tickLength, format, hemisphere, edges, labelOrientation)"
+                "layout.update grid ignores 'stpe' (it reads type, crs, step, stepY, short, mgrs, color, width, labels, labelSize, style, tickLength, format, hemisphere, edges, labelOrientation, labelPosition, halo, haloColor, haloWidth, index)"
             ]
         );
 

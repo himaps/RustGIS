@@ -934,6 +934,10 @@ mod tests {
     /// driver crashed there before the gate could be shown). Fails on the default setup too, which
     /// this crate cannot set a backend on.
     #[test]
+    #[expect(
+        clippy::unreachable,
+        reason = "the test-only else arms document the setup shapes the assertions need; panics are fine in a test"
+    )]
     fn the_gate_opens_with_the_backends_it_is_given() {
         let gpu = eframe::wgpu::Backends::DX12 | eframe::wgpu::Backends::GL;
         let eframe::egui_wgpu::WgpuSetup::CreateNew(setup) = wgpu_configuration(gpu).wgpu_setup else {

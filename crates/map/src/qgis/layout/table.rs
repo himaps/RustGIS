@@ -116,8 +116,6 @@ pub(super) fn table_item(
     // Its frames past the one it comes in by, their rows left out.
     let of = item.attribute("multiFrame").unwrap_or_default();
     counts.table_frames += tally.table_frames_of.get(of).map_or(0, |(n, _)| n.saturating_sub(1));
-    // Turned: drawn upright.
-    counts.turned_items += usize::from(place.turn.rem_euclid(360.0) != 0.0);
     // RustGIS names a table's layer: one of two of a name lists the first, said.
     counts.table_names += usize::from(layers.named(&layer) > 1);
     // Its columns, in order: what each shows (a field, or an expression the engine leaves out)
@@ -286,6 +284,7 @@ pub(super) fn table_item(
         sort,
         descending,
         selected_only: false,
+        in_frame_only: false,
     };
     let element = target.layout.add(name_or(id, "Table"), (place.x, place.y, place.w, place.h), kind);
     if let Some(e) = target.layout.element_mut(element) {

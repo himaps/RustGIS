@@ -71,8 +71,8 @@ use Entry::{Item, Separator};
 
 /// The menus, in order: (title, rows). Titles and labels are translated; the first menu's title
 /// is replaced by the app's name. They are catalog keys translated in the menu's language
-/// ([`label`]), not `tl!` (a `const` can't call it), as keymap.rs's `UI_LABELS` are: new ones go
-/// into the catalogs by hand (docs/i18n.md).
+/// ([`label`]), just like the labels in `crates/ui-egui/src/uicmds.rs`. Add new keys to the
+/// catalogs by hand (docs/i18n.md).
 const MENUS: &[(&str, &[Entry])] = &[
     (
         "RustGIS",
@@ -475,13 +475,13 @@ fn panel_has_keys() -> bool {
 /// Sends each item chosen to `chosen` and wakes the app (egui draws only on events). muda calls
 /// back on the main thread while AppKit handles the choice.
 pub fn listen(chosen: Arc<Mutex<Vec<String>>>, ctx: egui::Context) {
-    MenuEvent::set_event_handler(Some(move |e: MenuEvent| {
+    MenuEvent::set_event_handler(Some(Arc::new(move |e: MenuEvent| {
         if panel_has_keys() {
             return;
         }
         chosen.lock().unwrap_or_else(|e| e.into_inner()).push(e.id.0);
         ctx.request_repaint();
-    }));
+    })));
 }
 
 /// The command and parameters an item runs (Undo and Redo outside a text field).

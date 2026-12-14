@@ -61,6 +61,12 @@ pub enum Unlit {
     /// and the `traces` reading it (each one's copy of the heights and its grid) would hold `bytes`,
     /// past the `limit` planned (see [`crate::generalize::traces_fit`]).
     TraceTooLarge { traces: usize, bytes: usize, limit: usize },
+    /// A texture refused, and why (#3146, see [`crate::texture_light::grid`]): too large for the
+    /// memory planned (with a way out), or a model with nothing to shade.
+    Refused(String),
+    /// Reading the landforms the light turns toward would hold `bytes`, past the `limit` planned
+    /// for it (#3149, see [`crate::adapt::turns`]).
+    TurnsTooLarge { bytes: usize, limit: usize },
 }
 
 /// The light left by cast shadows on each cell of `band` (`0` in shadow to `255` lit), row by row
@@ -218,29 +224,41 @@ fn each_row(
         }
         Ok(())
     };
-    if threads <= 1 {
-        chunks.into_iter().try_for_each(run)?;
-    } else {
-        let run = &run;
-        // Each part in a slot its thread takes it from: one the system refuses to start leaves it
-        // there, and it runs here (a refused thread costs speed, not the grid).
-        let slots: Vec<std::sync::Mutex<Option<(usize, &mut [u8])>>> = chunks.into_iter().map(|c| std::sync::Mutex::new(Some(c))).collect();
-        let results = std::thread::scope(|scope| {
-            let mut refused = Vec::new();
-            let mut handles = Vec::new();
-            for slot in &slots {
-                match std::thread::Builder::new().spawn_scoped(scope, move || take(slot).map_or(Ok(()), run)) {
-                    Ok(handle) => handles.push(handle),
-                    Err(_) => refused.push(slot),
-                }
-            }
-            let mut results: Vec<Result<(), Unlit>> = refused.into_iter().filter_map(take).map(run).collect();
-            results.extend(handles.into_iter().map(|h| h.join().unwrap_or(Err(Unlit::Failed))));
-            results
-        });
-        results.into_iter().collect::<Result<(), Unlit>>()?;
-    }
+    each_part(chunks, run)?;
     Ok(out)
+}
+
+/// Runs `run` on each of `parts`, each on a thread of its own when there are more than one (a
+/// thread the system refuses leaves its part in its slot, and it runs here: a refused thread costs
+/// speed, not the grid). The light grids' split (cast shadows and sky, and the light's turns,
+/// #3149). Each thread holds the calling thread's progress probe, so a part that looks at the
+/// run's Cancel ([`rustgis_data::progress::check`]) sees it on every thread.
+pub(crate) fn each_part<P: Send>(parts: Vec<P>, run: impl Fn(P) -> Result<(), Unlit> + Sync) -> Result<(), Unlit> {
+    if parts.len() <= 1 {
+        return parts.into_iter().try_for_each(run);
+    }
+    let run = &run;
+    let probe = rustgis_data::progress::current();
+    let probe = &probe;
+    let slots: Vec<std::sync::Mutex<Option<P>>> = parts.into_iter().map(|p| std::sync::Mutex::new(Some(p))).collect();
+    let results = std::thread::scope(|scope| {
+        let mut refused = Vec::new();
+        let mut handles = Vec::new();
+        for slot in &slots {
+            let part = move || {
+                let _probe = rustgis_data::progress::install(probe.clone());
+                take(slot).map_or(Ok(()), run)
+            };
+            match std::thread::Builder::new().spawn_scoped(scope, part) {
+                Ok(handle) => handles.push(handle),
+                Err(_) => refused.push(slot),
+            }
+        }
+        let mut results: Vec<Result<(), Unlit>> = refused.into_iter().filter_map(take).map(run).collect();
+        results.extend(handles.into_iter().map(|h| h.join().unwrap_or(Err(Unlit::Failed))));
+        results
+    });
+    results.into_iter().collect()
 }
 
 /// What a slot holds, taken out once.
@@ -424,6 +442,31 @@ mod tests {
     use rustgis_data::raster::{ColorHint, Crs, GeoTransform};
 
     use super::*;
+
+    /// Every part split over threads looks at the run's Cancel, not only one run where it is
+    /// asked: the workers hold the calling thread's probe.
+    #[test]
+    fn each_part_sees_the_run_cancel_on_every_thread() {
+        struct Cancelled;
+        impl rustgis_data::progress::Probe for Cancelled {
+            fn cancelled(&self) -> bool {
+                true
+            }
+            fn begin(&self, _: u64) {}
+            fn advance(&self, _: u64) {}
+        }
+        let _probe = rustgis_data::progress::install(Some(std::sync::Arc::new(Cancelled)));
+        let seen = std::sync::atomic::AtomicUsize::new(0);
+        let run = |_: usize| {
+            if rustgis_data::progress::check().is_err() {
+                seen.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                return Err(Unlit::Stopped);
+            }
+            Ok(())
+        };
+        assert_eq!(each_part((0..4).collect(), run), Err(Unlit::Stopped));
+        assert_eq!(seen.load(std::sync::atomic::Ordering::Relaxed), 4, "every part saw the Cancel");
+    }
 
     const CELL: f64 = 30.0;
 

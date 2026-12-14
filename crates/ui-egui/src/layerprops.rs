@@ -629,7 +629,9 @@ fn query(app: &mut RustGisApp, ui: &mut Ui, l: &Layer, t: &Tokens) {
         app.definition_query_count = None;
         None
     } else {
-        let pass = ui.ctx().cumulative_pass_nr();
+        // The main window's pass, which the cleanup after the frame compares: a pane's own system
+        // window counts its passes apart.
+        let pass = ui.ctx().cumulative_pass_nr_for(egui::ViewportId::ROOT);
         let (last_pass, count) = app.definition_query_count.get_or_insert_with(|| (pass, Default::default()));
         *last_pass = pass;
         count.definition_query(ui.ctx(), clause, &l.name, &l.dataset, !offering && !windowed)
@@ -944,15 +946,54 @@ mod tests {
         app.session.map_mut().add_raster("dem", rustgis_engine::map::RasterLayer::from_path(r, "dem.tif"))
     }
 
+    /// A raster read from the rows of a box of a GRIB record (#3055) shows its address, range and
+    /// box on the Source tab, in degrees as the extent rows give them (edges a tenth of a degree
+    /// apart past 100° stay apart), and still does when its cells can't be read.
+    #[test]
+    fn the_source_tab_shows_where_a_grib_records_rows_came_from() {
+        let mut app = with_cities();
+        let raster = add_raster(&mut app);
+        let rows = rustgis_engine::map::RowsOf {
+            url: "https://data.example.org/PREC.grb".into(),
+            bytes: [88, 4971],
+            bbox: [120.1, 10.0, 120.4, 12.0],
+        };
+        app.session.map_mut().layer_mut(raster).and_then(|l| l.raster.as_mut()).unwrap().rows = Some(rows);
+        app.run("ui.pane.layerProperties", json!({"layer": raster, "tab": "source"})).unwrap();
+        let mut h = harness(app);
+        h.run();
+        for shown in ["https://data.example.org/PREC.grb", "octets 88 to 4971", "120.1000°, 10.0000°, 120.4000°, 12.0000°"] {
+            assert!(h.query_by_label(shown).is_some(), "{shown} isn't shown");
+        }
+        // Its cells unread: the source is shown still.
+        let r = h.state_mut().session.map_mut().layer_mut(raster).and_then(|l| l.raster.as_mut()).unwrap();
+        (r.data, r.error) = (None, Some("unreadable".into()));
+        h.run();
+        assert!(h.query_by_label("The raster's data couldn't be read.").is_some());
+        assert!(h.query_by_label("octets 88 to 4971").is_some(), "the source is hidden when the cells can't be read");
+    }
+
     fn query_box(h: &egui_kittest::Harness<'static, RustGisApp>) -> String {
         h.get_by_role_and_label(Role::MultilineTextInput, "Where").value().unwrap_or_default()
     }
 
+    /// Handle the input, start its count on the next frame, then wait for the answer to land.
+    fn finish_query_count(h: &mut egui_kittest::Harness<'static, RustGisApp>) {
+        h.run_steps(2);
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while h.state().definition_query_count.as_ref().is_some_and(|(_, count)| count.counting()) {
+            assert!(std::time::Instant::now() < deadline, "query count did not finish");
+            std::thread::sleep(std::time::Duration::from_millis(5)); // test-wait: wait for the background query count to land
+            h.step();
+        }
+        h.run();
+    }
+
     fn type_query(h: &mut egui_kittest::Harness<'static, RustGisApp>, text: &str) {
         h.get_by_role_and_label(Role::MultilineTextInput, "Where").click();
-        h.run();
+        finish_query_count(h);
         h.get_by_role_and_label(Role::MultilineTextInput, "Where").type_text(text);
-        h.run();
+        finish_query_count(h);
     }
 
     /// `{"tab"}` shows that tab, and shows the pane even when it is already in view; the Query tab
@@ -1142,28 +1183,28 @@ mod tests {
         let id = app.session.active_layer.unwrap();
         let steps = app.session.undo_depth();
         let mut h = harness(app);
-        h.run();
+        finish_query_count(&mut h);
         open_tab(&mut h, "Query");
         type_query(&mut h, "no_such_field > 1");
         assert!(h.query_by_label_contains("Invalid:").is_some(), "the error is shown");
         h.get_by_role_and_label(Role::Button, "Apply").click();
-        h.run();
+        finish_query_count(&mut h);
         assert_eq!(h.state().session.map().layer(id).unwrap().definition_query, None, "not applied");
         h.get_by_role_and_label(Role::MultilineTextInput, "Where").click();
-        h.run();
+        finish_query_count(&mut h);
         h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
         h.key_press(egui::Key::Backspace);
-        h.run();
+        finish_query_count(&mut h);
         h.get_by_role_and_label(Role::MultilineTextInput, "Where").type_text("pop_max > 1000000");
-        h.run();
+        finish_query_count(&mut h);
         assert!(h.query_by_label_contains("Invalid:").is_none());
         h.get_by_role_and_label(Role::Button, "Apply").click();
-        h.run();
+        finish_query_count(&mut h);
         assert_eq!(h.state().session.map().layer(id).unwrap().definition_query.as_deref(), Some("pop_max > 1000000"));
         assert_eq!(h.state().session.undo_depth(), steps + 1, "one step");
         assert_eq!(query_box(&h), "pop_max > 1000000", "the box shows the layer's query");
         h.get_by_role_and_label(Role::Button, "Clear").click();
-        h.run();
+        finish_query_count(&mut h);
         assert_eq!(h.state().session.map().layer(id).unwrap().definition_query, None);
         assert_eq!(h.state().session.undo_depth(), steps + 2);
         assert_eq!(query_box(&h), "");

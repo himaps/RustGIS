@@ -125,7 +125,7 @@ fn run_with_room(
         crate::control::check()?;
         crate::control::reached(i);
         let Some(f) = ds.features.row(*row) else { continue };
-        tally.extra += usize::from(f.values().len() > width);
+        tally.extra += usize::from(f.values().skip(width).any(|v| !v.is_null()));
         let (repairs, geometry) = match repair(f.geometry(), rule) {
             Outcome::Valid => (String::new(), Written::Same),
             Outcome::Repaired(r) => {
@@ -191,13 +191,13 @@ fn run_with_room(
         let need = items
             .iter()
             .filter_map(|item| {
-                let f = ds.features.get(item.row)?;
+                let f = ds.features.row(item.row)?;
                 let geometry = match &item.geometry {
-                    Written::Same => f.geometry.as_ref(),
+                    Written::Same => f.geometry(),
                     Written::Without => None,
                     Written::Repaired(g) => Some(g),
                 };
-                Some(row_bytes(&f.attrs, width, out.fields.len(), &[&item.repairs], geometry))
+                Some(row_bytes(f.values(), width, out.fields.len(), &[&item.repairs], geometry))
             })
             .fold(0u64, u64::saturating_add);
         if !has_room(need) {
@@ -228,7 +228,7 @@ fn run_with_room(
             Written::Repaired(g) => Some(g),
         };
         // The input's id, so a row leads back to its feature.
-        list.push(Feature { id: f.id(), geometry, attrs });
+        list.push(Feature::new(f.id(), geometry, attrs));
     }
     out.features = list.into();
 

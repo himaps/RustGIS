@@ -17,9 +17,14 @@ rustgis-cli mcp --attach                # the desktop app that is already open (
 
 The server talks over standard input and output, so you don't start it yourself: you tell your
 agent how to start it (below), and the agent runs it. Each agent gets its own project, held in
-memory until the agent saves it.
+memory. With `--save <path>`, the standalone server saves that project when the client disconnects
+or stops the server (SIGTERM or SIGINT on Unix, Ctrl+C on Windows). A session started without
+`--sample`, `--project` or `--data` saves only after a project change. The server reports the saved
+path or that there is nothing to save on standard error, and exits with an error if saving fails.
+It refuses at the start a path that isn't a `.rgis` file, or an existing file other than the one
+`--project` opened. After the save, replies the client hasn't read yet get up to five seconds to reach it. A stop that comes while a request runs takes effect when that request returns.
 `--sample`, `--project` and repeated `--data` options initialize a private project.
-They cannot be combined with `--attach`, which uses the desktop app's existing project.
+These options and `--save` cannot be combined with `--attach`, which uses the desktop app's existing project.
 Use absolute paths for data, projects and executables in client configurations: clients may
 start the server in a different working directory.
 
@@ -72,7 +77,9 @@ Then ask, for example:
 - "Which 5 countries have the largest GDP? Show them on the map."
 - "Buffer the cities by 200 km, colour the result by population and show me the map."
 - "Load ~/data/parcels.geojson, label the parcels with their owner and export the map to
-  parcels.png." (this reads and writes files, so it needs `--yes`)
+  parcels.png." (this reads and writes files, so it needs `--access full`, or `--access project`
+  for files in the saved project's folder; the agent adds the file with `"qgisStyle": false`, see
+  [What the agent may do](#what-the-agent-may-do))
 
 ## Managing the open desktop app
 
@@ -106,8 +113,9 @@ relay. Agents attached through the relay are told, when they connect, that this 
 have open and that you watch the map change as they work.
 
 **Connected agent access** applies to the relay and the file bridge. Choose **Ask**, **Project
-folder**, or **Full access**. RustGIS remembers Ask or Project folder; Full access lasts until
-RustGIS closes or you turn agents off. These are the same
+folder**, or **Full access**. RustGIS starts at Project folder when no choice is saved and
+remembers Ask or Project folder. Full access lasts until RustGIS closes or you turn agents off.
+These are the same
 [levels the built-in assistant uses](user-guide/assistant.md#access). At Full access, SQL,
 protected files, file operations with unresolved paths and app settings still need approval.
 When an operation needs approval, answer in the **Connected agent approval** window in RustGIS.
@@ -273,8 +281,8 @@ also keeps its own active layer.
 - **Attach first.** A connection's first non-empty line must be a `rustgis/attach` message
   carrying the token. It must arrive within 5 seconds, measured from connection, and be at most
   4096 bytes including its newline. The token is compared without early exit. A connection that fails
-  this is closed. The desktop relay's own token uses **Connected agent access**. An agent-window
-  token uses its run grant's **Agent window access**. The legacy `access` flag applies only to
+  this is closed. The desktop relay's own token uses **Connected agent access**. A local agent's
+  token uses its run grant's **Agent access**. The legacy `access` flag applies only to
   relays embedded without an access level, where a repeat attach may change it.
 - **Handshake and idle limits.** Attached clients that send nothing for 300 seconds are closed.
   A reply write that takes longer than 10 seconds closes the connection.
@@ -352,7 +360,7 @@ These behavioral tests in `crates/assistant/src/relay.rs` check the requirements
 
 | Tool | What it does |
 | --- | --- |
-| `list_layers` | The whole project in one call: path and unsaved changes, the view (centre, longitude/latitude extent, scale, projection), the active layer, layers in table-of-contents order (group, type, source, extent (rounded outwards to six decimals, so it still holds every coordinate), feature count (`extent` and the feature count are the whole table's; a layer with a definition query adds `shown`, the features it lets through, and `shownExtent`, their box (`null` when it lets none through), as the map draws and Zoom to Layer frames; for a layer read in place `shown` counts the features loaded now and the entry adds `"shownOf": "loaded"`, and `shownExtent` is the source's whole extent), selection, definition query, renderer, labels, fields, visibility, transparency), web tile layers, basemap, tables and layouts with their page size in millimetres and their map frames. `name_filter` keeps the layers and tables whose name holds it; `include_fields: false` leaves fields out |
+| `list_layers` | The whole project in one call: path and unsaved changes, the view (centre, longitude/latitude extent, scale, projection), the active layer, layers in table-of-contents order (group, type, source, extent (rounded outwards to six decimals, so it still holds every coordinate), feature count (`extent` and the feature count are the whole table's; a layer with a definition query adds `shown`, the features it lets through, and `shownExtent`, their box (`null` when it lets none through), by the definition query alone (read with no map scale, time window or display filters), as Zoom to Layer frames; for a layer read in place `shown` counts the features loaded now and the entry adds `"shownOf": "loaded"`, and `shownExtent` is the source's whole extent), selection, definition query, renderer, labels, fields, visibility, transparency), web tile layers, basemap, tables and layouts with their page size in millimetres and their map frames. `name_filter` keeps the layers and tables whose name holds it; `include_fields: false` leaves fields out |
 | `view_map` | The map as a PNG image at the current view; `width` and `height` default to 1024 × 640, each clamped to 64–2048 pixels. A picture over 3.75 MiB (a satellite basemap near 2048 pixels) is drawn again smaller, and its caption gives the size drawn and the size asked. `layout` (a layout's name) draws its page instead, fitted to `width` (and `height` when given); `region` draws part of either at full detail: `[x, y, w, h]` in mm on a layout (up to 600 dpi), `[west, south, east, north]` in degrees on the map. What drawing it said (texts cut off, layers without their cast shadows) follows the caption |
 | `snapshot` | The map as a PNG with JSON metadata: `mode`, `width`, `height`, `extent` (longitude/latitude), `center`, `scale`, `projection`, `render_settled`, `saved` and `note`. `mode: "screen"` captures the RustGIS window through the relay, once the map has finished drawing or after `wait_s` seconds (default 5, clamped to 0–30); `overlays: false` leaves out the map's controls, scale bar, north arrow and sketches. `mode: "render"` draws offscreen at `max_width` (default 1024, clamped to 64–2048 pixels); height follows the view's shape, with each side capped at 2048. It works while the window is hidden. `mode: "auto"` (default) takes the screen when the map is on it. Unavailable screen captures fall back to render. `save_path` also writes the PNG to a file, which needs file access |
 | `search_commands` | Finds RustGIS commands by words: their ids, ribbon locations and parameters |
@@ -368,11 +376,21 @@ These behavioral tests in `crates/assistant/src/relay.rs` check the requirements
 MCP exposes these twelve tools: the eleven shared with the [AI Assistant](user-guide/assistant.md),
 plus `snapshot`. The assistant-only `delegate` and `load_skill` tools are
 not exposed through MCP. Instead, enabled [skills](user-guide/assistant.md#skills) are offered
-as MCP prompts (`prompts/list` and `prompts/get`), and also as resources (`rustgis://skills/<name>`) that a client
-can read for its model, since most clients show prompts only to the user. Every built-in documentation page is also a
+as MCP prompts (`prompts/list` and `prompts/get`) and as resources
+(`rustgis://skills/<name>`). Every built-in documentation page is a
 resource (`rustgis://docs/cli.md`, `rustgis://docs/user-guide/maps.md`…) that a client can attach
-to a conversation. The server's instructions tell the model to read a command's parameters in `search_commands`
-before its first use, to read an "ignores" notice as a command that already ran without those keys (so it isn't repeated), to give file paths in full, and name the skills. Successful JSON tool results use the default
+to a conversation. The server's instructions tell the model to check parameters in
+`search_commands`, give file paths in full and discover enabled skills with `resources/list`. Clients that offer
+prompts can also use `prompts/list`.
+A command's `path` (and `coverage` in `layout.publication`, `dir` in a QGIS or GeoLibre import) may be `~` or start with `~/`, the
+home folder, or be relative: it is then read from the saved project's folder, and refused while
+the project isn't saved. The access level is checked against the full path. Used as given, so
+give them in full: other file parameters (a mosaic's `inputs`, a tool's `output`). Not paths to
+resolve, and used as given: `sourcecoop.list`'s `path` (a prefix in the bucket),
+`gp.setGeolibre`'s `path` (a program) and a plugin command's parameters.
+An “ignores” notice says which keys the command reads, if any. After a successful call,
+check the result and apply any remaining changes, passing the keys it reads. After a failure,
+check the project state before retrying. Successful JSON tool results use the default
 [tool-output budget](user-guide/assistant.md#tool-output-limits): an estimated 10,000 tokens
 per result. Read large documentation results in sections or continue with `next_offset`.
 
@@ -380,14 +398,22 @@ per result. Read large documentation results in sections or continue with `next_
 
 The standalone stdio server starts at **Ask**. Choose a level with `--access ask`,
 `--access project` or `--access full`. Start it with `--project path/to/atlas.rgis` to give
-Project folder a saved project. The standalone server returns an error wherever the level
-requires interactive approval. It can start a new project or load the sample in its own session at
-any level. Use the desktop relay to approve requests to replace the open desktop project.
+Project folder a saved project. At Full access, adding a local file with `"qgisStyle": false`,
+when RustGIS can list the files its read opens in advance (a GeoTIFF with its `.aux.xml`, world
+file and `.prj`, a CSV, a GeoJSON, a GeoPackage), and saving to a new `.rgis`, or to the open
+project's own, run without approval, as in `rustgis-cli run`. Without `"qgisStyle": false`, Add
+Data also reads a QGIS style (`.qml`) beside the file, and a style can name pictures anywhere, so
+it asks. A save that would replace another existing file asks. The standalone server can't ask
+for approval, so it returns an error wherever the level still requires it. The error says what
+held the call back and what lets it run. At Full access it names the file when RustGIS can
+identify it (not, for example, a raster in a folder of more than 10,000 entries). For a style beside the file, it
+says to pass `"qgisStyle": false`. It can start a new project or load the sample in its own
+session at any level. Use the desktop relay to approve requests to replace the open desktop project.
 
-The existing standalone `--yes` option still grants file, network and plugin access in a
-private session, subject to the protected-path and SQL checks. It keeps the original restrictions
-on automation and app settings. `ui.*` commands that open panes and dialogs are unavailable
-to MCP tools.
+The older standalone `--yes` option still works. It grants file, network and plugin access in a
+private session with the same file and SQL checks as `--access full`, and keeps the original
+restrictions on automation and app settings. Use `--access full` for new registrations. `ui.*`
+commands that open panes and dialogs are unavailable to MCP tools.
 
 Installed [plugins](plugins.md) load first, as with the other subcommands (`--no-plugins` skips
 them). Notes such as "MCP server ready" go to standard error; standard output carries only the
@@ -400,8 +426,8 @@ These rules govern requests authenticated with the run's token. Local agent prog
 your operating-system account and their own tool permissions; a program allowed to read the main
 relay token can use its native-client access described above.
 
-Agent windows launched by the assistant get a run grant with their **Agent window access**
-level. A gated call waits in the agent window for approval, including at Full access when the
+Local agents launched from the chat pane or by the assistant get a run grant with the
+**Agent access** level. A gated call waits in the agent's conversation for approval, including at Full access when the
 operation still asks. The grant and the exact message identify what is approved.
 Revoking the grant, stopping the relay or letting the approval expire cancels pending work.
 The approval wait has a separate 15-minute bound. Other clients can keep working while it waits.

@@ -20,7 +20,7 @@ use crate::{RustGisApp, Slot};
 
 /// The preference that remembers the choice.
 pub const PREF: &str = "agents_control";
-const ACCESS_PREF: &str = "connected_agent_access";
+pub(crate) const ACCESS_PREF: &str = "connected_agent_access";
 
 /// The preference that remembers that the offer to connect an agent was answered.
 const OFFER_PREF: &str = "agents_offer";
@@ -254,7 +254,10 @@ fn copyable(ui: &mut egui::Ui, text: &str, name: &str) {
 }
 
 /// Shows the view in the assistant pane (opening the pane is the caller's).
+/// Settings open under it close, so Back to the conversation shows the conversation, not them;
+/// a startup key read still running doesn't open them under it as it ends (`poll_keys`).
 pub(crate) fn open_view(app: &mut RustGisApp) {
+    app.assistant.settings = false;
     app.connect.view = true;
 }
 
@@ -299,7 +302,8 @@ fn answer_offer(app: &mut RustGisApp) {
 /// In an empty conversation: when an agent is installed here, offers to connect it alongside the
 /// built-in assistant, until that is answered. Never once agents can already connect.
 pub(crate) fn offer(app: &mut RustGisApp, ui: &mut egui::Ui, t: &Tokens) {
-    if enabled(app) || app.relay.is_some() {
+    // The Assistant's own menu offers the agents it can chat with.
+    if enabled(app) || app.relay.is_some() || crate::agentthreads::offers_agents(app) {
         return;
     }
     let answered = app.connect.offer_answered.unwrap_or_else(|| pref(app, OFFER_PREF).is_some());
@@ -808,11 +812,15 @@ mod tests {
     }
 
     #[test]
-    fn connected_access_defaults_to_ask_without_a_recognized_level() {
+    fn connected_access_defaults_to_project_folder_and_keeps_saved_choices() {
         let mut app = RustGisApp::with_sample();
+        assert_eq!(access(&app), AssistantAccess::ProjectFolder);
+        app.services.load_pref = Some(Box::new(|key: &str| (key == ACCESS_PREF).then(|| "ask".into())));
         assert_eq!(access(&app), AssistantAccess::Ask);
-        app.services.load_pref = Some(Box::new(|key: &str| (key == ACCESS_PREF).then(|| "future".into())));
-        assert_eq!(access(&app), AssistantAccess::Ask);
+        for value in ["", "future"] {
+            app.services.load_pref = Some(Box::new(move |key: &str| (key == ACCESS_PREF).then(|| value.into())));
+            assert_eq!(access(&app), AssistantAccess::Ask);
+        }
         app.services.load_pref = Some(Box::new(|key: &str| (key == ACCESS_PREF).then(|| "full".into())));
         assert_eq!(access(&app), AssistantAccess::Ask, "a launch never restores full access");
     }
@@ -913,6 +921,32 @@ mod tests {
         h.run_steps(3);
         assert!(!h.state().connect.view);
         assert!(h.query_by_label("Let your Agents Control RustGIS").is_none());
+    }
+
+    /// Opening the view closes the Assistant's settings: Back shows the conversation.
+    #[test]
+    fn the_view_closes_the_settings_under_it() {
+        let mut app = RustGisApp::with_sample();
+        crate::assistant::toggle_settings(&mut app);
+        assert!(app.assistant.settings);
+        app.run("ui.pane.assistant", json!({"connect": true})).unwrap();
+        assert!(app.connect.view && !app.assistant.settings);
+        // A startup key read still running, for a provider without a key, doesn't open them
+        // under the view as it ends, and the saved fold of the provider section still applies.
+        let read_ends = |key: &str| {
+            let mut app = RustGisApp::with_sample();
+            app.services.load_pref = Some(Box::new(|k| (k == "assistant_provider_closed").then(|| "on".to_string())));
+            let config =
+                rustgis_assistant::Config { model: "m".into(), key: key.into(), ..rustgis_assistant::Config::from_env("anthropic") };
+            app.assistant.agent = Some(rustgis_assistant::Agent::new(config, &app.session));
+            app.assistant.settings_pending = Some("anthropic".into());
+            app.run("ui.pane.assistant", json!({"connect": true})).unwrap();
+            crate::assistant::poll_keys(&mut app, &egui::Context::default());
+            assert!(app.connect.view && !app.assistant.settings && app.assistant.settings_pending.is_none());
+            app.assistant.provider_closed
+        };
+        assert!(!read_ends(""), "no key: the provider section stays open for it");
+        assert!(read_ends("k"), "the saved fold applies");
     }
 
     /// The command that opens the view refuses a message to send with it.
