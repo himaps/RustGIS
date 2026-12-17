@@ -44,6 +44,11 @@ pub enum Msg {
     Run { id: Value, command: String, params: Value },
 }
 
+/// Whether a `MessageEvent` origin identifies a real embedding page (never empty or opaque `"null"`).
+pub fn valid_origin(origin: &str) -> bool {
+    !origin.is_empty() && origin != "null"
+}
+
 /// Reads a message from the page; anything else (another script's messages) is `None`.
 pub fn parse(v: &Value) -> Option<Msg> {
     match v.get("rustgis")?.as_str()? {
@@ -63,6 +68,8 @@ pub fn parse(v: &Value) -> Option<Msg> {
 /// `load_pref` empty when `embedded`, so `localStorage` on the RustGIS origin is never read or
 /// written). Commands that fetch web addresses, open or export files, print, open pages, touch the
 /// clipboard, record tasks or recover autosaves stay out.
+///
+/// Keep the permission list here so changes to embedding access are visible in review.
 const UI_EMBED: &[&str] = &[
     "ui.about",
     "ui.animationPlay",
@@ -297,8 +304,8 @@ mod tests {
     fn parses_the_page_messages_and_ignores_others() {
         assert_eq!(parse(&json!({"rustgis": "project", "text": "{}"})), Some(Msg::Project("{}".into())));
         assert_eq!(
-            parse(&json!({"rustgis": "run", "id": 3, "command": "ui.language", "params": {"code": "de"}})),
-            Some(Msg::Run { id: json!(3), command: "ui.language".into(), params: json!({"code": "de"}) })
+            parse(&json!({"rustgis": "run", "id": 3, "command": "ui.language", "params": {"code": "zh"}})),
+            Some(Msg::Run { id: json!(3), command: "ui.language".into(), params: json!({"code": "zh"}) })
         );
         assert_eq!(
             parse(&json!({"rustgis": "run", "command": "edit.undo", "params": null})),
@@ -313,6 +320,11 @@ mod tests {
 
     #[test]
     fn the_page_runs_only_safe_interface_commands() {
+        let registered: std::collections::HashSet<_> = rustgis_ui_egui::ui_command_ids().collect();
+        for &id in UI_EMBED {
+            assert!(registered.contains(id), "embedded command {id} is missing from the UI command registry");
+        }
+
         for safe in [
             "ui.language",
             "ui.theme",
@@ -473,6 +485,14 @@ mod tests {
     }
 
     #[test]
+    fn valid_origin_rejects_empty_and_opaque_null() {
+        assert!(!valid_origin(""));
+        assert!(!valid_origin("null"));
+        assert!(valid_origin("https://example.org"));
+        assert!(valid_origin("http://127.0.0.1:8888"));
+    }
+
+    #[test]
     fn embedded_preferences_stay_in_memory_without_reading_or_writing_storage() {
         use std::sync::{Arc, Mutex};
 
@@ -497,7 +517,7 @@ mod tests {
         for (cmd, params) in [
             ("ui.theme", json!({"dark": true})),
             ("ui.themeFile", json!({})),
-            ("ui.language", json!({"code": "de"})),
+            ("ui.language", json!({"code": "zh"})),
             ("ui.scale", json!({"factor": 1.25})),
             ("ui.ribbon", json!({"minimized": true})),
             ("ui.measurementUnits", json!({"units": "imperial"})),
@@ -508,7 +528,7 @@ mod tests {
             app.run(cmd, params).unwrap_or_else(|e| panic!("{cmd} failed: {e}"));
         }
 
-        assert_eq!(app.ui.language, "de");
+        assert_eq!(app.ui.language, "zh");
         assert!(app.ui.ribbon_minimized);
         assert!(app.ui.measurement_imperial);
         assert!(reads.lock().unwrap().is_empty(), "embedded mode must not read saved storage preferences");

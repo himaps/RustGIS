@@ -51,6 +51,11 @@ impl MapOwner {
 
 #[derive(Default)]
 pub struct Dialogs {
+    /// How many times a dialog has been opened through [`Dialogs::open`], so a window serving one dialog can tell it from the
+    /// next one that opens under the same name (the drawings of a drop, one after the other).
+    pub(crate) opened: u64,
+    pub(crate) point_read: Option<PointRead>,
+    pub(crate) point_focus: bool,
     /// Project Properties: the system text last read, and what was said of it (and whether that is
     /// an error); empty when the dialog opens, so each opening reads its text once.
     pub project_crs_said: Option<(String, Option<(String, bool)>)>,
@@ -59,7 +64,7 @@ pub struct Dialogs {
     /// Map-local layer IDs require the dialog to retain its original project and map as well.
     pub projection_map: Option<MapOwner>,
     pub geometry: Option<crate::geometrycalc::Form>,
-    /// Publication Layout Wizard: what it has asked so far (#2850).
+    /// Layout Wizard: what it has asked so far (#2850).
     pub publication: Option<crate::publicationwizard::Draft>,
     pub repair: Option<crate::repairsource::Form>,
     pub conflicts: Option<crate::conflictsui::Form>,
@@ -71,13 +76,13 @@ pub struct Dialogs {
     /// project it is in ([`Session::opened`]) and its id, which another project may give again;
     /// None for the active layer.
     pub table: Option<(u64, u32)>,
-    /// GeoPackage save/discard targets use IDs because display names can repeat.
-    pub gpkg_layer: Option<u32>,
+    /// PostGIS and GeoPackage save/discard targets use IDs because display names can repeat.
+    pub source_layer: Option<u32>,
     /// The live instance captured with the map-local ID; Undo can make that ID reusable.
-    pub gpkg_instance: Option<u64>,
+    pub source_instance: Option<u64>,
     /// Layer IDs are map-local; source writes must stay in the captured project and map.
-    pub gpkg_map: Option<MapOwner>,
-    /// The source-backed layer last counted: its name for PostGIS, numeric ID for GeoPackage.
+    pub source_map: Option<MapOwner>,
+    /// The source-backed layer last counted, by numeric ID.
     pub counted: String,
     /// Revision after the last count command, which itself advances the session revision.
     pub counted_revision: Option<u64>,
@@ -86,6 +91,8 @@ pub struct Dialogs {
     pub a: String,
     pub b: String,
     pub c: String,
+    /// Add Data From URL: the area of a vector file to read, as typed (empty for the whole file).
+    pub area: String,
     /// Go To XY: the system its X and Y are in: empty for degrees, `map` for the map's own, or a
     /// layer's name for the system it was read in.
     pub xy_system: String,
@@ -103,6 +110,14 @@ pub struct Dialogs {
     /// The layer Export Features was opened on (its id and instance), exported whatever is
     /// selected while the dialog stays open.
     pub export_layer: Option<(u32, u64)>,
+    /// Export Features' GeoJSON layer options (the QGIS driver's RFC 7946, WRITE_BBOX and
+    /// COORDINATE_PRECISION, plus the collection's name member).
+    pub export_rfc7946: bool,
+    pub export_precision: u32,
+    pub export_bbox: bool,
+    pub export_name_member: bool,
+    /// The RustGIS extension: pretty-print the file (each feature on its own line).
+    pub export_pretty: bool,
     /// The standalone table picked in Export Table (its id and instance), refused once those
     /// contents are gone: ids are reused by other projects.
     pub export_table: Option<(u32, u64)>,
@@ -169,7 +184,8 @@ impl Dialogs {
             other => return Err(format!("dialog '{other}' doesn't open on a table")),
         };
         let table = s.project.table(id).ok_or("no such table")?;
-        *self = Dialogs { open: Some(name), mode: "new", reset_collapse: true, table: Some((s.opened, id)), ..Dialogs::default() };
+        let opened = self.opened + 1;
+        *self = Dialogs { open: Some(name), mode: "new", reset_collapse: true, table: Some((s.opened, id)), opened, ..Dialogs::default() };
         match name {
             "addField" => self.b = "Double".into(),
             "exportTable" => {
@@ -219,6 +235,8 @@ impl Dialogs {
             "renameLayout" => "renameLayout",
             "renameServiceGroup" => "renameServiceGroup",
             "renameGroup" => "renameGroup",
+            // The coordinate systems window takes it over in `crsexplorer::show_for`, which runs before
+            // `show` matches on the name, so it is never drawn here.
             "coordinateSystem" => "coordinateSystem",
             "projectProperties" => "projectProperties",
             "defineProjection" => "defineProjection",
@@ -226,6 +244,7 @@ impl Dialogs {
             "camera" => "camera",
             "addTiles" => "addTiles",
             "basemap" => "basemap",
+            "paperColor" => "paperColor",
             "body" => "body",
             "addSample" => "addSample",
             "layerTemplate" => "layerTemplate",
@@ -253,36 +272,32 @@ impl Dialogs {
             other => return Err(format!("unknown dialog '{other}'")),
         };
         if matches!(name, "addField" | "calculateField" | "renameLayer" | "exportLayer" | "defineProjection") && active.is_none() {
-            return Err("select a layer in the Layers pane first".into());
+            return Err(tl!("select a layer in the Layers pane first").into());
         }
         if name == "exportLayer" && active.is_some_and(|l| l.is_raster()) {
-            return Err("Export Features needs a vector layer (Data › Export Raster writes a raster)".into());
+            return Err(tl!("Export Features needs a vector layer (Data › Export Raster writes a raster)").into());
         }
         if matches!(name, "pgSave" | "pgDiscard") && !s.map().layers.iter().any(|l| l.postgis.is_some()) {
-            return Err("the map has no PostGIS layer loaded for editing (Home › Add Data › Database…, Load for editing)".into());
+            return Err(tl!("the map has no PostGIS layer loaded for editing (Home › Add Data › Database…, Load for editing)").into());
         }
         if matches!(name, "gpkgSave" | "gpkgDiscard") && !s.map().layers.iter().any(|l| l.gpkg.is_some()) {
             return Err(tl!("the map has no GeoPackage layer loaded for editing (Home › Add Data › Edit GeoPackage Table…)").into());
         }
         if name == "exportOrbit" && cfg!(target_arch = "wasm32") {
-            return Err("exporting an orbit needs the desktop app".into());
+            return Err(tl!("exporting an orbit needs the desktop app").into());
         }
         if name == "selectByAttributes" && s.map().layers.is_empty() {
-            return Err("the map has no layers".into());
+            return Err(tl!("the map has no layers").into());
         }
-        *self = Dialogs { open: Some(name), mode: "new", edit: which == "pgAddLayer", reset_collapse: true, ..Dialogs::default() };
+        // Each opening is counted, kept across the reset a new dialog starts from.
+        let opened = self.opened + 1;
+        *self = Dialogs { open: Some(name), mode: "new", edit: which == "pgAddLayer", reset_collapse: true, opened, ..Dialogs::default() };
         self.layer = active.or_else(|| s.map().layers.first()).map(|l| l.name.clone()).unwrap_or_default();
         match name {
             "defineProjection" => {
                 self.projection_layer = active.map(|l| l.id);
                 self.projection_map = Some(MapOwner::of(s));
                 self.text = active.and_then(|l| l.dataset.crs).map(|c| c.definition_text()).unwrap_or_else(|| "EPSG:4326".into());
-            }
-            "coordinateSystem" => {
-                self.text = s.map().projection.code();
-                // An EPSG code goes in the code box; presets are picked from the list.
-                let is_code = self.text.to_ascii_lowercase().starts_with("epsg");
-                self.a = if is_code { self.text.trim_start_matches(|c: char| !c.is_ascii_digit()).to_string() } else { String::new() };
             }
             "projectProperties" => {
                 self.text = s.project.coordinate_system.map(rustgis_engine::cmd::project::crs_text).unwrap_or_default();
@@ -323,18 +338,27 @@ impl Dialogs {
                 self.export_layer = active.map(|l| (l.id, l.instance_id()));
                 // The GeoPackage table's name.
                 self.text = active.map(|l| l.name.clone()).unwrap_or_default();
+                // The GeoJSON layer options (QGIS's driver defaults: RFC 7946 on).
+                self.export_rfc7946 = true;
+                self.export_precision = 7;
+                self.export_bbox = true;
+                self.export_name_member = true;
+                self.export_pretty = false;
             }
             // The active layer when it is from PostGIS, else the first that is.
             "pgSave" | "pgDiscard" => {
                 let pg = |l: &&rustgis_engine::map::Layer| l.postgis.is_some();
-                self.layer = active.filter(pg).or_else(|| s.map().layers.iter().find(pg)).map(|l| l.name.clone()).unwrap_or_default();
+                let layer = active.filter(pg).or_else(|| s.map().layers.iter().find(pg));
+                self.source_layer = layer.map(|l| l.id);
+                self.source_instance = layer.map(|l| l.instance_id());
+                self.source_map = Some(MapOwner::of(s));
             }
             "gpkgSave" | "gpkgDiscard" => {
                 let gpkg = |l: &&rustgis_engine::map::Layer| l.gpkg.is_some();
                 let layer = active.filter(gpkg).or_else(|| s.map().layers.iter().find(gpkg));
-                self.gpkg_layer = layer.map(|l| l.id);
-                self.gpkg_instance = layer.map(|l| l.instance_id());
-                self.gpkg_map = Some(MapOwner::of(s));
+                self.source_layer = layer.map(|l| l.id);
+                self.source_instance = layer.map(|l| l.instance_id());
+                self.source_map = Some(MapOwner::of(s));
             }
             // A table of addresses is what's usually geocoded: picked by its id (`flag` says the
             // choice is a table), since names can repeat.
@@ -348,38 +372,65 @@ impl Dialogs {
         Ok(())
     }
 
-    fn gpkg_owner(&self, s: &Session) -> Result<(), String> {
-        if !self.gpkg_map.as_ref().is_some_and(|owner| owner.holds(s)) {
-            return Err(tl!("The active project or map changed; reopen the GeoPackage dialog for the intended layer.").into());
+    fn source_owner(&self, s: &Session, prefix: &str) -> Result<(), String> {
+        if !self.source_map.as_ref().is_some_and(|owner| owner.holds(s)) {
+            let msg = if prefix == "pg" {
+                tl!("The active project or map changed; reopen the PostGIS dialog for the intended layer.")
+            } else {
+                tl!("The active project or map changed; reopen the GeoPackage dialog for the intended layer.")
+            };
+            return Err(msg.into());
         }
         Ok(())
     }
 
-    fn gpkg_target(&self, s: &Session) -> Result<u32, String> {
-        self.gpkg_owner(s)?;
-        let id = self.gpkg_layer.ok_or_else(|| tl!("Choose a GeoPackage layer").to_string())?;
-        if !s.map().layer(id).is_some_and(|l| l.gpkg.is_some() && Some(l.instance_id()) == self.gpkg_instance) {
-            return Err(tl!("The selected GeoPackage layer is no longer available; choose a layer").to_string());
+    fn source_target(&self, s: &Session, prefix: &str) -> Result<u32, String> {
+        self.source_owner(s, prefix)?;
+        let id = self.source_layer.ok_or_else(|| {
+            if prefix == "pg" { tl!("Choose a PostGIS layer").to_string() } else { tl!("Choose a GeoPackage layer").to_string() }
+        })?;
+        let matches = |l: &rustgis_engine::map::Layer| {
+            let backed = if prefix == "pg" { l.postgis.is_some() } else { l.gpkg.is_some() };
+            backed && Some(l.instance_id()) == self.source_instance
+        };
+        if !s.map().layer(id).is_some_and(matches) {
+            let msg = if prefix == "pg" {
+                tl!("The selected PostGIS layer is no longer available; choose a layer")
+            } else {
+                tl!("The selected GeoPackage layer is no longer available; choose a layer")
+            };
+            return Err(msg.to_string());
         }
         Ok(id)
     }
 }
 
-/// Whether `error` is a target refusal from [`Dialogs::gpkg_target`], which a later valid
+/// Whether `error` is a target refusal from [`Dialogs::source_target`], which a later valid
 /// target (Redo restoring the layer) makes stale. Save failures and other errors aren't.
-fn is_gpkg_target_error(error: &str) -> bool {
+fn is_source_target_error(error: &str) -> bool {
     [
         tl!("The active project or map changed; reopen the GeoPackage dialog for the intended layer."),
         tl!("Choose a GeoPackage layer"),
         tl!("The selected GeoPackage layer is no longer available; choose a layer"),
+        tl!("The active project or map changed; reopen the PostGIS dialog for the intended layer."),
+        tl!("Choose a PostGIS layer"),
+        tl!("The selected PostGIS layer is no longer available; choose a layer"),
     ]
     .contains(&error)
+}
+
+/// The map's center in longitude and latitude, for the coordinate systems window's filter on what
+/// covers it: none where the view has no such point (the inverse fails) or the map is on another
+/// body, whose places no Earth system's area holds.
+fn explorer_center(map: &rustgis_engine::map::Map) -> Option<(f64, f64)> {
+    map.body().is_earth().then(|| map.to_lonlat(map.camera.center)).flatten().map(|c| (c.x, c.y))
 }
 
 /// Draws the active dialog and leaves it open on validation failure or a newly opened dialog.
 pub fn show(app: &mut RustGisApp, ctx: &egui::Context) {
     // From the app's first frame, so a dialog's first frame has the focus it began with.
     record_focus_at_pass_start(ctx);
+    crate::crsexplorer::show_for(app, ctx, explorer_center(app.session.map()));
     let Some(which) = app.dialogs.open else { return };
     if which == "calculateGeometry" {
         crate::geometrycalc::show(app, ctx);
@@ -409,13 +460,13 @@ pub fn show(app: &mut RustGisApp, ctx: &egui::Context) {
         "bookmark" => "New Bookmark",
         "addField" => "Add Field",
         "calculateField" => "Calculate Field",
-        "coordinateSystem" => "Coordinate System",
         "projectProperties" => "Project Properties",
         "defineProjection" => "Define Projection",
         "addShapefile" => "Import Shapefile with Projection",
         "camera" => "Camera",
         "addTiles" => "Add Tile Layer",
         "basemap" => "Basemap",
+        "paperColor" => "Paper Color",
         "body" => "Celestial Body",
         "addSample" => "Add Sample Data",
         "layerTemplate" => "Layer Template",
@@ -472,7 +523,7 @@ pub fn show(app: &mut RustGisApp, ctx: &egui::Context) {
     }
 
     let preferred_width = match which {
-        "coordinateSystem" | "zarr" => 660.0,
+        "zarr" => 660.0,
         "addTiles" | "addUrl" | "addService" | "s3" => 560.0,
         "newConnection" | "editConnection" | "chooseConnection" | "s3Connections" => 520.0,
         _ => 440.0,
@@ -621,17 +672,18 @@ pub fn show(app: &mut RustGisApp, ctx: &egui::Context) {
                     app.run("map.goToXY", p).map(|_| ())
                 });
             }
-            "coordinateSystem" => close = coordinate_system(app, ui, &t),
             "addShapefile" => {
                 ui.label(tl!("Choose the source coordinate system before importing. It replaces a missing or incorrect .prj without changing the original file."));
                 let input_label = ui.label(tl!("Source coordinate system"));
                 let recent = app.ui.recent_crs.clone();
+                let favorites = app.ui.favorite_crs.clone();
                 let width = ui.available_width();
                 let (response, _) = crate::crspicker::crs_box(
                     ui,
                     "addShapefile",
                     &mut app.dialogs.text,
                     &recent,
+                    &favorites,
                     crate::crspicker::Offer::All,
                     width,
                     "EPSG:2263",
@@ -652,12 +704,14 @@ pub fn show(app: &mut RustGisApp, ctx: &egui::Context) {
                 ui.label(tl!("Interpret the layer's native coordinates in this coordinate system. This changes where it draws; the source file is unchanged."));
                 let input_label = ui.label(tl!("Source coordinate system"));
                 let recent = app.ui.recent_crs.clone();
+                let favorites = app.ui.favorite_crs.clone();
                 let width = ui.available_width();
                 let (label, _) = crate::crspicker::crs_box(
                     ui,
                     "defineProjection",
                     &mut app.dialogs.text,
                     &recent,
+                    &favorites,
                     crate::crspicker::Offer::All,
                     width,
                     "EPSG:2263",
@@ -688,12 +742,14 @@ pub fn show(app: &mut RustGisApp, ctx: &egui::Context) {
                 ui.label(tl!("New maps are drawn in the project's coordinate system, and new empty layers hold their coordinates in it. Maps and layers already in the project keep theirs."));
                 let input_label = ui.label(tl!("Coordinate system"));
                 let recent = app.ui.recent_crs.clone();
+                let favorites = app.ui.favorite_crs.clone();
                 let width = ui.available_width();
                 let (r, taken) = crate::crspicker::crs_box(
                     ui,
                     "projectProperties",
                     &mut app.dialogs.text,
                     &recent,
+                    &favorites,
                     crate::crspicker::Offer::All,
                     width,
                     tl!("None: new maps in Web Mercator"),
@@ -734,6 +790,36 @@ pub fn show(app: &mut RustGisApp, ctx: &egui::Context) {
                     }
                     Ok(())
                 });
+            }
+            // The blank basemap's paper colour, out of the basemap menu: the gallery plus a
+            // colour picker is taller than any dropdown, and a picker wants a whole hold and a
+            // drag, which a scrolling menu would swallow.
+            "paperColor" => {
+                // A fixed paper colour, else the theme's canvas colour, as the basemap menu shows it.
+                let map = app.session.map();
+                let fixed = map.paper;
+                let current = fixed.unwrap_or_else(|| crate::theme::rgba(t.canvas));
+                let mut c = crate::theme::c32(current);
+                let picked = ui.scope(|ui| egui::color_picker::color_picker_color32(ui, &mut c, egui::color_picker::Alpha::Opaque));
+                if picked.inner {
+                    crate::widgets::one_step_per_press(app, &picked.response);
+                    let [r, g, b, _] = c.to_srgba_unmultiplied();
+                    if let Err(e) = app.run(
+                        "map.basemap",
+                        json!({
+                            "name": "blank",
+                            "color": rustgis_engine::map::Rgba::rgb(r, g, b).hex(),
+                            "keepTiles": true
+                        }),
+                    ) {
+                        app.session.notify(e, true);
+                    }
+                }
+                // The theme's own colour again, once a fixed one was chosen.
+                if ui.add_enabled(fixed.is_some(), egui::Button::new(tl!("Use theme color"))).clicked() {
+                    let _ = app.run("map.basemap", json!({"name": "blank", "color": null, "keepTiles": true}));
+                }
+                close = buttons(app, ui, "Done", |_app| Ok(()));
             }
             "basemap" | "body" | "addSample" | "layerTemplate" => {
                 // Menu items close their nearest closable parent. Keep that local to the
@@ -802,17 +888,7 @@ pub fn show(app: &mut RustGisApp, ctx: &egui::Context) {
                 });
                 close = buttons(app, ui, "Apply", |app| {
                     // Empty keeps the current value; anything else must be a number.
-                    let n = |s: &str, what: &str| -> Result<Option<f64>, String> {
-                        let s = s.trim();
-                        if s.is_empty() {
-                            return Ok(None);
-                        }
-                        s.parse::<f64>()
-                            .ok()
-                            .filter(|v| v.is_finite())
-                            .map(Some)
-                            .ok_or_else(|| crate::i18n::fmt("{what} must be a number", &[("what", tl_raw!(what))]))
-                    };
+                    let n = parse_number_field;
                     let (lon, lat, scale) = (n(&app.dialogs.a, "Longitude")?, n(&app.dialogs.b, "Latitude")?, n(&app.dialogs.c, "Scale")?);
                     app.run("map.camera", json!({"lon": lon, "lat": lat, "scale": scale})).map(|_| ())
                 });
@@ -848,10 +924,8 @@ pub fn show(app: &mut RustGisApp, ctx: &egui::Context) {
                         ("height", "Height", &d.d),
                         ("speed", "Frame time", &d.e),
                     ] {
-                        let v = v.trim();
-                        if !v.is_empty() {
-                            let n = v.parse::<f64>().ok().filter(|n| n.is_finite());
-                            p[key] = json!(n.ok_or_else(|| crate::i18n::fmt("{what} must be a number", &[("what", tl_raw!(label))]))?);
+                        if let Some(n) = parse_number_field(v, label)? {
+                            p[key] = json!(n);
                         }
                     }
                     picked = !app.run("ui.exportOrbit", p)?.is_null();
@@ -1045,15 +1119,7 @@ pub fn show(app: &mut RustGisApp, ctx: &egui::Context) {
         }
     };
     window.show(ctx, |ui| {
-        if which == "coordinateSystem" {
-            // The fixed-height panes can overflow even at full width. Reserve the title bar
-            // and frame, then let the body shrink to the form when it fits.
-            let heading = egui::TextStyle::Heading.resolve(ui.style());
-            let title_height = ui.fonts_mut(|fonts| fonts.row_height(&heading)) + frame.inner_margin.sum().y + frame.stroke.width;
-            let body_height = (ctx.content_rect().height() - frame.total_margin().sum().y - title_height).max(0.0);
-            ui.set_max_height(body_height);
-            egui::ScrollArea::new([compact, true]).min_scrolled_height(0.0).auto_shrink([false, true]).show(ui, contents);
-        } else if compact {
+        if compact {
             // Keep tall forms and rows with minimum widths reachable in compact dialogs.
             egui::ScrollArea::both().auto_shrink([false, true]).show(ui, contents);
         } else {
@@ -1066,6 +1132,12 @@ pub fn show(app: &mut RustGisApp, ctx: &egui::Context) {
         app.dialogs.values = Default::default();
         // And so is a count still on its way (dropping it stops the worker).
         app.dialogs.matching = Default::default();
+        if which == "addDatabase" {
+            app.dialogs.b.clear();
+        }
+        if which == "addCsv" {
+            app.dialogs.csv = None;
+        }
         if which == "addDxf" {
             app.dialogs.dxf = None;
         }
@@ -1100,34 +1172,32 @@ fn save_project(app: &mut RustGisApp, ui: &mut egui::Ui) -> bool {
     })
 }
 
-/// The formats Export Features writes: (name, extension). Format names aren't translated.
-pub const EXPORT_FORMATS: &[(&str, &str)] = &[
-    ("GeoJSON", "geojson"),
-    ("GeoPackage", "gpkg"),
-    ("GeoParquet", "parquet"),
-    ("Shapefile", "shp"),
-    ("FlatGeobuf", "fgb"),
-    ("CSV", "csv"),
-    ("KML", "kml"),
-    ("KMZ", "kmz"),
-    ("GPX", "gpx"),
-];
-
 /// Where Export Features puts a GeoPackage's table: (`share.exportLayer` mode, label shown).
 pub const GPKG_MODES: &[(&str, &str)] =
     &[("newFile", "A new GeoPackage"), ("addTable", "A new table in a GeoPackage"), ("replaceTable", "A table replaced in a GeoPackage")];
 
-/// The formats Export Features offers: all of [`EXPORT_FORMATS`] on the desktop. The web app
-/// leaves out GeoPackage, written with SQLite, and FlatGeobuf, whose writer needs a temporary
-/// file; the browser has neither.
-pub(crate) fn export_formats(web: bool) -> impl Iterator<Item = &'static (&'static str, &'static str)> {
-    EXPORT_FORMATS.iter().filter(move |(_, e)| !(web && matches!(*e, "gpkg" | "fgb")))
+/// The formats Export Features offers, in dialog order. Format names are not translated.
+pub(crate) fn export_formats(web: bool) -> impl Iterator<Item = (&'static str, &'static str)> {
+    use std::sync::LazyLock;
+
+    static FORMATS: LazyLock<Vec<(u8, &'static str, &'static str, bool)>> = LazyLock::new(|| {
+        let mut formats: Vec<_> = rustgis_engine::data::formats::FORMATS
+            .iter()
+            .filter_map(|format| {
+                let write = format.write?;
+                Some((write.dialog_order?, format.name, *format.extensions.first()?, write.web))
+            })
+            .collect();
+        formats.sort_unstable_by_key(|(order, ..)| *order);
+        formats
+    });
+    FORMATS.iter().filter(move |(_, _, _, downloadable)| !web || *downloadable).map(|(_, label, ext, _)| (*label, *ext))
 }
 
 /// The formats Export Table offers: [`export_formats`], less, for a table without geometry,
 /// Shapefile and FlatGeobuf (which refuse it) and KML, KMZ and GPX (whose file would hold none
 /// of its rows).
-pub(crate) fn table_formats(web: bool, geometry: bool) -> impl Iterator<Item = &'static (&'static str, &'static str)> {
+pub(crate) fn table_formats(web: bool, geometry: bool) -> impl Iterator<Item = (&'static str, &'static str)> {
     export_formats(web).filter(move |(_, e)| geometry || !matches!(*e, "shp" | "fgb" | "kml" | "kmz" | "gpx"))
 }
 
@@ -1191,17 +1261,17 @@ fn export_data(app: &mut RustGisApp, ui: &mut egui::Ui, table: bool) -> bool {
                 .is_some_and(|t| t.dataset.geometry_type != GeometryType::None);
         let formats = || table_formats(web, geometry);
         // Another table picked may not take the format chosen for the last one.
-        if table && !formats().any(|(_, e)| *e == app.dialogs.mode) {
+        if table && !formats().any(|(_, e)| e == app.dialogs.mode) {
             app.dialogs.mode = "csv";
         }
         let input_label = ui.label(tl!("Format"));
-        let shown = EXPORT_FORMATS.iter().find(|(_, e)| *e == app.dialogs.mode).map(|(l, _)| *l).unwrap_or("GeoJSON");
+        let shown = export_formats(false).find(|(_, e)| *e == app.dialogs.mode).map(|(l, _)| l).unwrap_or("GeoJSON");
         egui::ComboBox::from_id_salt("export_format")
             .selected_text(shown)
             .width(220.0)
             .show_ui(ui, |ui| {
                 for (label, ext) in formats() {
-                    ui.selectable_value(&mut app.dialogs.mode, *ext, *label);
+                    ui.selectable_value(&mut app.dialogs.mode, ext, label);
                 }
             })
             .response
@@ -1233,6 +1303,25 @@ fn export_data(app: &mut RustGisApp, ui: &mut egui::Ui, table: bool) -> bool {
     if app.dialogs.mode == "shp" && web {
         ui.label(egui::RichText::new(tl!("The Shapefile's files download as one zip.")).small().weak());
     }
+    // The GeoJSON layer options, in QGIS's driver order (RFC 7946, coordinate precision, bbox).
+    if app.dialogs.mode == "geojson" && !table {
+        ui.separator();
+        ui.label(egui::RichText::new(tl!("Layer options — GeoJSON")).strong().small());
+        ui.checkbox(&mut app.dialogs.export_rfc7946, tl!("RFC 7946 (WGS 84, no crs member)"));
+        ui.horizontal(|ui| {
+            let precision_label = ui.label(tl!("Coordinate precision"));
+            ui.add(egui::DragValue::new(&mut app.dialogs.export_precision).range(0..=15).suffix(if app.dialogs.export_rfc7946 {
+                " (RFC 7946: 7)"
+            } else {
+                ""
+            }))
+            .labelled_by(precision_label.id);
+            ui.label(egui::RichText::new(tl!("0–15 digits per coordinate")).small().weak());
+        });
+        ui.checkbox(&mut app.dialogs.export_bbox, tl!("Write a bbox member (WRITE_BBOX)"));
+        ui.checkbox(&mut app.dialogs.export_name_member, tl!("Write the collection's name member"));
+        ui.checkbox(&mut app.dialogs.export_pretty, tl!("Pretty-print the file"));
+    }
     let into_existing = app.dialogs.mode == "gpkg" && !web && !matches!(app.dialogs.gpkg_mode, "" | "newFile");
     if into_existing {
         ui.label(egui::RichText::new(tl!("Pick the GeoPackage next. Its other tables are kept.")).small().weak());
@@ -1251,6 +1340,13 @@ fn export_data(app: &mut RustGisApp, ui: &mut egui::Ui, table: bool) -> bool {
         if into_existing {
             p["mode"] = json!(app.dialogs.gpkg_mode);
             p["tableName"] = json!(app.dialogs.text);
+        }
+        if app.dialogs.mode == "geojson" && !table {
+            p["rfc7946"] = json!(app.dialogs.export_rfc7946);
+            p["coordinatePrecision"] = json!(app.dialogs.export_precision);
+            p["writeBbox"] = json!(app.dialogs.export_bbox);
+            p["nameMember"] = json!(app.dialogs.export_name_member);
+            p["pretty"] = json!(app.dialogs.export_pretty);
         }
         app.run(command, p).map(|_| ())
     })
@@ -1290,17 +1386,67 @@ pub fn open_dxf_path(app: &mut RustGisApp, path: &str) -> Result<Value, String> 
     open_dxf(app, path, DxfSource::Path(path.to_string()))
 }
 
-/// A repeat-use form: errors retain the entry, successful creation clears it and keeps focus
-/// on X. The current selection is named each frame because this dialog is not modal.
+pub(crate) struct PointRead {
+    destination: Option<(u32, u64, String)>,
+    done: crate::Slot<crate::Landed>,
+    opened: u64,
+    map: u64,
+    fields: [String; 4],
+}
+/// Follow even while the dialog is hidden; reopening replaces the ticket with the dialog.
+pub(crate) fn follow_point(app: &mut RustGisApp) {
+    let result = app.dialogs.point_read.as_ref().and_then(|r| r.done.lock().unwrap_or_else(std::sync::PoisonError::into_inner).take());
+    let Some(result) = result else {
+        return;
+    };
+    let Some(read) = app.dialogs.point_read.take() else {
+        return;
+    };
+    if app.session.opened != read.opened
+        || app.session.map().instance_id() != read.map
+        || app.dialogs.open != Some("createPointXY")
+        || read.fields != [app.dialogs.a.clone(), app.dialogs.b.clone(), app.dialogs.c.clone(), app.dialogs.text.clone()]
+    {
+        return;
+    }
+    match result {
+        crate::Landed::Ran(Ok(_)) => {
+            app.dialogs.a.clear();
+            app.dialogs.b.clear();
+            app.dialogs.text.clear();
+            app.dialogs.error = None;
+            app.dialogs.point_focus = true;
+        }
+        crate::Landed::Ran(Err(e)) | crate::Landed::NotRun(e) => app.dialogs.error = Some(e),
+    }
+}
+/// A repeat-use form: queued reads retain input until their edit actually succeeds.
 fn create_point_xy(app: &mut RustGisApp, ui: &mut egui::Ui) {
+    follow_point(app);
+    let waiting = app.dialogs.point_read.is_some();
+    if waiting {
+        ui.horizontal(|ui| {
+            ui.spinner();
+            ui.label(tl!("Saving point… Coordinates kept until the edit finishes."));
+        });
+    }
+    ui.add_enabled_ui(!waiting, |ui| create_point_xy_body(app, ui, waiting));
+}
+fn create_point_xy_body(app: &mut RustGisApp, ui: &mut egui::Ui, waiting: bool) {
     let target = app
         .session
         .active_layer
         .and_then(|id| app.session.map().layer(id))
         .filter(|l| rustgis_engine::cmd::edit::accepts_coordinate_point(l));
-    let target = target.map(|l| l.name.clone()).unwrap_or_else(|| tl!("New Points layer").into());
+    let target = match &app.dialogs.point_read {
+        Some(read) => read.destination.as_ref().map(|(id, instance, name)| {
+            app.session.map().layer(*id).filter(|l| l.instance_id() == *instance).map_or_else(|| name.clone(), |l| l.name.clone())
+        }),
+        None => target.map(|l| l.name.clone()),
+    }
+    .unwrap_or_else(|| tl!("New Points layer").into());
     ui.label(i18n::fmt("Add to: {layer}", &[("layer", &target)]));
-    if app.session.active_layer.and_then(|id| app.session.map().layer(id)).is_some_and(|l| l.dataset.windowed) {
+    if !waiting && app.session.active_layer.and_then(|id| app.session.map().layer(id)).is_some_and(|l| l.dataset.windowed) {
         ui.label(tl!("The selected layer is read in place. Points will go into a new layer instead."));
     }
     if !app.session.map().editing.settings.enabled {
@@ -1341,21 +1487,36 @@ fn create_point_xy(app: &mut RustGisApp, ui: &mut egui::Ui) {
             (add, close)
         })
         .inner;
-    if add || enter {
+    if app.dialogs.point_focus {
+        app.dialogs.point_focus = false;
+        x.request_focus();
+    }
+    if !waiting && (add || enter) {
         let crs = app.dialogs.c.trim();
         let mut p = json!({"x":app.dialogs.a.trim(), "y":app.dialogs.b.trim(), "name":app.dialogs.text.trim()});
         if !crs.is_empty() {
             p["crs"] = json!(crs);
         }
-        match app.run("edit.addPoint", p) {
-            Ok(_) => {
-                app.dialogs.a.clear();
-                app.dialogs.b.clear();
-                app.dialogs.text.clear();
-                app.dialogs.error = None;
-                x.request_focus();
-            }
-            Err(e) => app.dialogs.error = Some(e),
+        let done = crate::Slot::default();
+        app.dialogs.point_read = Some(PointRead {
+            destination: app
+                .session
+                .active_layer
+                .and_then(|id| app.session.map().layer(id))
+                .filter(|l| rustgis_engine::cmd::edit::accepts_coordinate_point(l))
+                .map(|l| (l.id, l.instance_id(), l.name.clone())),
+            done: done.clone(),
+            opened: app.session.opened,
+            map: app.session.map().instance_id(),
+            fields: [app.dialogs.a.clone(), app.dialogs.b.clone(), app.dialogs.c.clone(), app.dialogs.text.clone()],
+        });
+        if let Err(error) = app.run_surface_edit_by_user("edit.addPoint", p, done) {
+            app.dialogs.error = Some(error);
+        }
+        follow_point(app);
+        if app.dialogs.point_focus {
+            app.dialogs.point_focus = false;
+            x.request_focus();
         }
     }
     if close {
@@ -1484,11 +1645,13 @@ fn add_dxf(app: &mut RustGisApp, ui: &mut egui::Ui) -> bool {
     egui::Grid::new("dxf").num_columns(2).spacing(vec2(10.0, 8.0)).show(ui, |ui| {
         let input_label = ui.label(tl!("Coordinate system"));
         let recent = app.ui.recent_crs.clone();
+        let favorites = app.ui.favorite_crs.clone();
         let (response, _) = crate::crspicker::crs_box(
             ui,
             "dxf",
             &mut app.dialogs.text,
             &recent,
+            &favorites,
             crate::crspicker::Offer::All,
             260.0,
             "EPSG:3857",
@@ -1524,13 +1687,16 @@ fn add_dxf(app: &mut RustGisApp, ui: &mut egui::Ui) -> bool {
     })
 }
 
+/// Adds a file on disk, read as Add Data reads a file (on a thread of its own when the desktop
+/// app reads it so, [`crate::readjob`]).
+fn add_data_file(app: &mut RustGisApp, p: Value) -> Result<Value, String> {
+    crate::layerchooser::add(app, p)
+}
+
 /// Adds a drawing on disk, read as Add Data reads a file (on a thread of its own when the desktop
 /// app reads it so, [`crate::readjob`]).
 pub(crate) fn add_dxf_file(app: &mut RustGisApp, p: Value) -> Result<Value, String> {
-    #[cfg(not(target_arch = "wasm32"))]
-    return crate::readjob::run(app, "layer.addData", p);
-    #[cfg(target_arch = "wasm32")]
-    app.run("layer.addData", p)
+    add_data_file(app, p)
 }
 
 /// The columns of a file picked for Add Delimited Text, split at `separator` (a code of
@@ -1645,11 +1811,13 @@ fn add_csv(app: &mut RustGisApp, ui: &mut egui::Ui) -> bool {
         }
         let input_label = ui.label(tl!("Coordinate system"));
         let recent = app.ui.recent_crs.clone();
+        let favorites = app.ui.favorite_crs.clone();
         let (response, taken) = crate::crspicker::crs_box(
             ui,
             "csv",
             &mut app.dialogs.text,
             &recent,
+            &favorites,
             crate::crspicker::Offer::All,
             240.0,
             "EPSG:4326",
@@ -1714,7 +1882,7 @@ fn add_csv(app: &mut RustGisApp, ui: &mut egui::Ui) -> bool {
         let r = match &file.source {
             CsvSource::Path(path) => {
                 p["path"] = json!(path);
-                app.run("layer.addData", p)
+                add_data_file(app, p)
             }
             CsvSource::Bytes(bytes) => app.open_bytes_with(&file.name, bytes, Some(p)),
         };
@@ -2328,6 +2496,7 @@ fn add_url(app: &mut RustGisApp, ui: &mut egui::Ui) -> bool {
         tl!("GeoJSON, CSV, GeoParquet, FlatGeobuf, GeoPackage, zipped Shapefiles, KML, GPX or GeoTIFF, up to 512 MB.")
     };
     ui.label(egui::RichText::new(hint).weak());
+    let vector = rustgis_engine::data::source::is_remote_name(app.dialogs.text.trim());
     egui::Grid::new("url").num_columns(2).spacing(vec2(10.0, 8.0)).show(ui, |ui| {
         let input_label = ui.label(tl!("Address"));
         ui.add(egui::TextEdit::singleline(&mut app.dialogs.text).hint_text("https://…/data.geojson").desired_width(400.0))
@@ -2337,13 +2506,53 @@ fn add_url(app: &mut RustGisApp, ui: &mut egui::Ui) -> bool {
         ui.add(egui::TextEdit::singleline(&mut app.dialogs.a).hint_text(tl!("from the address")).desired_width(400.0))
             .labelled_by(input_label.id);
         ui.end_row();
+        if vector {
+            let input_label = ui.label(tl!("Area (optional)"));
+            ui.add(egui::TextEdit::singleline(&mut app.dialogs.area).hint_text(tl!("min x, min y, max x, max y")).desired_width(400.0))
+                .labelled_by(input_label.id)
+                .on_hover_text(tl!("Use the file's coordinate system. The layer will contain only features whose bounds meet this box."));
+            ui.end_row();
+        }
     });
-    buttons(app, ui, "Add", |app| {
+    // What the address can be asked besides itself, as the engine lists it; the ticked ones are
+    // kept by key, so an option the address no longer has isn't sent.
+    let options = rustgis_engine::cmd::layer::url_options(&app.dialogs.text);
+    egui::CollapsingHeader::new(tl!("Advanced")).id_salt("url_advanced").show(ui, |ui| {
+        if options.is_empty() {
+            ui.label(egui::RichText::new(tl!("This address has no advanced options.")).weak());
+        }
+        for option in &options {
+            let mut on = app.dialogs.list.iter().any(|k| k == option.key);
+            if ui.checkbox(&mut on, tl!(option.label)).on_hover_text(tl!(option.help)).changed() {
+                app.dialogs.list.retain(|k| k != option.key);
+                if on {
+                    app.dialogs.list.push(option.key.to_string());
+                }
+            }
+        }
+    });
+    buttons(app, ui, "Add", move |app| {
         let url = app.dialogs.text.trim().to_string();
         if url.is_empty() {
             return Err(tl!("Give the file's web address").to_string());
         }
-        app.run("ui.addUrl", json!({"url": url, "name": app.dialogs.a.trim()})).map(|_| ())
+        let mut p = json!({"url": url, "name": app.dialogs.a.trim()});
+        if vector && !app.dialogs.area.trim().is_empty() {
+            let bbox = app
+                .dialogs
+                .area
+                .split(',')
+                .map(|v| v.trim().parse::<f64>())
+                .collect::<Result<Vec<_>, _>>()
+                .map_err(|_| tl!("Enter four comma-separated coordinates for the area.").to_string())?;
+            p["bbox"] = json!(bbox);
+        }
+        for option in &options {
+            if app.dialogs.list.iter().any(|k| k == option.key) {
+                p[option.key] = option.value.clone();
+            }
+        }
+        app.run("ui.addUrl", p).map(|_| ())
     })
 }
 
@@ -2387,7 +2596,7 @@ fn add_database(app: &mut RustGisApp, ui: &mut egui::Ui) -> bool {
         )
         .labelled_by(input_label.id);
         ui.end_row();
-        ui.label(tl!("Table"));
+        let table_label = ui.label(tl!("Table"));
         ui.horizontal(|ui| {
             let shown = if app.dialogs.c.is_empty() { tl!("All tables with geometry").to_string() } else { app.dialogs.c.clone() };
             egui::ComboBox::from_id_salt("db_table")
@@ -2400,6 +2609,7 @@ fn add_database(app: &mut RustGisApp, ui: &mut egui::Ui) -> bool {
                     }
                 })
                 .response
+                .labelled_by(table_label.id)
                 .on_hover_text(tl!("Table"));
             list = ui.button(tl!("List Tables")).clicked();
         });
@@ -2512,6 +2722,25 @@ fn add_database(app: &mut RustGisApp, ui: &mut egui::Ui) -> bool {
     })
 }
 
+/// Parses a non-negative whole number, allowing optional 3-digit comma grouping (`1,000`).
+fn parse_whole_number(text: &str) -> Result<u64, String> {
+    let input = text.trim();
+    let mut groups = input.split(',');
+    let first = groups.next().unwrap_or_default();
+    let grouped = first.len() != input.len();
+    if grouped
+        && (first.is_empty()
+            || first.len() > 3
+            || !first.bytes().all(|b| b.is_ascii_digit())
+            || !groups.all(|group| group.len() == 3 && group.bytes().all(|b| b.is_ascii_digit())))
+    {
+        return Err(tl!("Most rows: a whole number").to_string());
+    }
+    let n: u64 =
+        if grouped { input.replace(',', "").parse() } else { input.parse() }.map_err(|_| tl!("Most rows: a whole number").to_string())?;
+    Ok(n)
+}
+
 /// Add From Database with Load for editing: connects to the PostgreSQL database for editing
 /// (`pg.connect`) and loads the chosen table whole (`pg.addLayer`).
 fn add_for_editing(app: &mut RustGisApp, address: String) -> Result<(), String> {
@@ -2527,8 +2756,7 @@ fn add_for_editing(app: &mut RustGisApp, address: String) -> Result<(), String> 
         }
     }
     if !d.e.trim().is_empty() {
-        let n: u64 = d.e.trim().replace([',', '.'], "").parse().map_err(|_| tl!("Most rows: a whole number").to_string())?;
-        p["limit"] = json!(n);
+        p["limit"] = json!(parse_whole_number(&d.e)?);
     }
     let connect = json!({"connection": address, "password": d.b});
     app.run("pg.connect", connect)?;
@@ -2624,21 +2852,7 @@ fn gpkg_add_layer(app: &mut RustGisApp, ui: &mut egui::Ui) -> bool {
             p["table"] = json!(app.dialogs.c.trim());
         }
         if !app.dialogs.e.trim().is_empty() {
-            let input = app.dialogs.e.trim();
-            let mut groups = input.split(',');
-            let first = groups.next().unwrap_or_default();
-            let grouped = first.len() != input.len();
-            if grouped
-                && (first.is_empty()
-                    || first.len() > 3
-                    || !first.bytes().all(|b| b.is_ascii_digit())
-                    || !groups.all(|group| group.len() == 3 && group.bytes().all(|b| b.is_ascii_digit())))
-            {
-                return Err(tl!("Most rows: a whole number").to_string());
-            }
-            let n: u64 = if grouped { input.replace(',', "").parse() } else { input.parse() }
-                .map_err(|_| tl!("Most rows: a whole number").to_string())?;
-            p["limit"] = json!(n);
+            p["limit"] = json!(parse_whole_number(&app.dialogs.e)?);
         }
         app.run("gpkg.addLayer", p).map(|_| ())
     })
@@ -2647,9 +2861,7 @@ fn gpkg_add_layer(app: &mut RustGisApp, ui: &mut egui::Ui) -> bool {
 /// A source-backed layer to save or discard the edits of, and what changed in it: its table
 /// and how many rows are new, changed and deleted (cached until the selection or session changes).
 fn source_layer_edits(app: &mut RustGisApp, ui: &mut egui::Ui, prefix: &'static str) {
-    if prefix == "gpkg"
-        && let Err(error) = app.dialogs.gpkg_owner(&app.session)
-    {
+    if let Err(error) = app.dialogs.source_owner(&app.session, prefix) {
         app.dialogs.list.clear();
         app.dialogs.counted.clear();
         app.dialogs.error = Some(error);
@@ -2664,52 +2876,47 @@ fn source_layer_edits(app: &mut RustGisApp, ui: &mut egui::Ui, prefix: &'static 
         .map(|l| (l.id, l.instance_id(), l.name.clone()))
         .collect();
     egui::Grid::new(("source_edits", prefix)).num_columns(2).spacing(vec2(10.0, 8.0)).show(ui, |ui| {
-        ui.label(tl!("Layer"));
-        let selected = if prefix == "gpkg" {
-            layers
-                .iter()
-                .find(|(id, instance, _)| Some(*id) == app.dialogs.gpkg_layer && Some(*instance) == app.dialogs.gpkg_instance)
-                .map(|(id, _, name)| format!("{name} (#{id})"))
-                .unwrap_or_else(|| tl!("Choose a layer").to_string())
-        } else {
-            app.dialogs.layer.clone()
-        };
-        let previous = app.dialogs.gpkg_layer.zip(app.dialogs.gpkg_instance);
+        let layer_label = ui.label(tl!("Layer"));
+        let selected = layers
+            .iter()
+            .find(|(id, instance, _)| Some(*id) == app.dialogs.source_layer && Some(*instance) == app.dialogs.source_instance)
+            .map(|(id, _, name)| format!("{name} (#{id})"))
+            .unwrap_or_else(|| tl!("Choose a layer").to_string());
+        let previous = app.dialogs.source_layer.zip(app.dialogs.source_instance);
         let mut selected_instance = previous;
-        egui::ComboBox::from_id_salt(("source_edit_layer", prefix)).selected_text(selected).width(260.0).show_ui(ui, |ui| {
-            for (id, instance, name) in &layers {
-                if prefix == "gpkg" {
+        egui::ComboBox::from_id_salt(("source_edit_layer", prefix))
+            .selected_text(selected)
+            .width(260.0)
+            .show_ui(ui, |ui| {
+                for (id, instance, name) in &layers {
                     ui.selectable_value(&mut selected_instance, Some((*id, *instance)), format!("{name} (#{id})"));
-                } else {
-                    ui.selectable_value(&mut app.dialogs.layer, name.clone(), name);
                 }
-            }
-        });
-        if prefix == "gpkg" && selected_instance != previous {
-            app.dialogs.gpkg_layer = selected_instance.map(|(id, _)| id);
-            app.dialogs.gpkg_instance = selected_instance.map(|(_, instance)| instance);
+            })
+            .response
+            .labelled_by(layer_label.id);
+        if selected_instance != previous {
+            app.dialogs.source_layer = selected_instance.map(|(id, _)| id);
+            app.dialogs.source_instance = selected_instance.map(|(_, instance)| instance);
             app.dialogs.error = None;
         }
         ui.end_row();
-        let counted =
-            if prefix == "gpkg" { app.dialogs.gpkg_layer.map(|id| id.to_string()).unwrap_or_default() } else { app.dialogs.layer.clone() };
-        let invalid = if prefix == "gpkg" { app.dialogs.gpkg_target(&app.session).err() } else { None };
+        let counted = app.dialogs.source_layer.map(|id| id.to_string()).unwrap_or_default();
+        let invalid = app.dialogs.source_target(&app.session, prefix).err();
         if invalid.is_some()
             || app.dialogs.counted != counted
-            || (prefix == "gpkg" && app.dialogs.counted_revision != Some(app.session.revision))
-            || (prefix == "gpkg" && app.dialogs.counted_instance != app.dialogs.gpkg_instance)
+            || app.dialogs.counted_revision != Some(app.session.revision)
+            || app.dialogs.counted_instance != app.dialogs.source_instance
         {
             app.dialogs.counted = counted;
-            app.dialogs.counted_instance = app.dialogs.gpkg_instance;
+            app.dialogs.counted_instance = app.dialogs.source_instance;
             let result = if let Some(error) = invalid {
                 Err(error)
             } else {
-                let target = if prefix == "gpkg" { json!(app.dialogs.gpkg_layer) } else { json!(app.dialogs.layer) };
-                app.run(&format!("{prefix}.pendingEdits"), json!({"layer": target}))
+                app.run(&format!("{prefix}.pendingEdits"), json!({"layer": app.dialogs.source_layer}))
             };
             app.dialogs.list = match result {
                 Ok(v) => {
-                    if prefix == "gpkg" && app.dialogs.error.as_deref().is_some_and(is_gpkg_target_error) {
+                    if app.dialogs.error.as_deref().is_some_and(is_source_target_error) {
                         app.dialogs.error = None;
                     }
                     vec![
@@ -2752,7 +2959,8 @@ fn pg_save(app: &mut RustGisApp, ui: &mut egui::Ui) -> bool {
     ui.label(egui::RichText::new(tl!("Saves the layer's edits to its table in one transaction. When a row you changed or deleted was changed or deleted in the database since it was loaded, or a new row's key is taken, nothing is saved and the rows are listed.")).weak());
     source_layer_edits(app, ui, "pg");
     buttons(app, ui, "Save", |app| {
-        let r = app.run("pg.saveEdits", json!({"layer": app.dialogs.layer})).map(|_| ());
+        let id = app.dialogs.source_target(&app.session, "pg")?;
+        let r = app.run("pg.saveEdits", json!({"layer": id})).map(|_| ());
         // Counted again, whatever happened.
         app.dialogs.counted.clear();
         r
@@ -2763,7 +2971,10 @@ fn pg_save(app: &mut RustGisApp, ui: &mut egui::Ui) -> bool {
 fn pg_discard(app: &mut RustGisApp, ui: &mut egui::Ui) -> bool {
     ui.label(egui::RichText::new(tl!("Loads the layer's rows again as they are in the database now. Its edits that weren't saved are dropped (Undo brings them back).")).weak());
     source_layer_edits(app, ui, "pg");
-    buttons(app, ui, "Discard", |app| app.run("pg.discardEdits", json!({"layer": app.dialogs.layer})).map(|_| ()))
+    buttons(app, ui, "Discard", |app| {
+        let id = app.dialogs.source_target(&app.session, "pg")?;
+        app.run("pg.discardEdits", json!({"layer": id})).map(|_| ())
+    })
 }
 
 /// Save a GeoPackage layer's edits to its table in one transaction.
@@ -2771,7 +2982,7 @@ fn gpkg_save(app: &mut RustGisApp, ui: &mut egui::Ui) -> bool {
     ui.label(egui::RichText::new(tl!("Saves the layer's edits to its table in the GeoPackage file in one transaction. When a row you changed or deleted was changed or deleted in the file since it was loaded, nothing is saved and the rows are listed. Saving the project keeps edits in the project only; exporting writes a new file.")).weak());
     source_layer_edits(app, ui, "gpkg");
     buttons(app, ui, "Save", |app| {
-        let id = app.dialogs.gpkg_target(&app.session)?;
+        let id = app.dialogs.source_target(&app.session, "gpkg")?;
         let r = app.run("gpkg.saveEdits", json!({"layer": id})).map(|_| ());
         app.dialogs.counted.clear();
         r
@@ -2788,7 +2999,7 @@ fn gpkg_discard(app: &mut RustGisApp, ui: &mut egui::Ui) -> bool {
     );
     source_layer_edits(app, ui, "gpkg");
     buttons(app, ui, "Discard", |app| {
-        let id = app.dialogs.gpkg_target(&app.session)?;
+        let id = app.dialogs.source_target(&app.session, "gpkg")?;
         app.run("gpkg.discardEdits", json!({"layer": id})).map(|_| ())
     })
 }
@@ -2796,7 +3007,7 @@ fn gpkg_discard(app: &mut RustGisApp, ui: &mut egui::Ui) -> bool {
 /// Add Tile Layer: an XYZ/TMS/WMS template, vector tiles or a MapLibre style by address.
 fn add_tiles(app: &mut RustGisApp, ui: &mut egui::Ui) -> bool {
     use rustgis_engine::map::TileKind;
-    ui.label(egui::RichText::new(tl!("A tile service's address: raster tiles with {z}/{x}/{y} (or {-y}, {q}, {bbox-epsg-3857} for WMS), vector tiles (.pbf) or TileJSON, a MapLibre style, a PMTiles archive (a web address, or a file on this computer), or an MBTiles file on this computer.")).weak());
+    ui.label(egui::RichText::new(tl!("A tile service's address: raster tiles with {z}/{x}/{y} (or {-y}, {q}, {bbox-epsg-3857} for WMS), vector tiles (.pbf) or TileJSON, a MapLibre style (a web address, or a .json file on this computer), a PMTiles archive (a web address, or a file on this computer), or an MBTiles file on this computer.")).weak());
     egui::Grid::new("tiles").num_columns(2).spacing(vec2(10.0, 8.0)).show(ui, |ui| {
         ui.label(tl!("Address"));
         ui.horizontal(|ui| {
@@ -2812,6 +3023,15 @@ fn add_tiles(app: &mut RustGisApp, ui: &mut egui::Ui) -> bool {
                 && let Some(path) = pick_open(&["pmtiles", "mbtiles"], tl!("Tile archive"))
             {
                 app.dialogs.mode = if path.to_ascii_lowercase().ends_with(".mbtiles") { "mbtiles" } else { "pmtiles" };
+                app.dialogs.text = path;
+            }
+            // A MapLibre style saved on this computer, such as one exported from a style editor
+            // (#2388): its tiles still come from the web addresses it names.
+            if !cfg!(target_arch = "wasm32")
+                && ui.button(tl!("Style File…")).on_hover_text(tl!("A MapLibre style (.json) on this computer.")).clicked()
+                && let Some(path) = pick_open(&["json"], tl!("MapLibre style"))
+            {
+                app.dialogs.mode = "style";
                 app.dialogs.text = path;
             }
         });
@@ -2842,6 +3062,10 @@ fn add_tiles(app: &mut RustGisApp, ui: &mut egui::Ui) -> bool {
         ui.add(egui::TextEdit::singleline(&mut app.dialogs.b).hint_text("© OpenStreetMap contributors").desired_width(400.0))
             .labelled_by(input_label.id);
         ui.end_row();
+        // Not drawn zoomed out past it, such as a city's basemap from zoom 12 up (#4088).
+        let input_label = ui.label(tl!("Minimum zoom"));
+        ui.add(egui::TextEdit::singleline(&mut app.dialogs.d).hint_text("0").desired_width(60.0)).labelled_by(input_label.id);
+        ui.end_row();
         let input_label = ui.label(tl!("Maximum zoom"));
         ui.add(egui::TextEdit::singleline(&mut app.dialogs.c).hint_text(tl!("from the service")).desired_width(60.0))
             .labelled_by(input_label.id);
@@ -2861,11 +3085,42 @@ fn add_tiles(app: &mut RustGisApp, ui: &mut egui::Ui) -> bool {
                 p[key] = json!(v.trim());
             }
         }
-        if let Ok(z) = app.dialogs.c.trim().parse::<f64>() {
-            p["maxZoom"] = json!(z);
+        // What is typed is refused unless it's a zoom level, rather than fitted to one as
+        // map.addTiles fits a QGIS project's or a service's (#4088).
+        for (key, text, what) in [("minZoom", &app.dialogs.d, "Minimum zoom"), ("maxZoom", &app.dialogs.c, "Maximum zoom")] {
+            if let Some(z) = parse_number_field(text, what)? {
+                let max = f64::from(rustgis_engine::map::tiles::MAX_ZOOM);
+                if z.fract() != 0.0 || !(0.0..=max).contains(&z) {
+                    return Err(crate::i18n::fmt(
+                        "{what} is a whole number from 0 to {max}",
+                        &[("what", tl_raw!(what)), ("max", &max.to_string())],
+                    ));
+                }
+                p[key] = json!(z);
+            }
         }
         app.run("map.addTiles", p).map(|_| ())
     })
+}
+
+/// Parses a dialog's optional number field.
+///
+/// Args:
+///     text: What was typed; surrounding spaces are ignored.
+///     what: The field's English name, translated in the message.
+///
+/// Returns:
+///     `None` for an empty field, the number for a finite one, or "{what} must be a number".
+fn parse_number_field(text: &str, what: &str) -> Result<Option<f64>, String> {
+    let s = text.trim();
+    if s.is_empty() {
+        return Ok(None);
+    }
+    s.parse::<f64>()
+        .ok()
+        .filter(|z| z.is_finite())
+        .map(Some)
+        .ok_or_else(|| crate::i18n::fmt("{what} must be a number", &[("what", tl_raw!(what))]))
 }
 
 /// A dialog's multi-line text box. [`buttons`] takes Enter to confirm the dialog, so only
@@ -3127,7 +3382,7 @@ pub fn pick_open(exts: &[&str], label: &str) -> Option<String> {
     dialog.add_filter("All files", &["*"]).pick_file().map(|p| p.display().to_string())
 }
 
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(all(not(target_arch = "wasm32"), not(test)))]
 pub fn pick_folder() -> Option<String> {
     crate::filedialog::FileDialog::new().pick_folder().map(|p| p.display().to_string())
 }
@@ -3135,7 +3390,10 @@ pub fn pick_folder() -> Option<String> {
 /// Asks where to save, suggesting file `name`, with the system's dialog; `None` when cancelled.
 #[cfg(all(not(target_arch = "wasm32"), not(test)))]
 pub fn pick_save(name: &str, exts: &[&str], label: &str) -> Option<String> {
-    crate::filedialog::FileDialog::new().set_file_name(name).add_filter(label, exts).save_file().map(|p| p.display().to_string())
+    let dialog = crate::filedialog::FileDialog::new().set_file_name(name);
+    // No extensions, no filter: a `*` would be taken for one on Windows and macOS.
+    let dialog = if exts.is_empty() { dialog } else { dialog.add_filter(label, exts) };
+    dialog.save_file().map(|p| p.display().to_string())
 }
 
 // Unit tests can't answer the system's file dialogs: a picker answers what the test put in
@@ -3148,6 +3406,12 @@ thread_local! {
 /// In a unit test: the path the test put in [`PICKED`], or cancelled.
 #[cfg(all(not(target_arch = "wasm32"), test))]
 pub fn pick_open(_: &[&str], _: &str) -> Option<String> {
+    PICKED.with(|p| p.borrow_mut().take())
+}
+
+/// In a unit test: the path the test put in [`PICKED`], or cancelled.
+#[cfg(all(not(target_arch = "wasm32"), test))]
+pub fn pick_folder() -> Option<String> {
     PICKED.with(|p| p.borrow_mut().take())
 }
 
@@ -3173,167 +3437,6 @@ pub fn pick_save(_: &str, _: &[&str], _: &str) -> Option<String> {
     None
 }
 
-/// The map's coordinate system: Web Mercator, the globe, a preset, or any projected EPSG code. The
-/// list is on the left; the right shows what the selection is, where it can be used, its PROJ
-/// definition, and a link to its page on epsg.io.
-fn coordinate_system(app: &mut RustGisApp, ui: &mut egui::Ui, t: &Tokens) -> bool {
-    let current = app.session.map().projection.code();
-    ui.label(egui::RichText::new(tl!("The map is drawn in this coordinate system; layers are projected on the fly.")).weak());
-    let mut choices: Vec<(String, String)> = vec![("mercator".into(), "Web Mercator".into()), ("globe".into(), "Globe".into())];
-    choices.extend(rustgis_engine::map::projection::PRESETS.iter().map(|(id, label, _)| (id.to_string(), label.to_string())));
-    // Two panes of a fixed height, so the dialog doesn't stretch to the window.
-    let pane_h = 340.0;
-    // Enter on a code typed in full: the picker leaves it to the dialog, which applies it.
-    let mut enter_applies = false;
-    ui.allocate_ui_with_layout(vec2(ui.available_width(), pane_h), egui::Layout::left_to_right(egui::Align::Min), |ui| {
-        ui.set_height(pane_h);
-        ui.vertical(|ui| {
-            ui.set_width(270.0);
-            let input_label = ui.label(tl!("Search by name or code"));
-            let recent = app.ui.recent_crs.clone();
-            let (r, taken) = crate::crspicker::crs_box(
-                ui,
-                "map",
-                &mut app.dialogs.a,
-                &recent,
-                crate::crspicker::Offer::Map,
-                262.0,
-                tl!("e.g. 3035, lv95, vn2000tm3"),
-                t,
-            );
-            let r = r.labelled_by(input_label.id);
-            r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::TextInput, true, tl!("Search by name or code")));
-            enter_applies = taken && ui.input(|i| i.key_pressed(egui::Key::Enter));
-            // Words being typed to search are no system yet: the selection stays until they are one.
-            // A code or a definition (`3035`, `EPSG:3035`, `albers +lat_1=…`) is what was asked for,
-            // its error shown and Apply off when it can't be drawn.
-            // Emptied: the map's own system again, not a code typed before and left.
-            if r.changed() && app.dialogs.a.trim().is_empty() && app.dialogs.text != current {
-                let invalid = rustgis_engine::map::Projection::from_code(&app.dialogs.text).is_err();
-                if invalid {
-                    app.dialogs.text = current.clone();
-                }
-            }
-            if (r.changed() || taken) && !app.dialogs.a.trim().is_empty() {
-                let typed = typed_crs(&app.dialogs.a);
-                let a = app.dialogs.a.trim();
-                let explicit = a.contains(['+', ':', '=']) || a.bytes().all(|b| b.is_ascii_digit());
-                if taken || explicit || rustgis_engine::map::Projection::from_code(&typed).is_ok() {
-                    app.dialogs.text = typed;
-                }
-            }
-            ui.add_space(4.0);
-            egui::ScrollArea::vertical().id_salt("crs_list").max_height(pane_h - 52.0).auto_shrink([false, false]).show(ui, |ui| {
-                ui.with_layout(egui::Layout::top_down_justified(egui::Align::LEFT), |ui| {
-                    let picked = rustgis_engine::map::projection::parse_preset(&app.dialogs.text).ok().flatten().map(|(id, _)| id);
-                    // The systems last applied, then the presets.
-                    let recent: Vec<(String, String)> = recent
-                        .iter()
-                        .filter_map(|code| rustgis_engine::data::raster::crs_search::name_of(code).map(|n| (code.clone(), n.to_string())))
-                        .filter(|(code, _)| crate::crspicker::map_usable(code))
-                        .take(crate::crspicker::RECENT_MAX)
-                        .collect();
-                    // Shown while anything is remembered, also systems only the other boxes list (one
-                    // in degrees), so they can be forgotten here too.
-                    if !app.ui.recent_crs.is_empty() {
-                        ui.horizontal(|ui| {
-                            ui.label(egui::RichText::new(tl!("Recently used")).size(11.0).color(t.text_dim));
-                            // The way back: the list is the user's own, kept between sessions.
-                            if ui
-                                .small_button(tl!("Clear"))
-                                .on_hover_text(tl!("Forget the recently used coordinate systems, in every coordinate system box"))
-                                .clicked()
-                            {
-                                app.clear_recent_crs();
-                            }
-                        });
-                        for (code, name) in &recent {
-                            let selected = app.dialogs.text.eq_ignore_ascii_case(code);
-                            if ui.selectable_label(selected, format!("{name} ({code})")).clicked() {
-                                app.dialogs.text = code.clone();
-                                app.dialogs.a.clear();
-                            }
-                        }
-                        ui.separator();
-                        ui.label(egui::RichText::new(tl!("Presets")).size(11.0).color(t.text_dim));
-                    }
-                    for (id, label) in &choices {
-                        let selected = app.dialogs.text.eq_ignore_ascii_case(id) || picked == Some(id.as_str());
-                        if ui.selectable_label(selected, tl!(label.as_str())).clicked() {
-                            app.dialogs.text = id.clone();
-                            app.dialogs.a.clear();
-                        }
-                    }
-                });
-            });
-        });
-        ui.separator();
-        ui.vertical(|ui| {
-            ui.set_width(340.0);
-            egui::ScrollArea::vertical().id_salt("crs_details").max_height(pane_h).show(ui, |ui| {
-                preset_fields(app, ui);
-                crs_details(ui, &app.dialogs.text, &current, t);
-            });
-        });
-    });
-    // The project's system and the first layer's with one of its own, each picked as a row of the
-    // list is (Apply draws the map in it), and off with why when a map can't be drawn in it.
-    ui.horizontal_wrapped(|ui| {
-        use rustgis_engine::cmd::navigate::map_projection_for;
-        let project = app.session.project.coordinate_system;
-        let first =
-            app.session.map().layers.iter().find_map(|l| rustgis_engine::cmd::project::layer_system(l).map(|c| (c, l.name.clone())));
-        let offers = [
-            (
-                tl!("Use the project's"),
-                project.ok_or_else(|| tl!("The project has no coordinate system (Project Properties)").to_string()),
-                "useProject",
-            ),
-            (
-                tl!("Use the first layer's"),
-                first.map(|(c, _)| c).ok_or_else(|| tl!("No layer of the map has a coordinate system of its own").to_string()),
-                "useFirstLayer",
-            ),
-        ];
-        for (label, crs, _) in offers {
-            let projection = crs.and_then(|c| map_projection_for(c).map(|p| (c, p)));
-            let r = ui.add_enabled(projection.is_ok(), egui::Button::new(label));
-            let r = match &projection {
-                Ok((c, _)) => r.on_hover_text(c.label()),
-                Err(why) => r.on_disabled_hover_text(why.as_str()),
-            };
-            if r.clicked()
-                && let Ok((_, p)) = projection
-            {
-                app.dialogs.text = p.code();
-                app.dialogs.a.clear();
-            }
-        }
-    });
-    ui.separator();
-    let chosen = app.dialogs.text.clone();
-    let check = rustgis_engine::map::Projection::from_code(&chosen);
-    let same = check.as_ref().is_ok_and(|p| p.code() == current);
-    let mut close = false;
-    ui.horizontal(|ui| {
-        let apply = ui.add_enabled(check.is_ok() && !same, egui::Button::new(tl!("Apply"))).clicked();
-        if apply || (enter_applies && check.is_ok() && !same) {
-            match app.run("map.projection", json!({"type": chosen})) {
-                Ok(_) => {
-                    app.remember_crs_if_listed(&chosen);
-                    let _ = app.run("map.zoomFull", Value::Null);
-                    close = true;
-                }
-                Err(e) => app.session.notify(e, true),
-            }
-        }
-        if ui.button(tl!("Cancel")).clicked() {
-            close = true;
-        }
-    });
-    close
-}
-
 /// Formats degrees as an integer if whole (e.g. 105°), or with decimal places if fractional (e.g. 105.75°).
 pub(crate) fn format_degrees(deg: f64) -> String {
     if (deg - deg.round()).abs() < 1e-6 { format!("{:.0}°", deg) } else { format!("{deg}°") }
@@ -3341,10 +3444,10 @@ pub(crate) fn format_degrees(deg: f64) -> String {
 
 /// The chosen preset's parameters (opengeos/RustGIS#517): the central meridian, and a conic's
 /// standard parallels, each written back into the chosen code. Nothing for a preset without any.
-fn preset_fields(app: &mut RustGisApp, ui: &mut egui::Ui) {
+pub(crate) fn preset_fields(ui: &mut egui::Ui, text: &mut String) {
     use rustgis_engine::map::projection::{VN2000_UI_PROVINCES, parse_preset, preset_code, preset_params, preset_value};
     // A province typed by name is already the preset (`typed_crs`), and `vn2000:hanoi` is one too.
-    let Ok(Some((id, params))) = parse_preset(&app.dialogs.text) else { return };
+    let Ok(Some((id, params))) = parse_preset(text) else { return };
     let takes = preset_params(id);
     if takes.is_empty() {
         return;
@@ -3395,7 +3498,7 @@ fn preset_fields(app: &mut RustGisApp, ui: &mut egui::Ui) {
             .filter(|(k, v)| preset_value(id, k) != Some(*v))
             .copied()
             .collect();
-        app.dialogs.text = preset_code(id, &next);
+        *text = preset_code(id, &next);
     }
     ui.add_space(4.0);
 }
@@ -3420,7 +3523,7 @@ pub(crate) fn typed_crs(text: &str) -> String {
 }
 
 /// What a coordinate system is: its kind, area of use, definition and epsg.io page.
-fn crs_details(ui: &mut egui::Ui, chosen: &str, current: &str, t: &Tokens) {
+pub(crate) fn crs_details(ui: &mut egui::Ui, chosen: &str, current: &str, t: &Tokens) {
     use rustgis_engine::map::projection::{Domain, Projector, lookup};
     let projection = match rustgis_engine::map::Projection::from_code(chosen) {
         Ok(p) => p,
@@ -3660,14 +3763,14 @@ mod tests {
     fn the_gpkg_prompt_follows_its_map_when_the_map_moves() {
         let mut app = RustGisApp::with_sample();
         let first = app.session.map().name.clone();
-        let dialogs = Dialogs { gpkg_map: Some(MapOwner::of(&app.session)), ..Dialogs::default() };
-        assert!(dialogs.gpkg_owner(&app.session).is_ok());
+        let dialogs = Dialogs { source_map: Some(MapOwner::of(&app.session)), ..Dialogs::default() };
+        assert!(dialogs.source_owner(&app.session, "gpkg").is_ok());
         app.run("map.new", json!({"name": "Second"})).unwrap();
-        assert!(dialogs.gpkg_owner(&app.session).is_err(), "another map is in view");
+        assert!(dialogs.source_owner(&app.session, "gpkg").is_err(), "another map is in view");
         app.run("map.activate", json!({"name": first})).unwrap();
         app.run("map.move", json!({"name": first, "to": 1})).unwrap();
         assert_eq!(app.session.project.active_map, 1, "the map in view moved to the end");
-        assert!(dialogs.gpkg_owner(&app.session).is_ok(), "the same map, moved");
+        assert!(dialogs.source_owner(&app.session, "gpkg").is_ok(), "the same map, moved");
     }
 
     #[test]
@@ -3705,39 +3808,6 @@ mod tests {
         app.dialogs.open("addUrl", &app.session).unwrap();
         h.run();
         assert_eq!(title(&h), moved);
-    }
-
-    #[test]
-    fn coordinate_system_actions_are_reachable_in_a_short_desktop_window() {
-        use egui::accesskit::Role;
-        use egui_kittest::kittest::Queryable;
-
-        let mut app = RustGisApp::with_sample();
-        app.dialogs.open("coordinateSystem", &app.session).unwrap();
-        app.dialogs.text = "robinson".into();
-        let mut h = egui_kittest::Harness::builder()
-            .with_size(vec2(1000.0, 360.0))
-            .allow_missing_glyphs()
-            .with_context_setup(|ctx| crate::theme::install_fonts(ctx, &[], None))
-            .build_ui_state(|ui, app| show(app, ui.ctx()), app);
-        h.run();
-        h.hover_at(egui::pos2(790.0, 240.0));
-        h.run();
-        h.event(egui::Event::MouseWheel {
-            unit: egui::MouseWheelUnit::Point,
-            delta: vec2(0.0, -1000.0),
-            modifiers: egui::Modifiers::NONE,
-            phase: egui::TouchPhase::Move,
-            source: egui::MouseWheelSource::Wheel,
-        });
-        h.run();
-
-        let apply = h.get_by_role_and_label(Role::Button, "Apply");
-        assert!(h.ctx.content_rect().contains_rect(apply.rect()), "Apply is outside the viewport");
-        apply.click();
-        h.run();
-        assert_eq!(h.state().session.map().projection.code(), "robinson");
-        assert_eq!(h.state().dialogs.open, None);
     }
 
     /// A clause's buttons add a field as the expression names it (`"Pop Est"` in quotes, a plain
@@ -4041,7 +4111,7 @@ mod tests {
         let stop = h.state().dialogs.matching.stop_flag();
         assert!(!stop.load(std::sync::atomic::Ordering::Relaxed), "counting for the open dialog");
         h.get_by_role_and_label(Role::Button, "Cancel").click();
-        h.run();
+        h.step();
         assert_eq!(h.state().dialogs.open, None, "Cancel closed it");
         assert!(stop.load(std::sync::atomic::Ordering::Relaxed), "and the count was told to stop");
     }
@@ -4053,9 +4123,9 @@ mod tests {
         use egui_kittest::kittest::Queryable;
         let mut h = sba_ready();
         h.get_by_role_and_label(Role::Button, "Cancel").focus();
-        h.run();
+        h.step();
         h.key_press(egui::Key::Enter);
-        h.run();
+        h.step();
         assert_eq!(h.state().dialogs.open, None, "Cancel closed it");
         assert_eq!(selected(h.state()), 0, "and nothing was selected");
     }
@@ -4067,11 +4137,11 @@ mod tests {
         use egui_kittest::kittest::Queryable;
         let mut h = sba_ready();
         h.state_mut().dialogs.text = "pop_est > 1 AND".into();
-        h.run();
+        h.step();
         h.get_by_role_and_label(Role::Button, "continent").focus();
-        h.run();
+        h.step();
         h.key_press(egui::Key::Enter);
-        h.run();
+        h.step();
         assert_eq!(h.state().dialogs.text, "pop_est > 1 AND continent ", "the field added");
         assert_eq!(h.state().dialogs.open, Some("selectByAttributes"), "the dialog is still open");
         assert_eq!(h.state().dialogs.error, None, "and didn't run");
@@ -4086,24 +4156,24 @@ mod tests {
         use egui_kittest::kittest::Queryable;
         let mut h = sba_ready();
         h.ctx.memory_mut(|m| m.request_focus(egui::Id::unique("sba_where")));
-        h.run();
+        h.step();
         h.key_press(egui::Key::Enter);
-        h.run();
+        h.step();
         assert_eq!(h.state().dialogs.open, None, "the box's Enter applied");
         let n = selected(h.state());
         assert!(n > 0, "and selected");
         let mut h = sba_ready();
         h.get_by_role_and_label(Role::Button, "Apply").focus();
-        h.run();
+        h.step();
         h.key_press(egui::Key::Enter);
-        h.run();
+        h.step();
         assert_eq!(h.state().dialogs.open, None, "Apply's Enter applied");
         assert_eq!(h.state().dialogs.error, None);
         assert_eq!(selected(h.state()), n);
         let mut h = sba_ready();
         assert_eq!(h.ctx.memory(|m| m.focused()), None, "nothing focused");
         h.key_press(egui::Key::Enter);
-        h.run();
+        h.step();
         assert_eq!(h.state().dialogs.open, None, "Enter with nothing focused applied");
         assert_eq!(selected(h.state()), n);
     }
@@ -4151,6 +4221,21 @@ mod tests {
         h.run();
         assert_eq!(h.state().dialogs.open, None, "its own box's Enter ran it");
         assert_eq!(h.state().session.map().layer(id).unwrap().name, "Renamed");
+    }
+
+    /// The coordinate systems window takes the map's center only where the map has one.
+    #[test]
+    fn the_coordinate_systems_window_gets_the_map_center_only_where_it_has_one() {
+        let mut app = crate::RustGisApp::with_sample();
+        let here = app.session.map().center_lonlat();
+        assert_eq!(explorer_center(app.session.map()), Some((here.x, here.y)), "the view's own center");
+        // A map of another body: no Earth system's area holds its places.
+        app.session.map_mut().body = "mars".to_string();
+        assert_eq!(explorer_center(app.session.map()), None);
+        // A view the inverse can't place: not the (0, 0) `center_lonlat` falls back on.
+        app.session.map_mut().body = "earth".to_string();
+        app.session.map_mut().camera.center = rustgis_engine::geom::Coord::new(f64::NAN, f64::NAN);
+        assert_eq!(explorer_center(app.session.map()), None);
     }
 
     /// A dialog opened from the keyboard (Enter on a focused ribbon button) starts with nothing
@@ -4234,9 +4319,9 @@ mod tests {
         use egui_kittest::kittest::Queryable;
         let mut h = sba_ready();
         h.get_by_role_and_label(Role::ComboBox, "Selection Type").focus();
-        h.run();
+        h.step();
         h.key_press(egui::Key::Enter);
-        h.run();
+        h.run_steps(2);
         assert!(h.query_by_label("Add To Current Selection").is_some(), "the drop-down opened");
         assert_eq!(h.state().dialogs.open, Some("selectByAttributes"), "the dialog is still open");
         assert_eq!(selected(h.state()), 0, "and didn't run");
@@ -4317,7 +4402,7 @@ mod tests {
 
     /// Project Properties sets the project's coordinate system and its first-layer option through
     /// `project.coordinateSystem`, and opens on what the project has; the map's Coordinate System
-    /// dialog then offers the project's system, and the first layer's once one has a system.
+    /// window then offers the project's system.
     #[test]
     fn project_properties_set_the_system_the_map_dialog_offers() {
         use egui::accesskit::Role;
@@ -4348,7 +4433,6 @@ mod tests {
         h.run_steps(4);
         h.get_by_role_and_label(Role::Button, "Use the project's").click();
         h.run_steps(2);
-        assert_eq!(h.state().dialogs.text, "EPSG:2056");
         h.get_by_role_and_label(Role::Button, "Apply").click();
         h.run_steps(4);
         assert_eq!(h.state().session.map().projection.code(), "EPSG:2056");
@@ -4395,9 +4479,35 @@ mod tests {
         assert_eq!(app.dialogs.a, "830000");
     }
 
-    /// In the app, Escape in a coordinate system box closes its list, not the dialog, and the
-    /// Escape shortcut (the Explore tool) doesn't take it; Enter in the blank box takes no recent
-    /// system, while ↓ then Enter does.
+    /// A system starred in the coordinate systems window is listed under Favourites by every
+    /// coordinate system box, drawn by the app as it is.
+    #[test]
+    fn a_coordinate_system_box_lists_the_favorites_before_the_recent() {
+        use egui::accesskit::Role;
+        use egui_kittest::kittest::Queryable;
+        let mut app = RustGisApp::with_sample();
+        app.ui.favorite_crs = vec!["EPSG:3857".into()];
+        app.ui.recent_crs = vec!["EPSG:2056".into()];
+        app.run("ui.dialog", json!({"name": "projectProperties"})).unwrap();
+        let mut h = egui_kittest::Harness::builder().with_size(vec2(1400.0, 1000.0)).with_max_steps(64).build_ui_state(
+            |ui, app: &mut RustGisApp| {
+                let ctx = ui.ctx().clone();
+                app.logic(&ctx);
+                app.ui(ui);
+            },
+            app,
+        );
+        h.run_steps(4);
+        h.get_by_role_and_label(Role::TextInput, "Coordinate system").click();
+        h.run_steps(3);
+        assert!(h.query_by_label("Favourites").is_some(), "the favorites' heading");
+        assert!(h.query_all_by_label_contains("Pseudo-Mercator").count() >= 1, "the favorite is listed");
+        assert!(h.query_all_by_label_contains("CH1903+ / LV95").count() >= 1, "and the recent one");
+    }
+
+    /// In the app, Escape in a coordinate system box closes its list, not the dialog (Project
+    /// Properties here), and the Escape shortcut (the Explore tool) doesn't take it; Enter in the
+    /// blank box takes no recent system, while ↓ then Enter does.
     #[test]
     fn a_coordinate_system_box_keeps_its_keys_in_the_app() {
         use egui::accesskit::Role;
@@ -4405,7 +4515,7 @@ mod tests {
         let mut app = RustGisApp::with_sample();
         app.ui.recent_crs = vec!["EPSG:2056".into()];
         app.run("tool.set", json!({"tool": "zoomIn"})).unwrap();
-        app.run("ui.dialog", json!({"name": "coordinateSystem"})).unwrap();
+        app.run("ui.dialog", json!({"name": "projectProperties"})).unwrap();
         let mut h = egui_kittest::Harness::builder().with_size(vec2(1400.0, 1000.0)).with_max_steps(64).build_ui_state(
             |ui, app: &mut RustGisApp| {
                 let ctx = ui.ctx().clone();
@@ -4415,48 +4525,60 @@ mod tests {
             app,
         );
         h.run_steps(4);
-        h.get_by_role_and_label(Role::TextInput, "Search by name or code").click();
+        h.get_by_role_and_label(Role::TextInput, "Coordinate system").click();
         h.run_steps(2);
-        // Under the box, and in the dialog's own list.
+        // Under the box.
         let shown = |h: &egui_kittest::Harness<'_, RustGisApp>| h.query_all_by_label_contains("CH1903+ / LV95").count();
-        assert_eq!(shown(&h), 2, "the recent list opened");
+        assert_eq!(shown(&h), 1, "the recent list opened");
         h.key_press(egui::Key::Escape);
         h.run_steps(2);
-        assert_eq!(shown(&h), 1, "Escape closed it");
-        assert_eq!(h.state().dialogs.open, Some("coordinateSystem"), "not the dialog");
+        assert_eq!(shown(&h), 0, "Escape closed it");
+        assert_eq!(h.state().dialogs.open, Some("projectProperties"), "not the dialog");
         assert_eq!(h.state().session.tool, rustgis_engine::Tool::ZoomIn, "nor switched the tool");
-        // Blank and Enter: no system taken.
-        h.get_by_role_and_label(Role::TextInput, "Search by name or code").click();
-        h.run_steps(2);
-        h.key_press(egui::Key::Enter);
-        h.run_steps(2);
-        assert_eq!(h.state().dialogs.a, "", "a blank box stays blank");
         // ↓ chooses the recent one, Enter takes it.
-        h.get_by_role_and_label(Role::TextInput, "Search by name or code").click();
+        h.get_by_role_and_label(Role::TextInput, "Coordinate system").click();
         h.run_steps(2);
         h.key_press(egui::Key::ArrowDown);
         h.run_steps(1);
         h.key_press(egui::Key::Enter);
         h.run_steps(2);
-        assert_eq!(h.state().dialogs.a, "EPSG:2056");
         assert_eq!(h.state().dialogs.text, "EPSG:2056");
-        // Emptied again: that ↓ chose nothing for the next time.
-        h.state_mut().dialogs.a.clear();
-        h.get_by_role_and_label(Role::TextInput, "Search by name or code").click();
+        // Emptied again, Enter in the blank box takes no recent system: that ↓ chose nothing for the
+        // next time.
+        h.state_mut().dialogs.text.clear();
+        h.get_by_role_and_label(Role::TextInput, "Coordinate system").click();
         h.run_steps(2);
         h.key_press(egui::Key::Enter);
         h.run_steps(2);
-        assert_eq!(h.state().dialogs.a, "", "no stale choice");
+        assert_eq!(h.state().dialogs.text, "", "no stale choice");
     }
 
-    /// In the Coordinate System dialog, Enter on a code typed in full applies it; a definition that
-    /// can't be drawn is shown as such, not replaced by the system chosen before.
+    /// Every opening of a dialog has its own number, the same dialog again included: the coordinate
+    /// systems window tells the drawings of a drop apart by it.
     #[test]
-    fn the_map_dialog_applies_a_full_code_on_enter() {
-        use egui::accesskit::Role;
+    fn each_opening_of_a_dialog_is_counted() {
+        let app = RustGisApp::with_sample();
+        let mut dialogs = Dialogs::default();
+        dialogs.open("addDxf", &app.session).unwrap();
+        let first = dialogs.opened;
+        dialogs.open("addDxf", &app.session).unwrap();
+        let second = dialogs.opened;
+        dialogs.open("projectProperties", &app.session).unwrap();
+        assert!(first < second && second < dialogs.opened, "{first} {second} {}", dialogs.opened);
+        assert!(dialogs.open("noSuchDialog", &app.session).is_err());
+        assert_eq!(dialogs.opened, second + 1, "a refused opening is not counted");
+        assert!(dialogs.open_on_table("addField", &app.session, 9999).is_err());
+        assert_eq!(dialogs.opened, second + 1, "nor one on a table that is not there");
+    }
+
+    /// **Use** in the coordinate systems window only fills the box of the dialog that asked (Project
+    /// Properties): Enter on the focused button is its click, not the dialog's Apply.
+    #[test]
+    fn use_by_the_keyboard_in_the_window_does_not_apply_the_dialog() {
         use egui_kittest::kittest::Queryable;
         let mut app = RustGisApp::with_sample();
-        app.run("ui.dialog", json!({"name": "coordinateSystem"})).unwrap();
+        app.run("ui.dialog", json!({"name": "projectProperties"})).unwrap();
+        let before = app.session.project.coordinate_system;
         let mut h = egui_kittest::Harness::builder().with_size(vec2(1400.0, 1000.0)).with_max_steps(64).build_ui_state(
             |ui, app: &mut RustGisApp| {
                 let ctx = ui.ctx().clone();
@@ -4466,22 +4588,19 @@ mod tests {
             app,
         );
         h.run_steps(4);
-        // A definition the map can't be drawn in: shown, not the system chosen before.
-        h.get_by_role_and_label(Role::TextInput, "Search by name or code").click();
-        h.run_steps(2);
-        h.get_by_role_and_label(Role::TextInput, "Search by name or code").type_text("albers +lat_1=-30 +lat_2=30");
-        h.run_steps(2);
-        assert!(h.state().dialogs.text.starts_with("albers +lat_1=-30"), "{}", h.state().dialogs.text);
-        // A code in full, then Enter: applied, the dialog closed.
-        h.state_mut().dialogs.a.clear();
-        h.get_by_role_and_label(Role::TextInput, "Search by name or code").click();
-        h.run_steps(2);
-        h.get_by_role_and_label(Role::TextInput, "Search by name or code").type_text("3035");
+        h.get_by_label("Browse coordinate systems").click();
+        h.run_steps(4);
+        h.get_by_role_and_label(egui::accesskit::Role::TextInput, "Search").type_text("3035");
+        h.run_steps(3);
+        h.get_by_label_contains("LAEA Europe").click();
+        h.run_steps(3);
+        h.get_by_label("Use EPSG:3035").focus();
         h.run_steps(2);
         h.key_press(egui::Key::Enter);
-        h.run_steps(3);
-        assert_eq!(h.state().session.map().projection.code(), "EPSG:3035");
-        assert_eq!(h.state().dialogs.open, None);
+        h.run_steps(4);
+        assert_eq!(h.state().session.project.coordinate_system, before, "the project is not changed by Use");
+        assert_eq!(h.state().dialogs.open, Some("projectProperties"), "the dialog stays open");
+        assert!(h.state().dialogs.text.contains("3035"), "the box holds what was used: {}", h.state().dialogs.text);
     }
 
     /// A bare number in a box is read as `Crs::parse` reads it: EPSG's, or ESRI's for one EPSG lacks.
@@ -4690,21 +4809,22 @@ mod tests {
         let shown = |h: &egui_kittest::Harness<'static, RustGisApp>, name: &str| h.query_all_by_role_and_label(Role::Button, name).count();
         let (pop, continent) = (shown(&h, "pop_est"), shown(&h, "continent"));
         h.ctx.memory_mut(|m| m.request_focus(egui::Id::unique("sba_where")));
-        h.run();
+        h.step();
+        // Suggestions need a layout frame after processing text input.
         h.event(egui::Event::Text("pop_e".into()));
-        h.run();
+        h.run_steps(2);
         assert_eq!(shown(&h, "pop_est"), pop + 1, "the field offered");
         assert!(h.query_by_label_contains("Invalid:").is_none(), "no error while it is offered");
         h.key_press(egui::Key::Enter);
-        h.run();
+        h.step();
         assert_eq!(h.state().dialogs.text, "pop_est");
         assert_eq!(h.state().dialogs.open, Some("selectByAttributes"), "Enter took the field, not Apply");
         assert_eq!(h.state().dialogs.error, None, "and didn't run");
         h.event(egui::Event::Text(" > 1 AND cont".into()));
-        h.run();
+        h.run_steps(2);
         assert_eq!(shown(&h, "continent"), continent + 1, "offered on");
         h.key_press(egui::Key::Escape);
-        h.run();
+        h.step();
         assert_eq!(shown(&h, "continent"), continent, "the list closed");
         assert_eq!(h.state().dialogs.open, Some("selectByAttributes"), "Escape took the list, not the dialog");
         assert!(h.query_by_label_contains("Invalid:").is_some(), "the error once the list is closed");
@@ -4723,20 +4843,22 @@ mod tests {
         app.dialogs.layer = "Countries".into();
         let mut h = app_harness(app);
         h.run_steps(3);
+        // A Values click opens the popup and the next frame places it using its measured size.
+        // The background match count can still be running while we check the list.
         let values = |h: &mut egui_kittest::Harness<'static, RustGisApp>| {
             h.get_by_role_and_label(Role::Button, "Values ▾").click();
-            h.run();
+            h.run_steps(2);
         };
         let pick = |h: &mut egui_kittest::Harness<'static, RustGisApp>, value: &str| {
             h.get_by_role_and_label(Role::Button, value).click();
-            h.run();
+            h.step();
         };
         // No field chosen yet: it says what to do, as the list has nothing to show.
         values(&mut h);
         assert!(h.query_by_label("Click a field, or put the cursor in one, to list its values").is_some());
         // A field clicked: its values are listed, read once however long the list stays open.
         h.get_by_role_and_label(Role::Button, "continent").click();
-        h.run();
+        h.step();
         assert!(h.query_by_label("Click a field, or put the cursor in one, to list its values").is_none(), "said no more");
         // The button wrote the field into the box, and the box is not cleared: the value adds the
         // comparison to it, not the field again.
@@ -4761,14 +4883,14 @@ mod tests {
         assert_eq!(h.state().dialogs.text, "name IN ('Asia') ", "a list of one, closed so the clause reads");
         // Another field reads its own values.
         h.get_by_role_and_label(Role::Button, "name").click();
-        h.run();
+        h.step();
         h.state_mut().dialogs.text.clear();
         values(&mut h);
         assert_eq!(h.state().dialogs.values.reads, 2);
         assert!(h.query_by_role_and_label(Role::Button, "'Asia'").is_none(), "not the last field's values");
         // Another layer has no field chosen: the list is dropped with the layer.
         h.key_press(egui::Key::Escape);
-        h.run();
+        h.step();
         h.state_mut().dialogs.layer = "Cities".into();
         h.run_steps(2);
         values(&mut h);
@@ -4777,13 +4899,13 @@ mod tests {
         h.state_mut().dialogs.layer = "Countries".into();
         h.run_steps(2);
         h.get_by_role_and_label(Role::Button, "continent").click();
-        h.run();
+        h.step();
         values(&mut h);
         assert_eq!(h.state().dialogs.values.reads, 3);
         h.key_press(egui::Key::Escape);
-        h.run();
+        h.step();
         h.get_by_role_and_label(Role::Button, "Cancel").click();
-        h.run();
+        h.step();
         assert_eq!((h.state().dialogs.open, h.state().dialogs.values.reads), (None, 0));
     }
 
@@ -4801,15 +4923,15 @@ mod tests {
         let id = egui::Id::unique("sba_where");
         h.state_mut().dialogs.text = "continent =  AND pop_est > 1".into();
         h.ctx.memory_mut(|m| m.request_focus(id));
-        h.run();
+        h.step();
         let mut state = egui::widgets::text_edit::TextEditState::load(&h.ctx, id).unwrap_or_default();
         state.cursor.set_char_range(Some(CCursorRange::one(CCursor::new(12))));
         state.store(&h.ctx, id);
-        h.run();
+        h.step();
         h.get_by_role_and_label(Role::Button, "Values ▾").click();
-        h.run();
+        h.run_steps(2);
         h.get_by_role_and_label(Role::Button, "'Asia'").click();
-        h.run();
+        h.step();
         assert_eq!(h.state().dialogs.text, "continent = 'Asia' AND pop_est > 1", "the gap filled, the rest kept");
     }
 
@@ -4826,17 +4948,17 @@ mod tests {
         let mut h = app_harness(app);
         h.run_steps(3);
         h.get_by_role_and_label(Role::Button, "continent").click();
-        h.run();
+        h.step();
         let id = egui::Id::unique("sba_where");
         h.state_mut().dialogs.text = "upper(name) = ".into();
         h.ctx.memory_mut(|m| m.request_focus(id));
-        h.run();
+        h.step();
         let mut state = egui::widgets::text_edit::TextEditState::load(&h.ctx, id).unwrap_or_default();
         state.cursor.set_char_range(Some(CCursorRange::one(CCursor::new(14))));
         state.store(&h.ctx, id);
-        h.run();
+        h.step();
         h.get_by_role_and_label(Role::Button, "Values ▾").click();
-        h.run();
+        h.run_steps(2);
         assert!(h.query_by_label("Click a field, or put the cursor in one, to list its values").is_some(), "no field chosen");
         assert!(h.query_by_role_and_label(Role::Button, "'Asia'").is_none(), "continent isn't listed");
     }
@@ -4861,10 +4983,10 @@ mod tests {
         let first =
             rustgis_engine::data::query::field_values(&ds, field, rustgis_engine::data::query::VALUES_READ).values[0].written.clone();
         h.get_by_role_and_label(Role::Button, "continent").click();
-        h.run();
+        h.step();
         h.state_mut().dialogs.text.clear();
         h.get_by_role_and_label(Role::Button, "Values ▾").click();
-        h.run();
+        h.run_steps(2);
         assert_eq!(h.state().dialogs.values.reads, 1);
         // A new value that sorts before the rest arrives while the list is open.
         let mut attrs = vec![Value::Null; ds.fields.len()];
@@ -4874,12 +4996,12 @@ mod tests {
         assert!(h.query_by_role_and_label(Role::Button, "'Aaa'").is_none(), "the list is as it was opened");
         assert_eq!(h.state().dialogs.values.reads, 1, "not read again while open");
         h.key_press(egui::Key::Enter);
-        h.run();
+        h.step();
         assert_eq!(h.state().dialogs.text, format!("continent = {first} "), "Enter takes the value that was highlighted");
         // Opened again: the rows now.
         h.state_mut().dialogs.text.clear();
         h.get_by_role_and_label(Role::Button, "Values ▾").click();
-        h.run();
+        h.run_steps(2);
         assert_eq!(h.state().dialogs.values.reads, 2);
         assert!(h.query_by_role_and_label(Role::Button, "'Aaa'").is_some(), "read again on the next opening");
     }
@@ -4898,20 +5020,26 @@ mod tests {
         app.run("ui.dialog", json!({"name": "selectByAttributes"})).unwrap();
         let mut h = app_harness(app);
         h.run_steps(3);
+        // The match count repaints independently. Wait only for the requested menu entry.
+        let pick_value = |h: &mut egui_kittest::Harness<'static, RustGisApp>, value: &str| {
+            h.get_by_role_and_label(Role::Button, "Values ▾").click();
+            for _ in 0..10 {
+                h.step();
+                if h.query_by_role_and_label(Role::Button, value).is_some() {
+                    break;
+                }
+            }
+            h.get_by_role_and_label(Role::Button, value).click();
+            h.step();
+        };
         h.get_by_role_and_label(Role::Button, "name").click();
-        h.run();
+        h.step();
         h.state_mut().dialogs.text = "name LIKE ".into();
-        h.get_by_role_and_label(Role::Button, "Values ▾").click();
-        h.run();
-        h.get_by_role_and_label(Role::Button, "'a_b'").click();
-        h.run();
+        pick_value(&mut h, "'a_b'");
         assert_eq!(h.state().dialogs.text, "name LIKE ", "nothing written");
         assert!(h.query_by_label_contains("matches more than itself").is_some(), "and it says why");
         // Another value goes in, and the note goes.
-        h.get_by_role_and_label(Role::Button, "Values ▾").click();
-        h.run();
-        h.get_by_role_and_label(Role::Button, "'plain'").click();
-        h.run();
+        pick_value(&mut h, "'plain'");
         assert_eq!(h.state().dialogs.text, "name LIKE 'plain' ");
         assert!(h.query_by_label_contains("matches more than itself").is_none());
     }
@@ -4926,16 +5054,22 @@ mod tests {
         app.dialogs.layer = "Countries".into();
         let mut h = app_harness(app);
         h.run_steps(3);
+        // Process each input even while the background match count requests repaints.
         h.ctx.memory_mut(|m| m.request_focus(egui::Id::unique("sba_where")));
-        h.run();
+        h.step();
         h.event(egui::Event::Text("continent".into()));
-        h.run();
+        h.step();
         h.event(egui::Event::Text(" = ".into()));
-        h.run();
+        h.step();
         h.get_by_role_and_label(Role::Button, "Values ▾").click();
-        h.run();
+        for _ in 0..10 {
+            h.step();
+            if h.query_by_role_and_label(Role::Button, "'Asia'").is_some() {
+                break;
+            }
+        }
         h.get_by_role_and_label(Role::Button, "'Asia'").click();
-        h.run();
+        h.step();
         assert_eq!(h.state().dialogs.text, "continent = 'Asia' ", "the operator typed, only the value added");
     }
 
@@ -4959,15 +5093,15 @@ mod tests {
             let mut h = app_harness(app);
             h.run_steps(3);
             h.get_by_role_and_label(Role::Button, "name").click();
-            h.run();
+            h.step();
             h.state_mut().dialogs.text.clear();
             h.get_by_role_and_label(Role::Button, "Values ▾").click();
-            h.run();
+            h.run_steps(2);
             h
         };
         let mut h = open(points(vec!["O'Brien".into(), "Paul".into()]));
         h.get_by_role_and_label(Role::Button, "'O''Brien'").click();
-        h.run();
+        h.step();
         let text = h.state().dialogs.text.clone();
         assert_eq!(text, "name = 'O''Brien' ");
         let layer = h.state().session.map().layer_by_name(&h.state().dialogs.layer).map(|l| l.dataset.clone());
@@ -4981,9 +5115,9 @@ mod tests {
         h.state_mut().session.map_mut().layer_mut(id).unwrap().dataset.windowed = true;
         // The list stays as it was read while it is open; opened again, it says so.
         h.get_by_role_and_label(Role::Button, "Values ▾").click();
-        h.run();
+        h.run_steps(2);
         h.get_by_role_and_label(Role::Button, "Values ▾").click();
-        h.run();
+        h.run_steps(2);
         assert!(h.query_by_label("Values of the 3 features read for the view").is_some());
 
         // More features than are read: a sample, and how much of it.
@@ -5062,7 +5196,7 @@ mod tests {
         h.state_mut().session.map_mut().layer_mut(id).unwrap().selection.clear();
         h.run_steps(2);
         assert!(h.query_by_label("Preview: 10 · 20 · 30").is_some(), "the first three rows");
-        h.state_mut().session.map_mut().layer_mut(id).unwrap().dataset.features.clear();
+        h.state_mut().session.map_mut().layer_mut(id).unwrap().dataset.features.truncate_rows(0);
         h.run_steps(2);
         assert!(h.query_by_label_contains("Preview:").is_none(), "no rows, no preview");
     }
@@ -5241,11 +5375,10 @@ mod tests {
         assert_ne!(tiled, map_stamp(&map));
     }
 
-    /// The web app's Export Features offers only formats it can write: no GeoPackage (SQLite) or
-    /// FlatGeobuf (whose writer needs a temporary file; choosing it aborted the app). The
-    /// dialog's own Format list is opened and read, as a user would.
+    /// The web app's Export Features offers FlatGeobuf and leaves GeoPackage to the desktop.
+    /// Open the dialog's Format list to check the choices users see.
     #[test]
-    fn the_web_export_dialog_offers_no_geopackage_or_flatgeobuf() {
+    fn the_web_export_dialog_offers_flatgeobuf_but_no_geopackage() {
         use egui_kittest::kittest::Queryable;
         for web in [true, false] {
             let mut app = RustGisApp::with_sample();
@@ -5267,11 +5400,11 @@ mod tests {
             h.run_steps(4);
             let offered = |label: &str| h.query_all_by_label(label).count() > 0;
             assert!(offered("GeoParquet") && offered("KML"), "web {web}: the Format list is open");
-            assert_eq!(offered("FlatGeobuf"), !web, "web {web}");
+            assert!(offered("FlatGeobuf"), "web {web}");
             assert_eq!(offered("GeoPackage"), !web, "web {web}");
         }
-        let web: Vec<&str> = export_formats(true).map(|(_, e)| *e).collect();
-        assert_eq!(web, ["geojson", "parquet", "shp", "csv", "kml", "kmz", "gpx"]);
+        let web: Vec<&str> = export_formats(true).map(|(_, e)| e).collect();
+        assert_eq!(web, ["geojson", "parquet", "shp", "fgb", "csv", "kml", "kmz", "gpx"]);
     }
 
     /// Export Table opened with no table named takes the last added; picking another renames a
@@ -5350,69 +5483,9 @@ mod tests {
         assert_eq!(h.state().dialogs.open, None);
     }
 
-    /// The Coordinate System dialog re-centres a preset (opengeos/RustGIS#517): the central
-    /// meridian, set as assistive technology does, goes into the code that Apply uses.
     #[test]
-    fn the_coordinate_system_dialog_sets_a_central_meridian() {
-        use egui::accesskit::{Action, ActionData, ActionRequest, Role};
-        use egui_kittest::kittest::{NodeT, Queryable};
+    fn typed_crs_reads_vn2000_provinces_and_the_map_takes_them() {
         let mut app = RustGisApp::with_sample();
-        app.run("map.projection", json!({"type": "robinson"})).unwrap();
-        app.run("ui.dialog", json!({"name": "coordinateSystem"})).unwrap();
-        let mut fonts = false;
-        let mut h = egui_kittest::Harness::builder().with_size(vec2(1200.0, 900.0)).build_ui_state(
-            move |ui, app: &mut RustGisApp| {
-                if !fonts {
-                    crate::theme::install_fonts(ui.ctx(), &[], None);
-                    fonts = true;
-                    return;
-                }
-                let ctx = ui.ctx().clone();
-                super::show(app, &ctx);
-            },
-            app,
-        );
-        h.run_steps(3);
-        // A world preset takes only its meridian.
-        assert!(h.query_by_role_and_label(Role::SpinButton, "First standard parallel").is_none());
-        let (node, tree) = h.get_by_role_and_label(Role::SpinButton, "Central meridian").accesskit_node().locate();
-        h.event(egui::Event::AccessKitActionRequest(ActionRequest {
-            action: Action::SetValue,
-            target_tree: tree,
-            target_node: node,
-            data: Some(ActionData::NumericValue(150.000_000_000_03)),
-        }));
-        h.run_steps(3);
-        assert_eq!(h.state().dialogs.text, "robinson +lon_0=150");
-        h.get_by_label("Apply").click();
-        h.run_steps(3);
-        assert_eq!(h.state().session.map().projection.code(), "robinson +lon_0=150");
-        // Set back to the preset's own value, the code is the preset alone.
-        h.state_mut().dialogs.open = Some("coordinateSystem");
-        h.run_steps(3);
-        let (node, tree) = h.get_by_role_and_label(Role::SpinButton, "Central meridian").accesskit_node().locate();
-        h.event(egui::Event::AccessKitActionRequest(ActionRequest {
-            action: Action::SetValue,
-            target_tree: tree,
-            target_node: node,
-            data: Some(ActionData::NumericValue(0.0)),
-        }));
-        h.run_steps(3);
-        assert_eq!(h.state().dialogs.text, "robinson");
-        // Parallels that make no cone: the fields stay, the reason shows below them, and Apply is off.
-        h.state_mut().dialogs.text = "albers +lat_1=-30 +lat_2=30".into();
-        h.run_steps(3);
-        assert!(h.query_by_role_and_label(Role::SpinButton, "First standard parallel").is_some());
-        assert!(h.query_by_label_contains("makes no cone").is_some());
-        h.get_by_label("Apply").click();
-        h.run_steps(3);
-        assert_eq!(h.state().session.map().projection.code(), "robinson +lon_0=150");
-    }
-
-    #[test]
-    fn vn2000_in_coordinate_system_dialog() {
-        let mut app = RustGisApp::with_sample();
-        app.run("ui.dialog", json!({"name": "coordinateSystem"})).unwrap();
         // A bare "vn2000" names no projection: it is passed on, and refused as ambiguous.
         app.dialogs.a = "vn2000".into();
         app.dialogs.text = typed_crs(&app.dialogs.a);
@@ -5518,6 +5591,99 @@ mod tests {
         assert!(h.state().session.map().tiles.iter().all(|t| t.url != url), "Remove took the tile layer off the map");
         assert!(h.query_by_label("Add").is_some());
         assert!(h.query_by_label("Remove").is_none(), "nothing is left to remove");
+    }
+
+    /// Add Data From URL's Advanced section offers reading every page only for an address that can
+    /// be paged; ticked, the layer is read as a service's, its description first (#3618).
+    #[test]
+    fn add_data_from_url_offers_reading_every_page_under_advanced() {
+        use egui_kittest::kittest::Queryable;
+        const EVERY: &str = "Read every page (up to the limit)";
+        let _turn = crate::fetching::turn();
+        let asked = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let log = asked.clone();
+        rustgis_engine::render::rustgis_tiles::cache::set_fetcher_with_origin(move |url, _, done, _| {
+            log.lock().unwrap().push(url.to_string());
+            done(Err("not served".into()));
+        });
+        let mut app = RustGisApp::with_sample();
+        app.run("ui.addUrl", Value::Null).unwrap();
+        app.dialogs.text = "https://x.org/zones.geojson".into();
+        let mut h = app_harness(app);
+        h.run_steps(4);
+        h.get_by_label("Advanced").click();
+        h.run_steps(8);
+        assert!(h.query_by_label(EVERY).is_none());
+        let url = "https://x.org/arcgis/rest/services/Z/FeatureServer/0/query?where=1%3D1&f=geojson";
+        h.state_mut().dialogs.text = url.into();
+        h.run_steps(4);
+        h.get_by_label(EVERY).click();
+        h.run_steps(4);
+        h.get_by_label("Add").click();
+        h.run_steps(4);
+        let asked = asked.lock().unwrap();
+        let first = asked.first().unwrap_or_else(|| panic!("nothing fetched: {:?}", h.state().dialogs.error));
+        assert!(first.contains("/FeatureServer/0?") && !first.contains("/query"), "{asked:?}");
+    }
+
+    /// A JPEG's address added with Advanced's scan ticked is a raster to georeference; unticked it
+    /// stays a geotagged photo, and the tick isn't sent for another address (#3682).
+    #[test]
+    fn add_data_from_url_can_open_a_jpeg_as_a_scan() {
+        use base64::Engine as _;
+        use egui_kittest::kittest::Queryable;
+        const SCAN: &str = "Open as a scan (a picture with no coordinates)";
+        // A grey pixel with no EXIF, so no GPS position.
+        const PIXEL: &str = "/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAFA3PEY8MlBGQUZaVVBfeMiCeG5uePWvuZHI////////////////////////////////////////////////////wAALCAABAAEBAREA/8QAFAABAAAAAAAAAAAAAAAAAAAABP/EABQQAQAAAAAAAAAAAAAAAAAAAAD/2gAIAQEAAD8Aa//Z";
+        let _turn = crate::fetching::turn();
+        let pixel = base64::engine::general_purpose::STANDARD.decode(PIXEL).unwrap();
+        let point = br#"{"type":"FeatureCollection","features":[{"type":"Feature","properties":{},"geometry":{"type":"Point","coordinates":[0,0]}}]}"#;
+        rustgis_engine::render::rustgis_tiles::cache::set_fetcher_with_origin(move |url, ceiling, done, _| {
+            use rustgis_engine::render::rustgis_tiles::{address::Origin, cache};
+            let bytes = if url.ends_with(".jpg") { pixel.clone() } else { point.to_vec() };
+            let origin = Origin::with_observed_reach(cache::split_download_limit(&url).0, ceiling).unwrap();
+            done(Ok(cache::Fetched { validators: Default::default(), bytes, origin }));
+        });
+        // (address the box is ticked at, address added, whether it lands as a scan)
+        let jpeg = "https://x.org/plan.jpg";
+        for (ticked_at, added, scan) in [(Some(jpeg), jpeg, true), (None, jpeg, false), (Some(jpeg), "https://x.org/plan.geojson", false)] {
+            let mut app = RustGisApp::with_sample();
+            app.run("ui.addUrl", Value::Null).unwrap();
+            app.dialogs.text = ticked_at.unwrap_or(added).into();
+            app.dialogs.a = "Plan".into();
+            let mut h = app_harness(app);
+            h.run_steps(4);
+            if ticked_at.is_some() {
+                h.get_by_label("Advanced").click();
+                h.run_steps(8);
+                h.get_by_label(SCAN).click();
+                h.run_steps(4);
+                h.state_mut().dialogs.text = added.into();
+                h.run_steps(4);
+            }
+            h.get_by_label("Add").click();
+            h.run_steps(4);
+            // The download lands in the app's logic, which this harness doesn't run.
+            let ctx = h.ctx.clone();
+            for _ in 0..4 {
+                h.state_mut().logic(&ctx);
+                h.run_steps(1);
+            }
+            let said: Vec<String> = h.state().session.notices.iter().map(|n| n.text.clone()).collect();
+            let layer = h.state().session.map().layer_by_name("Plan");
+            let georeferenced = layer.and_then(|l| l.raster.as_ref()).and_then(|r| r.data.as_ref()).map(|d| d.georeferenced);
+            if scan {
+                assert_eq!(georeferenced, Some(false), "{added}: {said:?}");
+            } else if added == jpeg {
+                assert!(
+                    layer.is_none() && said.iter().any(|t| t.contains("photo left out")),
+                    "{added}: a photo without a position is left out: {said:?}"
+                );
+            } else {
+                // `"as": "scan"` would refuse a GeoJSON: the leftover tick isn't sent.
+                assert!(layer.is_some(), "{added}: {:?} {said:?}", h.state().dialogs.error);
+            }
+        }
     }
 
     /// A service's feature layer, downloaded in the background, keeps the listed address as its
@@ -5692,6 +5858,95 @@ mod tests {
         assert!(h.query_by_label("Remove").is_none(), "grouped features are removed in the Layers pane");
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn coordinate_surface_read_keeps_input_until_actual_completion() {
+        use egui_kittest::kittest::Queryable;
+        use rustgis_engine::data::raster::{ColorHint, Crs, FileRevision, GeoTransform, Raster, cogwrite};
+        let file = tempfile::Builder::new().suffix(".tif").tempfile().unwrap();
+        let mut raster = Raster::new(
+            "DEM",
+            1,
+            1,
+            vec![vec![7144.75]],
+            GeoTransform { origin_x: 10., origin_y: 46., pixel_width: 1., pixel_height: -1. },
+            Crs::LonLat,
+            None,
+            ColorHint::Gray,
+            "Float32",
+        )
+        .unwrap();
+        std::fs::write(file.path(), cogwrite::write(&raster, 0).unwrap()).unwrap();
+        raster.set_embedded_source_revision(FileRevision::of(file.path()).unwrap());
+        for outcome in ["success", "constraint", "cancel"] {
+            let mut app = RustGisApp::new(rustgis_engine::Session::new(rustgis_engine::Project::default()));
+            app.run("layer.template", json!({"template":"points","name":"Survey"})).unwrap();
+            let target = app.session.active_layer.unwrap();
+            app.run("layer.template", json!({"template":"points","name":"Other"})).unwrap();
+            let other = app.session.active_layer.unwrap();
+            app.session.active_layer = Some(target);
+            if outcome == "constraint" {
+                app.run("data.attributeRule", json!({"layer":target,"name":"refuse","kind":"constraint","expression":"1 = 0"})).unwrap();
+            }
+            let mut layer = rustgis_engine::map::raster::RasterLayer::from_path(raster.clone(), file.path().display().to_string());
+            layer.in_place = true;
+            app.session.map_mut().add_raster("DEM", layer);
+            app.run("edit.elevation", json!({"mode":"surface","surface":"DEM"})).unwrap();
+            app.run("edit.enable", json!({"on":true})).unwrap();
+            app.run("ui.dialog", json!({"name":"createPointXY"})).unwrap();
+            app.dialogs.a = "10.2".into();
+            app.dialogs.b = "45.8".into();
+            app.dialogs.text = "retained name".into();
+            app.reads_off_frame = true;
+            let mut h = egui_kittest::Harness::builder().allow_missing_glyphs().with_size(vec2(900., 600.)).build_ui_state(
+                |ui, state: &mut (RustGisApp, bool)| {
+                    if state.1 {
+                        state.0.logic(ui.ctx());
+                        state.0.ui(ui);
+                    } else {
+                        create_point_xy(&mut state.0, ui);
+                        crate::readjob::status(&state.0, ui, &Tokens::get(ui.ctx()));
+                    }
+                },
+                (app, false),
+            );
+            h.get_by_label("Add Point").click();
+            h.run_steps(1);
+            assert_eq!(h.state().0.dialogs.a, "10.2", "a queued receipt must retain X");
+            assert_eq!(h.state().0.dialogs.b, "45.8");
+            assert_eq!(h.state().0.dialogs.text, "retained name");
+            h.state_mut().0.session.active_layer = Some(other);
+            h.run_steps(1);
+            assert!(h.query_by_label("Add to: Survey").is_some(), "a pending form keeps its admitted destination");
+            h.run_steps(2); // Settle the pending label/status layout before locating Cancel.
+            if outcome == "cancel" {
+                h.get_by_label("Cancel").click();
+                h.run_steps(1);
+            }
+            h.state_mut().1 = true;
+            let end = std::time::Instant::now() + std::time::Duration::from_secs(30);
+            while h.state().0.background_busy() {
+                assert!(std::time::Instant::now() < end);
+                h.run_steps(1);
+                std::thread::yield_now();
+            }
+            h.run_steps(1);
+            assert!(h.query_by_label("Add to: Other").is_some(), "a completed form follows selection again");
+            assert!(h.state().0.session.map().layer(other).unwrap().dataset.features.is_empty());
+            if outcome == "success" {
+                assert!(h.state().0.dialogs.a.is_empty());
+                assert!(h.state().0.dialogs.b.is_empty());
+                assert!(h.state().0.dialogs.text.is_empty());
+                assert_eq!(h.state().0.session.map().layer(target).unwrap().dataset.features.len(), 1);
+            } else {
+                assert_eq!(h.state().0.dialogs.a, "10.2", "{outcome}: {:?}", h.state().0.session.notices);
+                assert_eq!(h.state().0.dialogs.b, "45.8");
+                assert_eq!(h.state().0.dialogs.text, "retained name");
+                assert!(h.state().0.session.map().layer(target).unwrap().dataset.features.is_empty());
+            }
+        }
+    }
+
     /// Drive the full app, including the shortcuts that own Escape and the dialog's Enter.
     #[test]
     fn coordinate_point_form_repeats_and_retains_invalid_input() {
@@ -5795,5 +6050,237 @@ mod tests {
         h.key_press(egui::Key::Escape);
         h.run_steps(4);
         assert_eq!(h.state().dialogs.open, None);
+    }
+
+    #[test]
+    fn whole_number_and_max_zoom_parsers() {
+        assert_eq!(parse_whole_number("1,000"), Ok(1000));
+        assert_eq!(parse_whole_number("1000"), Ok(1000));
+        assert!(parse_whole_number("1.5").is_err());
+        assert!(parse_whole_number("1,2").is_err());
+
+        assert_eq!(parse_number_field("", "Maximum zoom"), Ok(None));
+        assert_eq!(parse_number_field("   ", "Maximum zoom"), Ok(None));
+        assert_eq!(parse_number_field("18", "Maximum zoom"), Ok(Some(18.0)));
+        assert!(parse_number_field("abc", "Maximum zoom").is_err());
+        assert!(parse_number_field("NaN", "Maximum zoom").is_err());
+        assert!(parse_number_field("inf", "Maximum zoom").is_err());
+    }
+
+    /// `add_for_editing` rejects decimal row limits like `"1.5"`, and Add Tile Layer rejects
+    /// non-numeric / non-finite Maximum zoom inputs instead of silently ignoring them.
+    #[test]
+    fn add_for_editing_and_add_tiles_reject_invalid_numbers() {
+        use egui_kittest::kittest::Queryable;
+
+        let mut app = RustGisApp::with_sample();
+        app.dialogs.c = "roads".into();
+        app.dialogs.e = "1.5".into();
+        let err = add_for_editing(&mut app, "postgres://localhost/db".into()).unwrap_err();
+        assert!(err.contains("whole number"), "expected whole-number error for 1.5, got: {err}");
+
+        for bad_zoom in ["abc", "NaN"] {
+            let mut app = RustGisApp::with_sample();
+            app.run("project.new", json!({})).unwrap();
+            app.run("ui.dialog", json!({"name": "addTiles"})).unwrap();
+            app.dialogs.text = "https://example.com/{z}/{x}/{y}.png".into();
+            app.dialogs.c = bad_zoom.into();
+            let mut h = app_harness(app);
+            h.run_steps(3);
+            h.get_by_label("Add").click();
+            h.run_steps(3);
+            assert!(
+                h.state().dialogs.error.as_deref().is_some_and(|e| e.contains("Maximum zoom must be a number")),
+                "{bad_zoom}: expected validation error, got {:?}",
+                h.state().dialogs.error
+            );
+            assert!(h.state().session.map().tiles.is_empty(), "{bad_zoom}: invalid maxZoom must not add tiles");
+        }
+    }
+
+    /// Add Tile Layer's Minimum zoom reaches the layer, and one that isn't a number is said (#4088).
+    #[test]
+    fn add_tiles_takes_a_minimum_zoom() {
+        use egui_kittest::kittest::Queryable;
+
+        // Typed, a value that isn't a zoom level is refused (map.addTiles would fit it).
+        const FROM_0_TO_24: &str = "Minimum zoom is a whole number from 0 to 24";
+        for (min, error) in
+            [("12", None), ("twelve", Some("Minimum zoom must be a number")), ("12.5", Some(FROM_0_TO_24)), ("25", Some(FROM_0_TO_24))]
+        {
+            let mut app = RustGisApp::with_sample();
+            app.run("project.new", json!({})).unwrap();
+            app.run("ui.dialog", json!({"name": "addTiles"})).unwrap();
+            app.dialogs.text = "https://example.com/{z}/{x}/{y}.png".into();
+            app.dialogs.d = min.into();
+            app.dialogs.c = "16".into();
+            let mut h = app_harness(app);
+            h.run_steps(3);
+            h.get_by_label("Add").click();
+            h.run_steps(3);
+            let ranges: Vec<_> = h.state().session.map().tiles.iter().map(|t| (t.min_zoom, t.max_zoom)).collect();
+            match error {
+                None => assert_eq!(ranges, [(12, 16)]),
+                Some(expected) => {
+                    assert!(ranges.is_empty(), "{min}: {ranges:?}");
+                    let shown = h.state().dialogs.error.clone().unwrap_or_default();
+                    assert!(shown.contains(expected), "{min}: {shown}");
+                }
+            }
+        }
+    }
+
+    /// On the desktop with off-frame reads enabled, Add Delimited Text queues disk CSV reads
+    /// through `readjob` instead of running `layer.addData` synchronously on the UI thread.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn add_csv_path_uses_background_read_queue() {
+        use egui_kittest::kittest::Queryable;
+
+        let dir = tempfile::tempdir().unwrap();
+        let csv_path = dir.path().join("points.csv");
+        std::fs::write(&csv_path, "lon,lat,name\n10,20,Alpha\n").unwrap();
+        let path_str = csv_path.display().to_string();
+
+        let mut app = RustGisApp::with_sample();
+        app.reads_off_frame = true;
+        open_csv(&mut app, &path_str, CsvSource::Path(path_str.clone())).unwrap();
+        let mut h = app_harness(app);
+        h.run_steps(3);
+        h.get_by_label("Add").click();
+        h.run_steps(2);
+        assert!(
+            h.state().background_busy(),
+            "desktop CSV path import should queue through readjob rather than running synchronously on the UI thread"
+        );
+        let end = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while crate::readjob::land(h.state_mut()) {
+            assert!(std::time::Instant::now() < end, "background CSV read never landed");
+            std::thread::yield_now();
+        }
+        assert!(h.state().session.map().layer_by_name("points").is_some());
+    }
+
+    /// Helper to attach an editable PostGIS layer with a known table name and baseline versions.
+    fn add_postgis_layer(app: &mut RustGisApp, name: &str, table: &str) -> u32 {
+        use rustgis_engine::data::{Coord, Dataset, Field, FieldType, Geometry, GeometryType, Value};
+        use rustgis_engine::map::source::{PostgisEdit, PostgisOrigin, versions_of};
+        let mut ds = Dataset::new(name, GeometryType::Point, vec![Field::new("name", FieldType::Text)]);
+        for (i, x) in [0.0, 1.0, 2.0].into_iter().enumerate() {
+            ds.push(Some(Geometry::Point(Coord::new(x, 20.0))), vec![Value::Text("original".into())]);
+            ds.features.edit_rows(|rows| {
+                if let Some(f) = rows.get_mut(i) {
+                    f.id = (i + 1) as u64;
+                }
+            });
+        }
+        let baseline = versions_of(ds.features.rows(), &Default::default(), &[(1, 1), (2, 1), (3, 1)].into_iter().collect());
+        let id = app.session.map_mut().add_dataset(ds);
+        app.session.map_mut().layer_mut(id).unwrap().postgis = Some(PostgisEdit {
+            origin: PostgisOrigin { database: "postgres:host=127.0.0.1 dbname=test".into(), table: table.into(), family: None, crs: None },
+            key: "id".into(),
+            srid: 4326,
+            writable: true,
+            condition: None,
+            limit: 1000,
+            versions: baseline,
+        });
+        app.session.revision += 1;
+        id
+    }
+
+    /// PostGIS Save/Discard dialogs distinguish duplicate layer names by numeric ID, refresh
+    /// pending-edit counts as session revisions advance, and refuse stale targets when the map,
+    /// project, or layer instance changes.
+    #[test]
+    fn postgis_edit_dialogs_track_layer_identity_and_refresh_counts() {
+        use egui::accesskit::Role;
+        use egui_kittest::kittest::Queryable;
+        let mut app = RustGisApp::with_sample();
+        app.run("project.new", json!({})).unwrap();
+        app.run("edit.enable", json!({"on": true})).unwrap();
+        let upper = add_postgis_layer(&mut app, "Roads", "public.roads_upper");
+        let lower = add_postgis_layer(&mut app, "Roads", "public.roads_lower");
+        app.run("edit.setValue", json!({"layer": upper, "row": 0, "field": "name", "value": "u0"})).unwrap();
+        app.run("edit.setValue", json!({"layer": lower, "row": 0, "field": "name", "value": "l0"})).unwrap();
+        app.run("edit.setValue", json!({"layer": lower, "row": 1, "field": "name", "value": "l1"})).unwrap();
+        app.run("layer.select", json!({"layer": lower})).unwrap();
+        app.run("ui.dialog", json!({"name": "pgSave"})).unwrap();
+
+        let mut h = app_harness(app);
+        h.run_steps(3);
+        assert_eq!(h.state().dialogs.list.first().map(String::as_str), Some("public.roads_lower"), "must target active duplicate by ID");
+        assert_eq!(h.state().dialogs.list.get(2).map(String::as_str), Some("2"));
+
+        // Further edits while the dialog stays open refresh the pending counts.
+        h.state_mut().run("edit.setValue", json!({"layer": lower, "row": 2, "field": "name", "value": "l2"})).unwrap();
+        h.run_steps(3);
+        assert_eq!(h.state().dialogs.list.get(2).map(String::as_str), Some("3"), "open pgSave must refresh counts on revision change");
+
+        h.state_mut().run("edit.undo", json!({})).unwrap();
+        h.run_steps(3);
+        assert_eq!(h.state().dialogs.list.get(2).map(String::as_str), Some("2"));
+
+        // Switching the active map invalidates the captured PostGIS dialog target.
+        h.state_mut().run("map.new", json!({"name": "Other"})).unwrap();
+        h.run_steps(3);
+        assert!(h.state().dialogs.list.is_empty());
+        assert!(h.state().dialogs.error.as_deref().is_some_and(|e| e.contains("project or map changed")), "{:?}", h.state().dialogs.error);
+        h.get_by_role_and_label(Role::Button, "Save").click();
+        h.run_steps(3);
+        assert_eq!(h.state().dialogs.open, Some("pgSave"));
+
+        // Reopen on the original map, then replace the target layer at the same map-local ID.
+        h.state_mut().run("map.activate", json!({"name": "Map"})).unwrap();
+        h.state_mut().run("layer.select", json!({"layer": lower})).unwrap();
+        h.state_mut().run("ui.dialog", json!({"name": "pgDiscard"})).unwrap();
+        h.run_steps(3);
+        assert_eq!(h.state().dialogs.list.first().map(String::as_str), Some("public.roads_lower"));
+        assert_eq!(h.state().dialogs.list.get(2).map(String::as_str), Some("2"));
+        // Remove the layer and add a new PostGIS layer reusing its ID (different instance).
+        let old_instance = h.state().session.map().layer(lower).unwrap().instance_id();
+        let pos = h.state().session.map().layers.iter().position(|l| l.id == lower).unwrap();
+        let mut replacement = h.state().session.map().layers[pos].clone();
+        replacement.postgis.as_mut().unwrap().origin.table = "public.roads_other".into();
+        let fresh = rustgis_engine::map::Layer::new(lower, replacement.dataset);
+        assert_ne!(fresh.instance_id(), old_instance);
+        let mut fresh = fresh;
+        fresh.postgis = replacement.postgis;
+        h.state_mut().session.map_mut().layers[pos] = fresh;
+        h.state_mut().session.revision += 1;
+        h.run_steps(3);
+        assert!(h.state().dialogs.list.is_empty());
+        assert!(h.state().dialogs.error.as_deref().is_some_and(|e| e.contains("no longer available")), "{:?}", h.state().dialogs.error);
+        h.get_by_role_and_label(Role::Button, "Discard").click();
+        h.run_steps(3);
+        assert_eq!(h.state().dialogs.open, Some("pgDiscard"));
+    }
+
+    /// Closing Add From Database clears any typed password (`b`), and closing Add Delimited Text
+    /// drops the held file (`csv`).
+    #[test]
+    fn closing_database_and_csv_dialogs_clears_transient_state() {
+        use egui::accesskit::Role;
+        use egui_kittest::kittest::Queryable;
+
+        let mut app = RustGisApp::with_sample();
+        app.run("ui.dialog", json!({"name": "addDatabase"})).unwrap();
+        app.dialogs.b = "ephemeral-secret".into();
+        let mut h = app_harness(app);
+        h.run_steps(3);
+        h.get_by_role_and_label(Role::Button, "Cancel").click();
+        h.run_steps(3);
+        assert_eq!(h.state().dialogs.open, None);
+        assert!(h.state().dialogs.b.is_empty(), "closing addDatabase must clear the password buffer");
+
+        let mut app = RustGisApp::with_sample();
+        open_csv(&mut app, "points.csv", CsvSource::Bytes(b"lon,lat\n10,50\n".to_vec())).unwrap();
+        assert!(app.dialogs.csv.is_some());
+        let mut h = app_harness(app);
+        h.run_steps(3);
+        h.get_by_role_and_label(Role::Button, "Cancel").click();
+        h.run_steps(3);
+        assert_eq!(h.state().dialogs.open, None);
+        assert!(h.state().dialogs.csv.is_none(), "closing addCsv must release the buffered file");
     }
 }

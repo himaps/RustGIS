@@ -3,7 +3,8 @@
 #
 #   packaging/package.sh <version> [rust-target]
 #
-# Linux: a .tar.gz, a .deb, an .rpm (when rpmbuild is installed) and an AppImage.
+# Linux: a .tar.gz, a .deb, an .rpm (when rpmbuild is installed) and an AppImage (its tools are
+# downloaded with `curl --retry-all-errors`, which needs curl 7.71 or newer).
 # macOS: a .dmg holding RustGIS.app, plus a .tar.gz of the CLI
 # (signed and notarized when the MACOS_SIGN_IDENTITY / APPLE_API_* variables are set).
 # Windows (Git Bash): a portable .zip, an NSIS setup.exe (per user), a WiX .msi (all users) and
@@ -66,9 +67,36 @@ case "$os" in
       mkdir -p "$p/usr/share/icons/hicolor/${s}x${s}/apps"
       logo "$p/usr/share/icons/hicolor/${s}x${s}/apps/rustgis.png" "$s"
     done
+    # The file type's icon in a file manager: freedesktop looks a MIME type's icon up under
+    # mimetypes/, named after the type (`application/x-rustgis-project`), and falls back to the
+    # generic text icon when none is there.
+    for s in 16 32 48 64 128 256; do
+      mkdir -p "$p/usr/share/icons/hicolor/${s}x${s}/mimetypes"
+      logo "$p/usr/share/icons/hicolor/${s}x${s}/mimetypes/application-x-rustgis-project.png" "$s"
+    done
     install -Dm644 "$root/LICENSE" "$p/usr/share/doc/rustgis/copyright"
     install -Dm644 "$notices" "$p/usr/share/doc/rustgis/THIRD-PARTY-LICENSES.txt"
     mkdir -p "$p/DEBIAN"
+    # The desktop's caches learn the new MIME type and icons as the package installs; each tool
+    # is skipped when the machine lacks it (every command there is allowed to fail).
+    cat > "$p/DEBIAN/postinst" <<'POSTINST'
+#!/bin/sh
+set -e
+if command -v update-desktop-database > /dev/null 2>&1; then update-desktop-database /usr/share/applications > /dev/null 2>&1 || true; fi
+if command -v update-mime-database > /dev/null 2>&1; then update-mime-database /usr/share/mime > /dev/null 2>&1 || true; fi
+if command -v gtk-update-icon-cache > /dev/null 2>&1; then gtk-update-icon-cache -qf /usr/share/icons/hicolor > /dev/null 2>&1 || true; fi
+if command -v xdg-mime > /dev/null 2>&1; then xdg-mime default rustgis.desktop application/x-rustgis-project > /dev/null 2>&1 || true; fi
+if command -v lsmod > /dev/null 2>&1 && lsmod 2>/dev/null | grep -q mwv206; then mkdir -p /etc/rustgis && : > /etc/rustgis/gpu-env-mwv206; fi
+POSTINST
+    cat > "$p/DEBIAN/postrm" <<'POSTRM'
+#!/bin/sh
+set -e
+if command -v update-desktop-database > /dev/null 2>&1; then update-desktop-database /usr/share/applications > /dev/null 2>&1 || true; fi
+if command -v update-mime-database > /dev/null 2>&1; then update-mime-database /usr/share/mime > /dev/null 2>&1 || true; fi
+if command -v gtk-update-icon-cache > /dev/null 2>&1; then gtk-update-icon-cache -qf /usr/share/icons/hicolor > /dev/null 2>&1 || true; fi
+rm -f /etc/rustgis/gpu-env-mwv206
+POSTRM
+    chmod 755 "$p/DEBIAN/postinst" "$p/DEBIAN/postrm"
     # Libraries the binaries link against, worked out by dpkg-shlibdeps (it wants a
     # debian/control in the working directory). The windowing and GPU libraries are loaded at
     # run time, so they are listed by hand below.
@@ -141,6 +169,7 @@ cp -a "$p/usr" %{buildroot}/
 /usr/share/applications/rustgis.desktop
 /usr/share/mime/packages/rustgis.xml
 /usr/share/icons/hicolor/*/apps/rustgis.png
+/usr/share/icons/hicolor/*/mimetypes/application-x-rustgis-project.png
 %license /usr/share/doc/rustgis/copyright
 %license /usr/share/doc/rustgis/THIRD-PARTY-LICENSES.txt
 SPEC
@@ -168,7 +197,7 @@ SPEC
     esac
     if [ -n "$tool_sha" ]; then
       fetch() { # url sha out
-        curl -fsSL --retry 3 -o "$3" "$1"
+        curl -fsSL --retry 5 --retry-all-errors -o "$3" "$1"
         echo "$2  $3" | sha256sum -c --quiet -
       }
       t="$work/appimage-tools"
@@ -209,6 +238,10 @@ SPEC
     done
     iconutil -c icns "$iconset" -o "$app/Contents/Resources/rustgis.icns"
     cp "$root/LICENSE" "$notices" "$app/Contents/Resources/"
+    # The user guide, read offline by Help › Learning Resources.
+    cp -R "$root/share/user-guide" "$app/Contents/Resources/user-guide"
+    # The maintainer's activation page is not shipped: it derives activation codes, so it stays
+    # with the maintainer (python scripts/build-activation-tool.py, share/activation locally).
     # Signing: with MACOS_SIGN_IDENTITY (a Developer ID Application identity in the keychain)
     # the app and CLI get a hardened-runtime signature; without it, an ad-hoc one, which
     # Apple Silicon needs to launch anything. With APPLE_API_KEY_PATH, APPLE_API_KEY_ID and
@@ -277,12 +310,23 @@ SPEC
     ;;
 
   windows)
+    # PKG_ONLY: `setup` ships just the NSIS installer; `setup-zip` (the Release pipeline's
+    # choice) ships the installer plus the portable zip; the .msi and the .msix are only
+    # built with the default `all`, and so are the tools that build them.
+    only="${PKG_ONLY:-all}"
+    if [ "$only" = all ] || [ "$only" = setup-zip ]; then
     # Portable zip: unzip anywhere and run, no installer or admin rights.
     d="$work/$name"
     mkdir -p "$d"
     cp "$bin/rustgis.exe" "$bin/rustgis-cli.exe" "$root/LICENSE" "$notices" "$root/README.md" "$d/"
     sed "s/@VERSION@/$version/g" "$root/packaging/windows/README-portable.txt" > "$d/README.txt"
+    # The user guide, read offline by Help › Learning Resources. (The maintainer's activation
+    # page is not shipped: it derives activation codes and stays with the maintainer.)
+    cp -R "$root/share/user-guide" "$d/user-guide"
+    # The bundled standard maps (the China standard map), read in place by layer.addBundle.
+    cp -R "$root/packaging/china" "$d/china"
     (cd "$work" && 7z a -tzip -bso0 "$dist/$name-portable.zip" "$name")
+    fi
 
     # Installers, as GeoLibre ships: setup.exe (NSIS) installs for the current user without admin
     # rights, the .msi (WiX) for all users. Both add a Start menu shortcut, put rustgis-cli on the
@@ -291,6 +335,11 @@ SPEC
     s="$work/installer"
     mkdir -p "$s"
     cp "$bin/rustgis.exe" "$bin/rustgis-cli.exe" "$root/LICENSE" "$notices" "$root/packaging/windows/path.ps1" "$s/"
+    # The user guide, read offline by Help › Learning Resources. (The maintainer's activation
+    # page is not shipped: it derives activation codes and stays with the maintainer.)
+    cp -R "$root/share/user-guide" "$s/user-guide"
+    # The bundled standard maps (the China standard map), read in place by layer.addBundle.
+    cp -R "$root/packaging/china" "$s/china"
     "$bin/rustgis-cli.exe" logo "$s/rustgis.ico"
     "$bin/rustgis-cli.exe" logo "$s/sidebar.bmp" --size 128 --canvas 164x314
     "$bin/rustgis-cli.exe" logo "$s/banner.bmp" --size 44 --canvas 493x58 --at 440,7
@@ -315,6 +364,7 @@ SPEC
       missing makensis setup.exe
     fi
 
+    if [ "$only" = all ]; then
     wix="$(command -v wix.exe || command -v wix || true)"
     if [ -n "$wix" ]; then
       # The license dialog shows RTF: LICENSE with RTF's special characters escaped.
@@ -339,6 +389,9 @@ SPEC
     m="$work/msix"
     mkdir -p "$m/Assets"
     cp "$bin/rustgis.exe" "$bin/rustgis-cli.exe" "$root/LICENSE" "$notices" "$m/"
+    # The user guide, read offline by Help › Learning Resources. (The maintainer's activation
+    # page is not shipped: it derives activation codes and stays with the maintainer.)
+    cp -R "$root/share/user-guide" "$m/user-guide"
     logo "$m/Assets/Square44x44Logo.png" 44
     logo "$m/Assets/Square150x150Logo.png" 150
     logo "$m/Assets/StoreLogo.png" 50
@@ -358,6 +411,7 @@ SPEC
     fi
     [ -n "$makeappx" ] || { echo "makeappx.exe not found: install the Windows SDK" >&2; exit 1; }
     MSYS2_ARG_CONV_EXCL='*' "$makeappx" pack /d "$(cygpath -w "$m")" /p "$(cygpath -w "$dist/$name.msix")" /o
+    fi
     ;;
 esac
 

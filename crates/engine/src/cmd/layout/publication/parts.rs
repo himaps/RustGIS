@@ -34,10 +34,7 @@ fn part<T>(p: &Value, key: &str, keys: &[&str], default: T, set: impl FnOnce(&Va
 /// no step keeps the default's, which the reference text says.
 pub(super) fn publication_grid(p: &Value, default: Grid) -> Result<Option<Grid>, String> {
     let step = default.step;
-    // A frame grid's options as `layout.addElement` takes them, without the keys that say which
-    // element and frame it is, and `off`, which `"none"` says here.
-    let keys: Vec<&str> = ADD_GRID_KEYS.iter().copied().filter(|k| !["layout", "kind", "frame", "off"].contains(k)).collect();
-    part(p, "grid", &keys, default, |o, base| {
+    part(p, "grid", GRID_OPTION_KEYS, default, |o, base| {
         let mut grid = grid_params(o, base)?;
         // The keys only the other kind of grid reads: a graticule draws degrees, a measured grid
         // its system's units.
@@ -130,7 +127,7 @@ impl PublicationLegend {
     /// The legend's size in each number of columns the placement tries, in mm, its text `text_pt`
     /// points, at the renderer's scale denominator `scale`, with its title when it has rows. A
     /// legend asked for some columns has that size in every one, so the placement has no other to
-    /// pick. `None` when a complete source can't be read.
+    /// pick. `None` when a listed layer's complete source can't be read.
     pub(super) fn sizes(
         &self,
         map: &mut Map,
@@ -168,7 +165,18 @@ impl PublicationLegend {
                     layer_names: true,
                     text_size: text_pt,
                     exclude: &exclude,
+                    layer_order: &[],
+                    column_breaks: &[],
+                    one_row: false,
                     labels: &labels,
+                    class_labels: &rustgis_map::layout::ClassLabels::NONE,
+                    hidden_classes: &rustgis_map::layout::HiddenClasses::NONE,
+                    show_counts: false,
+                    sizes: Default::default(),
+                    patch: (rustgis_map::layout::LEGEND_PATCH_WIDTH_PT, rustgis_map::layout::LEGEND_PATCH_HEIGHT_PT),
+                    font: Default::default(),
+                    styles: Default::default(),
+                    wrap: None,
                 };
                 [legend_size_asked_mm(map, scale, &asked, columns)?; PUBLICATION_LEGEND_COLUMNS]
             }

@@ -1,5 +1,5 @@
 //! The map's right-click menu: the clicked coordinate (a click copies it), quick actions on the
-//! place, Quick Analysis tools run there, and the place in Google Maps or Google Earth.
+//! place, and Quick Analysis tools run there.
 
 use egui::Ui;
 use rustgis_engine::geom::Coord;
@@ -9,7 +9,7 @@ use crate::coordreadout::MapSystem;
 use crate::widgets::{menu_row, submenu_row};
 use crate::{CoordReadout, RustGisApp, i18n};
 
-/// Decimal places of the coordinates shown, copied and sent to Google (~0.1 m).
+/// Decimal places of the coordinates shown and copied (~0.1 m).
 const PRECISION: usize = 6;
 
 /// Viewshed radii in metres: small enough to stay interactive.
@@ -47,7 +47,7 @@ fn trim(v: f64) -> String {
     s.trim_end_matches('0').trim_end_matches('.').to_string()
 }
 
-/// "lat, lon", as Google Maps writes a place.
+/// "lat, lon", in decimal degrees.
 fn lat_lon(c: Coord) -> String {
     format!("{:.p$}, {:.p$}", c.y, c.x, p = PRECISION)
 }
@@ -83,25 +83,6 @@ fn point_geojson(c: Coord) -> String {
 /// A longitude within ±180 (a view can run past the antimeridian).
 pub(crate) fn wrap_lon(lon: f64) -> f64 {
     (lon + 180.0).rem_euclid(360.0) - 180.0
-}
-
-/// The web map zoom level showing `ground_res` metres per pixel at latitude `lat`.
-fn web_zoom(ground_res: f64, lat: f64) -> f64 {
-    let z = (156_543.033_92 * lat.to_radians().cos().abs() / ground_res).log2();
-    if z.is_finite() { z } else { 12.0 }
-}
-
-/// Google Maps with a pin on the place, at zoom `zoom`.
-fn google_maps_url(c: Coord, zoom: f64) -> String {
-    let (lat, lon) = (format!("{:.p$}", c.y.clamp(-90.0, 90.0), p = PRECISION), format!("{:.p$}", wrap_lon(c.x), p = PRECISION));
-    format!("https://www.google.com/maps/place/{lat},{lon}/@{lat},{lon},{}z", trim(zoom.clamp(2.0, 21.0)))
-}
-
-/// Google Earth on the web looking down on the place from the height zoom `zoom` shows.
-fn google_earth_url(c: Coord, zoom: f64) -> String {
-    let lat = c.y.clamp(-90.0, 90.0);
-    let distance = (248_500_000.0 * lat.to_radians().cos() / 2f64.powf(zoom)).clamp(150.0, 65_000_000.0).round();
-    format!("https://earth.google.com/web/@{lat:.p$},{:.p$},0a,{distance}d,35y,0h,0t,0r", wrap_lon(c.x), p = PRECISION)
 }
 
 /// The elevation raster for a viewshed: the active layer when it is a one-band raster, else the
@@ -187,16 +168,6 @@ pub fn show(app: &mut RustGisApp, ui: &mut Ui, c: Coord) {
     }
     ui.separator();
     submenu_row(ui, "tools", tl!("Quick Analysis"), |ui| quick_analysis(app, ui, c));
-    ui.separator();
-    let zoom = web_zoom(app.session.map().ground_res(), app.session.map().center_lonlat().y);
-    if menu_row(ui, "map", tl!("View In Google Maps"), "", true).clicked() {
-        app.ui.open_url = Some(google_maps_url(c, zoom));
-        ui.close();
-    }
-    if menu_row(ui, "globe_view", tl!("View In Google Earth"), "", true).clicked() {
-        app.ui.open_url = Some(google_earth_url(c, zoom));
-        ui.close();
-    }
 }
 
 /// A viewshed of `radius` metres from `c` on `dem`, reading the ground as the Workflows pane's
@@ -293,12 +264,6 @@ mod tests {
         assert_eq!(radius_label(5000.0, true), "3.1 mi");
         let c = Coord::new(-83.9207, 35.9606);
         assert_eq!(lat_lon(c), "35.960600, -83.920700");
-        assert_eq!(
-            google_maps_url(Coord::new(c.x + 360.0, c.y), 12.0),
-            "https://www.google.com/maps/place/35.960600,-83.920700/@35.960600,-83.920700,12z"
-        );
-        assert!(google_earth_url(c, 30.0).ends_with(",0a,150d,35y,0h,0t,0r"));
-        assert!((web_zoom(156_543.033_92, 0.0)).abs() < 1e-9);
         assert!(point_geojson(c).contains("\"Point\""));
     }
 

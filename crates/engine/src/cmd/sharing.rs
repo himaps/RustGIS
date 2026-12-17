@@ -16,7 +16,8 @@ use rustgis_map::{Layer, Map, Rgba};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use super::ps;
+use super::exports::{Output, Parts};
+use super::{InputSource, ps};
 use crate::{CmdResult, CommandSpec as C, Session};
 
 /// The kinds of share: (kind, extension, label).
@@ -46,7 +47,7 @@ const MAX_LINKS: usize = 20_000;
 /// Most links a link chart draws from one feature.
 const MAX_FEATURE_LINKS: usize = 200;
 /// Most shared items and data stores kept.
-const MAX_ITEMS: usize = 1000;
+pub(crate) const MAX_ITEMS: usize = 1000;
 /// Largest file an upload copies.
 const MAX_UPLOAD: u64 = 256 << 20;
 
@@ -66,6 +67,69 @@ pub struct SharedItem {
     /// so the Manage commands don't write to them until they're shared again.
     #[serde(skip)]
     pub this_session: bool,
+    /// Where a share went on a server, for an item published to one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub remote: Option<RemoteItem>,
+}
+
+/// A shared item's dataset on a server. It never holds a key or a token.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct RemoteItem {
+    /// The server's address, without credentials.
+    pub server: String,
+    /// The saved connection last used. A hint only: connection ids belong to one computer.
+    pub connection: String,
+    /// `rustgis-<uuid4>`, made once.
+    pub dataset_key: String,
+    /// Set once the server's job has made the dataset.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dataset_id: Option<String>,
+    /// The project file it was last published from (empty until its first publish).
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub project: String,
+    /// The map, and the layer's id in it, that Analyze recorded the item for: a layer given the
+    /// item's name later has another id, so its publish doesn't go to this dataset unasked.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub map: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub layer_id: Option<u32>,
+}
+
+/// Makes room in the project's shared items for one more: at [`MAX_ITEMS`] the oldest item that
+/// isn't on a server goes, and that is said. An item on a server holds the key its next publish
+/// updates by, so when every item is one, the new share is refused instead.
+pub(crate) fn make_room(s: &mut Session) -> Result<(), String> {
+    let shared = &mut s.project.shared;
+    if shared.len() < MAX_ITEMS {
+        return Ok(());
+    }
+    let oldest = shared.iter().position(|i| i.remote.is_none()).ok_or_else(|| {
+        format!(
+            "the project already lists {MAX_ITEMS} shared items, all of them published to a server; the key of each is what its next publish updates by, so none is removed for this one: take one out with share.removeItem"
+        )
+    })?;
+    let gone = shared.remove(oldest);
+    s.notify(
+        format!(
+            "The project lists at most {MAX_ITEMS} shared items, so the oldest file share, {} ({}), was taken off the list to make room; its file stays",
+            gone.name, gone.path
+        ),
+        false,
+    );
+    Ok(())
+}
+
+/// Keeps shared items within [`MAX_ITEMS`] (a project opening, or Undo bringing back items made
+/// room for since), taking out the oldest items that aren't on a server. Items on a server all
+/// stay, even past the limit: each holds the key its next publish updates by, and
+/// [`make_room`] refuses new shares until `share.removeItem` takes some out.
+pub(crate) fn keep_within_limit(shared: &mut Vec<SharedItem>) {
+    let mut over = shared.len().saturating_sub(MAX_ITEMS);
+    shared.retain(|i| {
+        let goes = over > 0 && i.remote.is_none();
+        over -= usize::from(goes);
+        !goes
+    });
 }
 
 /// A folder shares are written to when no path is given.
@@ -91,11 +155,11 @@ fn usable(store: &DataStore) -> Result<(), String> {
     }
 }
 
-fn now() -> f64 {
+pub(crate) fn now() -> f64 {
     web_time::SystemTime::now().duration_since(web_time::UNIX_EPOCH).map(|d| d.as_secs_f64()).unwrap_or(0.0)
 }
 
-fn safe(name: &str) -> String {
+pub(crate) fn safe(name: &str) -> String {
     let s: String = name.chars().map(|c| if c.is_alphanumeric() || matches!(c, '-' | '_') { c } else { '_' }).take(100).collect();
     if s.is_empty() { "shared".into() } else { s }
 }
@@ -163,11 +227,19 @@ pub fn commands() -> Vec<C> {
         }).roles(&[]).effects(crate::policy::Effects::NONE)
         .view(),
         C::new("share.saveWebMap", "Save Web Map", "Publish › Manage", |s, p| update_item(s, p, "webMap", ps(p, "map"))).inputs(update_web_map_inputs).roles(&[]).effects(crate::policy::Effects::NONE.with(crate::policy::Effect::Files)).when(need_items).params(MANAGE),
-        C::new("share.replaceWebLayer", "Replace Web Layer", "Publish › Manage", |s, p| update_item(s, p, "webLayer", ps(p, "layer"))).inputs(update_layer_inputs).roles(&[]).effects(crate::policy::Effects::NONE.with(crate::policy::Effect::Files))
+        C::new("share.replaceWebLayer", "Replace Web Layer", "Publish › Manage", |s, p| {
+            let layer = super::given_layer_name(s.map(), p, "layer")?.map(str::to_string);
+            update_item(s, p, "webLayer", layer.as_deref())
+        }).inputs(update_layer_inputs).roles(&[]).effects(crate::policy::Effects::NONE.with(crate::policy::Effect::Files))
             .when(need_items)
-            .params(r#"{"item"?: id|name (default: the last web layer), "layer"?: the layer replacing it (default: the one it was made from)}"#),
+            .params(r#"{"item"?: id|name (default: the last web layer), "layer"?: name|id of the layer replacing it (default: the one it was made from)}"#),
+        C::new("share.removeItem", "Remove Shared Item", "Publish › Manage", remove_item)
+            .roles(&[])
+            .effects(crate::policy::Effects::NONE)
+            .when(need_items)
+            .params(r#"{"item": id} → takes the item out of the project's list. Its file, or its dataset on a server, stays; a layer published to GeoLens again makes a new dataset"#),
         C::new("share.dataStore", "Data Stores", "Publish › Manage", data_store).roles(&[]).effects(crate::policy::Effects::NONE.with(crate::policy::Effect::Files)).params(r#"{"name"?, "path"?: folder, "remove"?: name (no parameters: list them)}"#),
-        C::new("share.upload", "Upload File", "Publish › Manage", upload).roles(&[]).effects(crate::policy::Effects::NONE.with(crate::policy::Effect::Files)).params(r#"{"path": file, "store"?: name (default: the first data store)}"#),
+        C::new("share.upload", "Upload File", "Publish › Manage", upload).inputs(upload_inputs).roles(&[]).effects(crate::policy::Effects::NONE.with(crate::policy::Effect::Files)).params(r#"{"path": file, "store"?: name (default: the first data store)}"#),
         C::new("share.saveWebScene", "Save Web Scene", "Publish › Manage", |s, p| update_item(s, p, "webScene", ps(p, "map"))).inputs(update_web_scene_inputs).roles(&[]).effects(crate::policy::Effects::NONE.with(crate::policy::Effect::Files)).when(need_items).params(MANAGE),
         C::new("share.saveWebLinkChart", "Save Web Link Chart", "Publish › Manage", |s, p| update_item(s, p, "linkChart", ps(p, "relationship"))).inputs(update_links_inputs).roles(&[]).effects(crate::policy::Effects::NONE.with(crate::policy::Effect::Files))
             .when(need_items)
@@ -206,7 +278,13 @@ pub fn commands() -> Vec<C> {
 /// The shared item bytes of a kind: its name, bytes and source. Rasters drawn into it without
 /// their cast shadows are said (see [`super::share::saying_shadows`]).
 pub fn share_bytes(s: &mut Session, kind: &str, p: &Value) -> Result<(String, Vec<u8>, String), String> {
-    let (name, bytes, source, notes) = share_output(s, kind, p)?;
+    share_bytes_within(s, kind, p, Output::UNLIMITED)
+}
+
+/// [`share_bytes`] for the file `out` describes: a downloaded one is stopped as it passes its
+/// room.
+fn share_bytes_within(s: &mut Session, kind: &str, p: &Value, out: Output<'_>) -> Result<(String, Vec<u8>, String), String> {
+    let (name, bytes, source, notes) = share_output(s, kind, p, out)?;
     for note in notes {
         s.say(note);
     }
@@ -218,6 +296,7 @@ pub(crate) fn share_output(
     s: &mut Session,
     kind: &str,
     p: &Value,
+    out: Output<'_>,
 ) -> Result<(String, Vec<u8>, String, Vec<rustgis_data::loss::Note>), String> {
     let what = match kind {
         "webMap" => "The web map",
@@ -235,7 +314,7 @@ pub(crate) fn share_output(
         }
         _ => Vec::new(),
     };
-    let (name, bytes, source) = super::share::saying_shadows(s, what, |s| share_bytes_inner(s, kind, p))?;
+    let (name, bytes, source) = super::share::saying_shadows(s, what, |s| share_bytes_inner(s, kind, p, out, MAX_FEATURES))?;
     Ok((name, bytes, source, notes))
 }
 
@@ -266,45 +345,78 @@ impl Unplaced {
 }
 
 /// Build the saved payload for each share kind; web tools carry capabilities of their steps.
-fn share_bytes_inner(s: &mut Session, kind: &str, p: &Value) -> Result<(String, Vec<u8>, String), String> {
+fn share_bytes_inner(
+    s: &mut Session,
+    kind: &str,
+    p: &Value,
+    out: Output<'_>,
+    feature_limit: usize,
+) -> Result<(String, Vec<u8>, String), String> {
+    use rustgis_data::loss::LossCode;
+    // The features read whole so far, which a download's reads are held to together.
+    let mut held = 0;
     match kind {
         "webMap" => {
             let mut m = map_of(s, p)?;
-            m.layers.iter_mut().filter(|l| shared_layer("webMap", l)).try_for_each(|l| load_whole(s, l))?;
+            m.layers.iter_mut().filter(|l| shared_layer("webMap", l)).try_for_each(|l| load_whole(s, l, out, &mut held))?;
             let mut unplaced = Unplaced::default();
-            let html = web_map_html(&m, &m.name, &mut unplaced)?;
+            let mut limited = 0usize;
+            let html = out.file(|w| write_web_map(w, &m, &m.name, &mut unplaced, &mut limited, feature_limit))?;
             unplaced.say(s, "The web map");
-            Ok((m.name.clone(), html.into_bytes(), m.name))
+            if limited > 0 {
+                s.notify_loss(
+                    LossCode::DroppedOverLimit,
+                    format!("{limited} feature(s) left out of the web map: the {feature_limit} feature limit was reached").into(),
+                );
+            }
+            Ok((m.name.clone(), html, m.name))
         }
         "webLayer" => {
             let mut l = layer_of(s, p)?;
-            load_whole(s, &mut l)?;
+            load_whole(s, &mut l, out, &mut held)?;
             let mut unplaced = Unplaced::default();
-            let zip = web_layer_zip(s, &l, &mut unplaced)?;
+            let mut limited = 0usize;
+            let zip = web_layer_zip(s, &l, &mut unplaced, &mut limited, out, feature_limit)?;
             unplaced.say(s, "The web layer");
+            if limited > 0 {
+                s.notify_loss(
+                    LossCode::DroppedOverLimit,
+                    format!("{limited} feature(s) left out of the web layer's viewer page: the {feature_limit} feature limit was reached")
+                        .into(),
+                );
+            }
             Ok((l.name.clone(), zip, l.name.clone()))
         }
         "webStyle" => {
             let l = layer_of(s, p)?;
             let style = web_style(&l);
-            Ok((l.name.clone(), serde_json::to_vec_pretty(&style).map_err(|e| e.to_string())?, l.name.clone()))
+            Ok((l.name.clone(), out.json_pretty(&style)?, l.name.clone()))
         }
         "locator" => {
             let l = layer_of(s, p)?;
             let fields: Option<Vec<String>> =
                 p.get("fields").and_then(Value::as_array).map(|a| a.iter().filter_map(Value::as_str).map(str::to_string).collect());
             let mut unplaced = Unplaced::default();
-            let loc = locator(&l, fields.as_deref(), &mut unplaced)?;
+            let mut limited = 0usize;
+            let loc = locator(&l, fields.as_deref(), &mut unplaced, &mut limited, out, feature_limit)?;
             unplaced.say(s, "The locator");
-            Ok((l.name.clone(), serde_json::to_vec(&loc).map_err(|e| e.to_string())?, l.name.clone()))
+            if limited > 0 {
+                s.notify_loss(
+                    LossCode::DroppedOverLimit,
+                    format!("{limited} feature(s) left out of the locator: the {feature_limit} feature limit was reached").into(),
+                );
+            }
+            Ok((l.name.clone(), out.json(&loc)?, l.name.clone()))
         }
         "geodataService" => {
             let mut m = map_of(s, p)?;
-            m.layers.iter_mut().filter(|l| shared_layer("geodataService", l)).try_for_each(|l| load_whole(s, l))?;
+            m.layers.iter_mut().filter(|l| shared_layer("geodataService", l)).try_for_each(|l| load_whole(s, l, out, &mut held))?;
             let mut layers: Vec<&Dataset> = m.layers.iter().filter(|l| shared_layer("geodataService", l)).map(|l| &l.dataset).collect();
             layers.extend(s.project.tables.iter().map(|t| &t.dataset));
             let mut unplaced = Unplaced::default();
-            let zip = ogc_zip(&m.name, &layers, &[], &mut unplaced)?;
+            let mut parts = out.parts();
+            ogc_entries(&mut parts, &m.name, &layers, &mut unplaced)?;
+            let zip = parts.zip()?;
             let name = m.name.clone();
             drop(layers);
             unplaced.say(s, "The geodata service");
@@ -312,26 +424,23 @@ fn share_bytes_inner(s: &mut Session, kind: &str, p: &Value) -> Result<(String, 
         }
         "webTool" => {
             let i = shared_model(s, p)?;
-            let m = s.project.models.get_mut(i).ok_or("make a model first (ModelBuilder)")?;
+            let m = s.project.models.get_mut(i).ok_or("make a model first (Model Designer)")?;
             let name = m.name.clone();
-            let (bytes, report) = crate::durable::output(m, None, |m| {
-                let tool = crate::model::to_web_tool_file(&m.name, &m.steps);
-                serde_json::to_vec_pretty(&tool).map_err(|e| e.to_string())
-            })?;
+            let (bytes, report) = crate::durable::output(m, None, |m| out.json_pretty(&crate::model::to_web_tool_file(&m.name, &m.steps)))?;
             crate::durable::notify(s, &report);
             Ok((name.clone(), bytes, name))
         }
         "webScene" => {
             let mut m = map_of(s, p)?;
-            m.layers.iter_mut().filter(|l| shared_layer("webScene", l)).try_for_each(|l| load_whole(s, l))?;
-            let scene = gltf(&m, s.view_size)?;
+            m.layers.iter_mut().filter(|l| shared_layer("webScene", l)).try_for_each(|l| load_whole(s, l, out, &mut held))?;
+            let scene = gltf(&m, s.view_size, out)?;
             for note in scene.notes() {
                 s.say(note);
             }
             Ok((m.name.clone(), scene.bytes, m.name.clone()))
         }
         "linkChart" => {
-            let (item, note) = link_chart_item(s, p)?;
+            let (item, note) = link_chart_item(s, p, out)?;
             if let Some(note) = note {
                 s.notify(note, false);
             }
@@ -341,16 +450,21 @@ fn share_bytes_inner(s: &mut Session, kind: &str, p: &Value) -> Result<(String, 
     }
 }
 
-/// A link chart's shared item, and what its limits leave out when they do (#1947), for whoever
-/// shares it to say: `share` says it last, after "Shared …", so the status bar keeps it.
-fn link_chart_item(s: &Session, p: &Value) -> Result<((String, Vec<u8>, String), Option<String>), String> {
+/// A link chart's shared item for the file `out` describes (a downloaded one is stopped as it
+/// passes its room), and what its limits leave out when they do (#1947), for whoever shares it to
+/// say: `share` says it last, after "Shared …", so the status bar keeps it.
+fn link_chart_item(s: &Session, p: &Value, out: Output<'_>) -> Result<((String, Vec<u8>, String), Option<String>), String> {
     let rel = ps(p, "relationship").map(str::to_string);
-    let (html, left) = link_chart(s, rel.as_deref())?;
+    let mut left = None;
+    let html = out.file(|page| {
+        left = link_chart(s, rel.as_deref(), page)?;
+        Ok(())
+    })?;
     // Every relationship is recorded with an empty source (a relationship may be called
     // "Relationships").
     let name = rel.clone().unwrap_or_else(|| "Relationships".into());
     let note = left.map(|left| format!("{name}: {left}"));
-    Ok(((name, html.into_bytes(), rel.unwrap_or_default()), note))
+    Ok(((name, html, rel.unwrap_or_default()), note))
 }
 
 /// A map to share, its layer groups folded into their layers (the shared formats have none).
@@ -362,9 +476,12 @@ fn map_of(s: &Session, p: &Value) -> Result<Map, String> {
 
 /// A streamed layer shares its whole source, not the features read for the current view; what
 /// that read couldn't read as it is (rows left out, dates read as null or rounded) is said.
-fn load_whole(s: &mut Session, l: &mut Layer) -> Result<(), String> {
+/// For a download with a limit, the layers read are held together to what the web app reads for one
+/// ([`super::exports::read_for_download_after`]), `held` counting their bytes.
+fn load_whole(s: &mut Session, l: &mut Layer, out: Output<'_>, held: &mut usize) -> Result<(), String> {
     if l.is_streamed() {
-        let (ds, unread) = l.load_all_counted()?;
+        let (ds, unread) = if out.limited() { super::exports::read_for_download_after(l, *held)? } else { l.load_all_counted()? };
+        *held = held.saturating_add(ds.features.held_bytes());
         l.dataset = ds;
         super::whole::Unread::of(l.name.clone(), unread).say(s);
     }
@@ -389,6 +506,10 @@ fn target(input: &impl super::InputSource, p: &Value, name: &str, ext: &str) -> 
     if let Some(path) = ps(p, "path") {
         return Ok(path.to_string());
     }
+    // A data store is a folder, which the browser can't write to.
+    if s.downloads_files() {
+        return Err("the web app has no data stores; pass a path, and the file downloads under the name it ends in".into());
+    }
     let store = match ps(p, "store") {
         Some(n) => s.project.data_stores.iter().find(|d| d.name.eq_ignore_ascii_case(n)).ok_or_else(|| format!("no data store '{n}'"))?,
         None => s.project.data_stores.first().ok_or("pass a path, or register a data store (Publish › Manage › Data Stores)")?,
@@ -397,14 +518,24 @@ fn target(input: &impl super::InputSource, p: &Value, name: &str, ext: &str) -> 
     Ok(PathBuf::from(&store.path).join(format!("{}.{ext}", safe(name))).display().to_string())
 }
 
+/// Writes a share of `kind` to its path or data store and records the item the Manage commands
+/// update; where files are downloaded, downloads it instead ([`download_share`]).
 fn share(s: &mut Session, p: &Value, kind: &str) -> CmdResult {
+    if s.downloads_files() {
+        return download_share(s, p, kind);
+    }
     let written = s.notice_mark();
-    let ((name, bytes, source), chart_note) = if kind == "linkChart" { link_chart_item(s, p)? } else { (share_bytes(s, kind, p)?, None) };
+    let ((name, bytes, source), chart_note) =
+        if kind == "linkChart" { link_chart_item(s, p, Output::UNLIMITED)? } else { (share_bytes(s, kind, p)?, None) };
     let ext = KINDS.iter().find(|k| k.0 == kind).map_or("bin", |k| k.1);
     let path = target(s, p, &name, ext)?;
     // A share of another kind (or an uploaded file) at that path isn't replaced.
     if let Some(other) = s.project.shared.iter().find(|i| i.path == path && i.kind != kind) {
         return Err(format!("{path} already holds the shared {} '{}'; choose another name or path", other.kind, other.name));
+    }
+    // Refused before the file is written when there is no room to record it.
+    if !s.project.shared.iter().any(|i| i.path == path) {
+        make_room(s)?;
     }
     rustgis_data::io::write_atomic(Path::new(&path), &bytes).map_err(|e| format!("{path}: {e}"))?;
     s.retain_written_notices(written);
@@ -417,9 +548,6 @@ fn share(s: &mut Session, p: &Value, kind: &str) -> CmdResult {
         }
         None => {
             let id = shared.iter().map(|i| i.id).max().unwrap_or(0).saturating_add(1);
-            if shared.len() >= MAX_ITEMS {
-                shared.remove(0);
-            }
             shared.push(SharedItem {
                 id,
                 kind: kind.to_string(),
@@ -430,6 +558,7 @@ fn share(s: &mut Session, p: &Value, kind: &str) -> CmdResult {
                 updated: t,
                 bytes: bytes.len(),
                 this_session: true,
+                remote: None,
             });
             id
         }
@@ -447,12 +576,58 @@ fn share(s: &mut Session, p: &Value, kind: &str) -> CmdResult {
     Ok(json!({"item": id, "path": path, "bytes": bytes.len()}))
 }
 
+/// [`share`] where files are downloaded. No shared item is recorded: the Manage commands
+/// update an item's file in place, and a download can't be.
+fn download_share(s: &mut Session, p: &Value, kind: &str) -> CmdResult {
+    // Refused without a path before anything is made.
+    target(s, p, "", "")?;
+    super::exports::download_command(s, &format!("share.{kind}"), p, |s, out| {
+        let path = out.path;
+        let ((name, bytes, _), chart_note) =
+            if kind == "linkChart" { link_chart_item(s, p, out)? } else { (share_bytes_within(s, kind, p, out)?, None) };
+        note_label_classes(s, kind, p);
+        note_export(s, kind, p, path);
+        if let Some(note) = chart_note {
+            s.notify(note, false);
+        }
+        let answer = json!({"path": path, "bytes": bytes.len()});
+        let done = format!(
+            "Shared {name} as the download {path}; it isn't listed under Jobs, as the web app can't update a downloaded file (share it again to replace it)"
+        );
+        Ok(super::exports::Made { done: Some(done), ..super::exports::Made::new(bytes, answer) })
+    })
+}
+
 /// Re-shares an item in place, from its source or a new one.
 fn update_item(s: &mut Session, p: &Value, kind: &str, new_source: Option<&str>) -> CmdResult {
+    refuse_update(s, kind)?;
     let q = update_params(s, p, kind, new_source)?;
     share(s, &q, kind)
 }
 
+/// Refuses, where files are downloaded, updating a shared item of `kind`: its file stays where
+/// it was written, which the browser can't write to.
+fn refuse_update(s: &Session, kind: &str) -> Result<(), String> {
+    if !s.downloads_files() {
+        return Ok(());
+    }
+    Err(format!("the web app can't update a shared file in place; run share.{kind} with a path, which downloads it again"))
+}
+
+/// `share.removeItem`: takes a shared item out of the project's list, leaving what it made.
+fn remove_item(s: &mut Session, p: &Value) -> CmdResult {
+    let v = p.get("item").ok_or("item: name the shared item's id")?;
+    let n = v.as_u64().or_else(|| v.as_str().and_then(|t| t.trim().parse().ok())).ok_or("item must be a shared item's id")?;
+    let at = s.project.shared.iter().position(|i| u64::from(i.id) == n).ok_or_else(|| format!("no shared item {n}"))?;
+    let item = s.project.shared.remove(at);
+    if let Some(r) = &item.remote {
+        s.project.removed_shared_keys.push(r.dataset_key.clone());
+    }
+    Ok(json!({"removed": item.id, "name": item.name, "kind": item.kind, "server": item.remote.as_ref().map(|r| r.server.clone())}))
+}
+
+/// `share.dataStore`: registers or removes a folder shares are written to, or lists them.
+/// Registering is refused where files are downloaded.
 fn data_store(s: &mut Session, p: &Value) -> CmdResult {
     if let Some(n) = ps(p, "remove") {
         let before = s.project.data_stores.len();
@@ -461,6 +636,11 @@ fn data_store(s: &mut Session, p: &Value) -> CmdResult {
             return Err(format!("no data store '{n}'"));
         }
     } else if let Some(path) = ps(p, "path") {
+        if s.downloads_files() {
+            return Err(format!(
+                "{path}: the web app can't write to a folder, so it keeps no data stores; share with a path, and the file downloads under the name it ends in"
+            ));
+        }
         if !Path::new(path).is_dir() {
             return Err(format!("{path} isn't a folder"));
         }
@@ -483,20 +663,43 @@ fn data_store(s: &mut Session, p: &Value) -> CmdResult {
     Ok(json!({"stores": s.project.data_stores}))
 }
 
-fn upload(s: &mut Session, p: &Value) -> CmdResult {
-    let src = ps(p, "path").ok_or("path is required")?;
-    let file = Path::new(src).file_name().map(|n| n.to_string_lossy().into_owned()).ok_or("path must name a file")?;
-    let store = match ps(p, "store") {
-        Some(n) => s.project.data_stores.iter().find(|d| d.name.eq_ignore_ascii_case(n)).ok_or_else(|| format!("no data store '{n}'"))?,
-        None => s.project.data_stores.first().ok_or("register a data store first (Publish › Manage › Data Stores)")?,
+/// Resolves the same destination for approval and the upload itself.
+fn upload_target(input: &super::InputContext<'_>, p: &Value) -> Result<(PathBuf, String), String> {
+    if input.downloads_files() {
+        return Err("the web app can't copy files into a folder; upload files to a data store in the desktop app".into());
     }
-    .clone();
-    usable(&store)?;
-    let dest = PathBuf::from(&store.path).join(&file);
+    let src = ps(p, "path").ok_or("path is required")?;
+    let file = Path::new(src).file_name().ok_or("path must name a file")?;
+    let store = match ps(p, "store") {
+        Some(n) => {
+            input.project.data_stores.iter().find(|d| d.name.eq_ignore_ascii_case(n)).ok_or_else(|| format!("no data store '{n}'"))?
+        }
+        None => input.project.data_stores.first().ok_or("register a data store first (Publish › Manage › Data Stores)")?,
+    };
+    usable(store)?;
+    Ok((Path::new(&store.path).join(file.to_string_lossy().as_ref()), store.name.clone()))
+}
+
+fn upload_inputs(input: &super::InputContext<'_>, p: &Value) -> Result<super::Inputs, String> {
+    let (dest, name) = upload_target(input, p)?;
+    let mut inputs = super::Inputs::layers(std::iter::empty());
+    inputs.review_places.push(dest.display().to_string());
+    inputs.state = json!({"path": dest, "store": name});
+    let src = ps(p, "path").ok_or("path is required")?;
+    inputs.file_places = Some(vec![src.into(), dest]);
+    Ok(inputs)
+}
+
+/// `share.upload`: copies a file into a data store, never over a file there.
+fn upload(s: &mut Session, p: &Value) -> CmdResult {
+    let (dest, store) = upload_target(&s.input_context(), p)?;
+    let src = ps(p, "path").ok_or("path is required")?;
+    let file = dest.file_name().ok_or("path must name a file")?.to_string_lossy().into_owned();
     // A file of that name in the store (another upload, or a share) is never overwritten.
     if dest.exists() {
-        return Err(format!("{} already has a file named {file}", store.name));
+        return Err(format!("{store} already has a file named {file}"));
     }
+    make_room(s)?;
     // create_new is the real guard (the check above only gives a clearer message): the file is
     // created new, never through an existing file or link. A copy that fails part way is removed,
     // so a retry can write it.
@@ -517,9 +720,6 @@ fn upload(s: &mut Session, p: &Value) -> CmdResult {
     let t = now();
     let id = s.project.shared.iter().map(|i| i.id).max().unwrap_or(0).saturating_add(1);
     let path = dest.display().to_string();
-    if s.project.shared.len() >= MAX_ITEMS {
-        s.project.shared.remove(0);
-    }
     s.project.shared.push(SharedItem {
         id,
         kind: "file".into(),
@@ -530,6 +730,7 @@ fn upload(s: &mut Session, p: &Value) -> CmdResult {
         updated: t,
         bytes: bytes as usize,
         this_session: true,
+        remote: None,
     });
     Ok(json!({"item": id, "path": path, "bytes": bytes}))
 }
@@ -543,22 +744,53 @@ fn script_json(v: &Value) -> String {
     serde_json::to_string(v).unwrap_or_default().replace("</", "<\\/").replace("<!--", "<\\!--")
 }
 
+/// `values` written to `page` as a script's array, as [`script_json`] writes one, a value at a
+/// time, so a page held to a limit stops there.
+fn write_script_array(page: &mut dyn std::io::Write, values: impl Iterator<Item = Value>) -> std::io::Result<()> {
+    page.write_all(b"[")?;
+    for (i, value) in values.enumerate() {
+        if i > 0 {
+            page.write_all(b",")?;
+        }
+        page.write_all(script_json(&value).as_bytes())?;
+    }
+    page.write_all(b"]")
+}
+
 fn css(c: Rgba) -> String {
     format!("rgba({},{},{},{:.3})", c.r(), c.g(), c.b(), f64::from(c.a()) / 255.0)
 }
 
 /// A layer's visible features as GeoJSON, each with its drawn style: in longitude/latitude,
 /// whatever system the layer holds its coordinates in. One with a place that can't be given there
-/// is left out, counted in `unplaced`.
-fn styled_features(l: &Layer, budget: &mut usize, unplaced: &mut Unplaced) -> Result<Vec<Value>, String> {
+/// is left out, counted in `unplaced`; visible features past `budget` are counted in `limited`.
+fn styled_features(
+    l: &Layer,
+    budget: &mut usize,
+    unplaced: &mut Unplaced,
+    limited: &mut usize,
+    mut each: impl FnMut(Value) -> Result<(), String>,
+) -> Result<(), String> {
     let rows = l.visible_rows();
+    // Visible features with a geometry from `from` on: the ones the limit leaves out. Features past
+    // the limit are never converted, so one that couldn't be placed is counted here too: it is left
+    // out of the page either way. One pass over the rows, reading no coordinates and without a
+    // Cancel check, like the rest of this command, which runs on the UI thread.
+    let left_out = |from: usize| {
+        l.dataset.features.rows().enumerate().skip(from).filter(|(i, ft)| rows.get(*i) == Some(&true) && ft.geometry().is_some()).count()
+    };
+    // A layer that can't be given in longitude/latitude fails the page, budget left or not.
+    let to = l.dataset.lonlat_conversion().map_err(|e| format!("{}: {e}", l.name))?;
+    if *budget == 0 {
+        *limited = limited.saturating_add(left_out(0));
+        return Ok(());
+    }
     let opacity = 1.0 - f64::from(l.transparency.clamp(0.0, 100.0)) / 100.0;
-    let mut out = Vec::new();
     // Its symbol by expression (no map scale: the page zooms on its own).
     let styler = l.styler(None);
-    let to = l.dataset.lonlat_conversion().map_err(|e| format!("{}: {e}", l.name))?;
     for (row, ft) in l.dataset.features.rows().enumerate() {
         if *budget == 0 {
+            *limited = limited.saturating_add(left_out(row));
             break;
         }
         if rows.get(row) != Some(&true) {
@@ -572,23 +804,45 @@ fn styled_features(l: &Layer, budget: &mut usize, unplaced: &mut Unplaced) -> Re
         let sym = styler.symbol(row);
         let props: serde_json::Map<String, Value> =
             l.dataset.fields.iter().enumerate().map(|(i, f)| (f.name.clone(), json!(l.dataset.value(row, i).to_string()))).collect();
-        out.push(json!({
+        each(json!({
             "type": "Feature",
             "geometry": rustgis_data::io::geometry_to_geojson(&g),
             "properties": props,
             "style": {"fill": css(sym.fill), "stroke": css(sym.stroke), "width": sym.stroke_width, "size": sym.size, "opacity": opacity},
-        }));
+        }))?;
         *budget -= 1;
     }
-    Ok(out)
+    Ok(())
 }
 
 /// A self-contained web map page: the map's layers (rasters as images) drawn on a canvas in Web
-/// Mercator, with pan, zoom, a layer list and pop-ups. No libraries or server.
-fn web_map_html(m: &Map, title: &str, unplaced: &mut Unplaced) -> Result<String, String> {
-    let mut budget = MAX_FEATURES;
+/// Mercator, with pan, zoom, a layer list and pop-ups. No libraries or server. Its layers are
+/// written to `page` as they are made, so a page held to a limit stops there.
+/// Visible features past the page's feature limit are counted in `limited`.
+fn write_web_map(
+    page: &mut dyn std::io::Write,
+    m: &Map,
+    title: &str,
+    unplaced: &mut Unplaced,
+    limited: &mut usize,
+    feature_limit: usize,
+) -> Result<(), String> {
+    let failed = |e: std::io::Error| e.to_string();
+    let mut budget = feature_limit;
     let mut pictures = 0usize;
-    let mut layers = Vec::new();
+    let mut separator = "";
+    write!(
+        page,
+        r#"<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>{title}</title>
+<style>html,body{{margin:0;height:100%;overflow:hidden;font-family:system-ui,sans-serif}}canvas{{display:block}}
+#panel{{position:fixed;top:8px;right:8px;background:#fffe;border-radius:6px;padding:6px 10px;font-size:13px;max-height:60vh;overflow:auto;box-shadow:0 1px 4px #0003}}
+#pop{{position:fixed;display:none;background:#fff;border-radius:6px;padding:6px 8px;font-size:12px;box-shadow:0 1px 6px #0004;max-width:320px;max-height:40vh;overflow:auto}}
+h1{{position:fixed;left:10px;top:4px;margin:0;font-size:16px;background:#fffc;padding:2px 8px;border-radius:4px}}</style></head>
+<body><h1>{title}</h1><canvas id="c"></canvas><div id="panel"></div><div id="pop"></div><script>
+const L=["#,
+        title = html_escape(title)
+    )
+    .map_err(failed)?;
     // Bottom-most first, as drawn.
     for l in m.layers.iter().rev().filter(|l| l.visible) {
         if l.is_raster() {
@@ -615,23 +869,27 @@ fn web_map_html(m: &Map, title: &str, unplaced: &mut Unplaced) -> Result<String,
             if pictures > MAX_PAGE_PICTURES {
                 return Err("the map's rasters would make the page too large; hide some of them".into());
             }
-            layers.push(
-                json!({"name": l.name, "image": base64::engine::general_purpose::STANDARD.encode(png), "bounds": [a.x, a.y, b.x, b.y]}),
-            );
+            let layer =
+                json!({"name": l.name, "image": base64::engine::general_purpose::STANDARD.encode(png), "bounds": [a.x, a.y, b.x, b.y]});
+            write!(page, "{separator}{}", script_json(&layer)).map_err(failed)?;
         } else {
-            layers.push(json!({"name": l.name, "features": styled_features(l, &mut budget, unplaced)?}));
+            // A feature at a time, its members in the order a whole layer's value has them.
+            write!(page, r#"{separator}{{"features":["#).map_err(failed)?;
+            let mut between = "";
+            styled_features(l, &mut budget, unplaced, limited, |feature| {
+                write!(page, "{between}{}", script_json(&feature)).map_err(failed)?;
+                between = ",";
+                Ok(())
+            })?;
+            write!(page, r#"],"name":{}}}"#, script_json(&json!(l.name))).map_err(failed)?;
         }
+        separator = ",";
     }
     let c = m.center_lonlat();
     let bg = css(m.palette().0);
-    Ok(format!(
-        r#"<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>{title}</title>
-<style>html,body{{margin:0;height:100%;overflow:hidden;font-family:system-ui,sans-serif}}canvas{{display:block}}
-#panel{{position:fixed;top:8px;right:8px;background:#fffe;border-radius:6px;padding:6px 10px;font-size:13px;max-height:60vh;overflow:auto;box-shadow:0 1px 4px #0003}}
-#pop{{position:fixed;display:none;background:#fff;border-radius:6px;padding:6px 8px;font-size:12px;box-shadow:0 1px 6px #0004;max-width:320px;max-height:40vh;overflow:auto}}
-h1{{position:fixed;left:10px;top:4px;margin:0;font-size:16px;background:#fffc;padding:2px 8px;border-radius:4px}}</style></head>
-<body><h1>{title}</h1><canvas id="c"></canvas><div id="panel"></div><div id="pop"></div><script>
-const L={layers};const R=6378137,cv=document.getElementById('c'),g=cv.getContext('2d');
+    write!(
+        page,
+        r#"];const R=6378137,cv=document.getElementById('c'),g=cv.getContext('2d');
 const merc=(lon,lat)=>{{lat=Math.max(-85,Math.min(85,lat));return [R*lon*Math.PI/180,R*Math.log(Math.tan(Math.PI/4+lat*Math.PI/360))]}};
 let [cx,cy]=merc({lon},{lat}),res={res};const on=L.map(()=>true);const imgs=L.map(l=>{{if(!l.image)return null;const i=new Image();i.onload=draw;i.src='data:image/png;base64,'+l.image;return i}});
 const esc=s=>String(s).replace(/&/g,'&amp;').replace(/</g,'&lt;');const P=document.getElementById('panel');L.slice().reverse().forEach((l,ri)=>{{const k=L.length-1-ri;const d=document.createElement('label');d.style.display='block';d.innerHTML='<input type=checkbox checked> '+esc(l.name);d.firstChild.onchange=e=>{{on[k]=e.target.checked;draw()}};P.appendChild(d)}});
@@ -654,13 +912,12 @@ if(hit){{pop.innerHTML='<b>'+esc(L[k].name)+'</b><br>'+Object.entries(f.properti
 onresize=draw;draw();
 </script></body></html>
 "#,
-        title = html_escape(title),
-        layers = script_json(&Value::Array(layers)),
         lon = if c.x.is_finite() { c.x } else { 0.0 },
         lat = if c.y.is_finite() { c.y } else { 0.0 },
         res = if m.camera.res.is_finite() && m.camera.res > 0.0 { m.camera.res } else { 40_000.0 },
         bg = bg
-    ))
+    )
+    .map_err(failed)
 }
 
 /// Says, when a shared web map, web layer or OGC API Features item has layers that lost Z or M
@@ -713,13 +970,35 @@ pub(crate) fn note_label_classes(s: &mut Session, kind: &str, p: &Value) {
     if let Some(text) = classes {
         s.notify(text, false);
     }
-    // A size mapping has no MapLibre equivalent written for it: its points keep their classes' sizes.
+    // A size mapping has no MapLibre equivalent written for it: its points keep their classes'
+    // sizes. A line layer's widths are written growing in a straight line (#3684): grown by area
+    // on the map, that is an approximation.
+    let mut widths = None;
     let sized = s.layer_id(p).ok().and_then(|id| s.map().layer(id)).and_then(|l| {
         let by = l.size_by.as_ref().filter(|_| rustgis_map::symbol_by::SizeBy::applies_to(l))?;
-        Some(format!("{}'s style draws its points at their classes' sizes: their sizes by {} aren't in it.", l.name, by.field))
+        if !rustgis_map::symbol_by::SizeBy::sets_widths(l) {
+            return Some(format!("{}'s style draws its points at their classes' sizes: their sizes by {} aren't in it.", l.name, by.field));
+        }
+        // Only where the style draws them: a field the layer lacks draws no widths in either.
+        l.dataset.field_index(&by.field)?;
+        if width_expression(l) {
+            widths = Some(format!(
+                "{}'s style draws its lines at their symbol's width: on the map its Width expression sets them, over their widths by {}, and neither is in the style.",
+                l.name, by.field
+            ));
+        } else if by.scaling != rustgis_map::symbol_by::SizeScaling::Radius && by.max > by.min {
+            widths = Some(format!(
+                "{}'s style draws its lines growing in a straight line from {} to {} points: their widths by {} grow by area on the map.",
+                l.name, by.min_size, by.max_size, by.field
+            ));
+        }
+        None
     });
     if let Some(text) = sized {
         s.notify(text, false);
+    }
+    if let Some(text) = widths {
+        s.notify_loss(rustgis_data::loss::LossCode::ApproximatedStyle, text.into());
     }
     let Some(l) = s.layer_id(p).ok().and_then(|id| s.map().layer(id)).filter(|l| l.labels.enabled) else { return };
     let n = l.labels.classes.len().min(MAX_LABEL_CLASSES);
@@ -764,20 +1043,60 @@ fn one_symbol(r: &Renderer, g: GeometryType) -> rustgis_map::Symbol {
     }
 }
 
+/// A web style's stand-in for a value that is no number: the smallest float, no field's value.
+const NO_NUMBER: f64 = f64::MIN;
+
+/// A plain line's width (points) as a web style's `line-width` (pixels at one a point), as the
+/// map draws it: half a pixel at least, the hairline it draws a thin or 0-wide line with
+/// (`rustgis_render`'s `MIN_STROKE_PX`), not a point (#3730).
+fn line_px(width: f64) -> f64 {
+    if width.is_finite() { width.max(MIN_LINE_PX) } else { MIN_LINE_PX }
+}
+
+/// The map's thinnest line in a web style, in pixels at one a point: the map's own.
+const MIN_LINE_PX: f64 = rustgis_render::MIN_STROKE_PX as f64;
+
+/// Whether `l` has a Width expression (`layer.symbolBy` `strokeWidth`), which the map applies
+/// over a width mapping.
+fn width_expression(l: &Layer) -> bool {
+    // One that draws: the map ignores one that doesn't parse, and draws the mapping's widths.
+    l.symbol_by.draws_stroke_width(&l.dataset)
+}
+
 /// A MapLibre (version 8) style for a layer, its symbology as expressions over a GeoJSON source.
 /// Its labels are the Default class's, none when it is hidden (see `note_label_classes`).
 pub fn web_style(l: &Layer) -> Value {
     let src = safe(&l.name);
     let gt = l.geometry_type();
     let prop = |field: &str| json!(["get", field]);
-    // A colour (fill or stroke) for the layer's renderer, as a constant or an expression.
-    let color = |pick: fn(&rustgis_map::Symbol) -> Rgba| -> Value {
+    // A field's value as the map reads it as a number (`Value::as_f64`): booleans and text too,
+    // finite ones only. NO_NUMBER where there is none (null, empty or other text, Infinity, NaN;
+    // text of spaces alone reads as 0 in MapLibre), which no conversion error stops the style at.
+    // NaN and infinities aren't below f64::MAX in size.
+    let number = |field: &str| -> Value {
+        let field = prop(field);
+        let num = json!(["to-number", field, NO_NUMBER]);
+        json!([
+            "case",
+            [
+                "all",
+                ["in", ["typeof", field], ["literal", ["number", "boolean", "string"]]],
+                ["!=", field, ""],
+                ["<", ["abs", num], f64::MAX]
+            ],
+            num,
+            NO_NUMBER
+        ])
+    };
+    // A value of the class symbols (a colour, a width) for the layer's renderer, as a constant or
+    // an expression; `none` for Graduated Colors without symbols.
+    let by_class = |pick: &dyn Fn(&rustgis_map::Symbol) -> Value, none: Value| -> Value {
         match &l.renderer {
-            Renderer::Single(sym) => json!(pick(sym).hex()),
+            Renderer::Single(sym) => pick(sym),
             // Classes by expression have no MapLibre expression written for them: one symbol, the
             // rest's, or the first class's where the rest isn't drawn (noted by
             // `note_label_classes`).
-            Renderer::Unique { expression: Some(_), .. } => json!(pick(&one_symbol(&l.renderer, l.geometry_type())).hex()),
+            Renderer::Unique { expression: Some(_), .. } => pick(&one_symbol(&l.renderer, l.geometry_type())),
             Renderer::Unique { field, classes, other, .. } => {
                 // MapLibre rejects repeated labels: the first class of a value wins.
                 let mut e = vec![json!("match"), json!(["to-string", prop(field)])];
@@ -785,29 +1104,32 @@ pub fn web_style(l: &Layer) -> Value {
                 for (v, sym) in classes {
                     if seen.insert(v.as_str()) {
                         e.push(json!(v));
-                        e.push(json!(pick(sym).hex()));
+                        e.push(pick(sym));
                     }
                 }
-                e.push(json!(pick(other).hex()));
-                if seen.is_empty() { json!(pick(other).hex()) } else { Value::Array(e) }
+                e.push(pick(other));
+                if seen.is_empty() { pick(other) } else { Value::Array(e) }
             }
             Renderer::Graduated { field, breaks, symbols, .. } => {
-                let first = symbols.first().map_or_else(|| "#888888".to_string(), |s| pick(s).hex());
-                let mut e = vec![json!("step"), json!(["to-number", prop(field)]), json!(first)];
+                let first = symbols.first().map_or(none, pick);
+                // A feature without a number draws as the first class, as on the map: NO_NUMBER is
+                // below every break.
+                let mut e = vec![json!("step"), number(field), first.clone()];
                 // Stops must ascend strictly.
                 let mut last = f64::NEG_INFINITY;
                 for (b, sym) in breaks.iter().zip(symbols.iter().skip(1)) {
                     if b.is_finite() && *b > last {
                         last = *b;
                         e.push(json!(b));
-                        e.push(json!(pick(sym).hex()));
+                        e.push(pick(sym));
                     }
                 }
-                if e.len() == 3 { json!(first) } else { Value::Array(e) }
+                if e.len() == 3 { first } else { Value::Array(e) }
             }
-            Renderer::Proportional { base, .. } => json!(pick(base).hex()),
+            Renderer::Proportional { base, .. } => pick(base),
         }
     };
+    let color = |pick: fn(&rustgis_map::Symbol) -> Rgba| by_class(&|s| json!(pick(s).hex()), json!("#888888"));
     let opacity = 1.0 - f64::from(l.transparency.clamp(0.0, 100.0)) / 100.0;
     let width = match &l.renderer {
         Renderer::Single(s) | Renderer::Proportional { base: s, .. } => f64::from(s.stroke_width),
@@ -822,13 +1144,49 @@ pub fn web_style(l: &Layer) -> Value {
             layers.push(json!({"id": format!("{src}-outline"), "type": "line", "source": src, "paint": {"line-color": color(|s| s.stroke), "line-width": width}}));
         }
         GeometryType::Polyline => {
-            layers.push(json!({"id": format!("{src}-line"), "type": "line", "source": src, "paint": {"line-color": color(|s| s.stroke), "line-width": width.max(1.0), "line-opacity": opacity}}))
+            // Widths by a field (#3684), from its smallest to its largest value in a straight line
+            // (a map's widths by area are said when the style is made); a feature without a number
+            // keeps its class's width, as on the map.
+            let by = l
+                .size_by
+                .as_ref()
+                .filter(|b| rustgis_map::symbol_by::SizeBy::applies_to(l) && b.max > b.min && l.dataset.field_index(&b.field).is_some())
+                // A Width expression sets the widths on the map, over the mapping: the style has
+                // neither (said when it is made).
+                .filter(|_| !width_expression(l));
+            // Each class at its own width, as the map draws it.
+            let own = by_class(&|s| json!(line_px(f64::from(s.stroke_width))), json!(1.0));
+            let line_width = match by {
+                Some(b) => {
+                    let n = number(&b.field);
+                    // As the map draws them: between the ends as set, half a pixel at least, and
+                    // none where the mapping makes it 0 wide; a feature without a number at its
+                    // class's width.
+                    let grows = json!([
+                        "let",
+                        "w",
+                        ["interpolate", ["linear"], ["var", "n"], b.min, f64::from(b.min_size), b.max, f64::from(b.max_size)],
+                        ["case", ["<=", ["var", "w"], 0.0], 0.0, ["max", MIN_LINE_PX, ["var", "w"]]]
+                    ]);
+                    json!(["let", "n", n, ["case", ["==", ["var", "n"], NO_NUMBER], own, grows]])
+                }
+                None => own,
+            };
+            layers.push(json!({"id": format!("{src}-line"), "type": "line", "source": src, "paint": {"line-color": color(|s| s.stroke), "line-width": line_width, "line-opacity": opacity}}))
         }
         _ => {
             let radius = match &l.renderer {
                 // A constant field (no range to interpolate over) gets one size.
                 Renderer::Proportional { field, min_size, max_size, min, max, .. } if min.is_finite() && max.is_finite() && min < max => {
-                    json!(["interpolate", ["linear"], ["to-number", prop(field)], min, f64::from(*min_size) / 2.0, max, f64::from(*max_size) / 2.0])
+                    json!([
+                        "interpolate",
+                        ["linear"],
+                        ["to-number", prop(field)],
+                        min,
+                        f64::from(*min_size) / 2.0,
+                        max,
+                        f64::from(*max_size) / 2.0
+                    ])
                 }
                 Renderer::Proportional { min_size, max_size, .. } => json!(f64::from(*min_size + *max_size) / 4.0),
                 Renderer::Single(s) => json!(f64::from(s.size) / 2.0),
@@ -886,9 +1244,8 @@ fn zoom_range(l: &Layer) -> (Option<f32>, Option<f32>) {
 }
 
 /// Static OGC API – Features collections (landing page, conformance, collections and their
-/// items), plus extra files.
-fn ogc_zip(title: &str, layers: &[&Dataset], extra: &[(String, Vec<u8>)], unplaced: &mut Unplaced) -> Result<Vec<u8>, String> {
-    let mut entries: Vec<(String, Vec<u8>)> = Vec::new();
+/// items), added to the archive's `parts`.
+fn ogc_entries(parts: &mut Parts<'_>, title: &str, layers: &[&Dataset], unplaced: &mut Unplaced) -> Result<(), String> {
     let mut cols = Vec::new();
     let mut used: HashMap<String, usize> = HashMap::new();
     let mut taken = std::collections::HashSet::new();
@@ -911,31 +1268,43 @@ fn ogc_zip(title: &str, layers: &[&Dataset], extra: &[(String, Vec<u8>)], unplac
             col["extent"] =
                 json!({"spatial": {"bbox": [[e.min_x, e.min_y, e.max_x, e.max_y]], "crs": "http://www.opengis.net/def/crs/OGC/1.3/CRS84"}});
         }
-        entries.push((format!("collections/{id}.json"), serde_json::to_vec_pretty(&col).map_err(|e| e.to_string())?));
+        parts.push(format!("collections/{id}.json"), serde_json::to_vec_pretty(&col).map_err(|e| e.to_string())?)?;
         // GeoJSON is longitude/latitude, whatever system the layer holds its coordinates in; a
-        // feature with a place that can't be given there is written without its geometry.
-        let (lonlat, lost) = ds.in_lonlat_leaving_out()?;
+        // feature with a place that can't be given there is written without its geometry. Each
+        // is converted as it is written, with no converted copy of the layer.
+        let mut lost = 0;
+        parts.make(format!("collections/{id}/items.json"), |w| {
+            lost = rustgis_data::io::write_geojson_items_in_lonlat(ds, w).map_err(|e| e.to_string())?;
+            Ok(())
+        })?;
         unplaced.add(&ds.name, lost);
-        let mut fc = rustgis_data::io::to_geojson(&lonlat);
-        fc["numberReturned"] = json!(ds.features.len());
-        entries.push((format!("collections/{id}/items.json"), serde_json::to_vec(&fc).map_err(|e| e.to_string())?));
         cols.push(col);
     }
     let landing = json!({"title": title, "links": [
         {"href": "conformance.json", "rel": "conformance"}, {"href": "collections.json", "rel": "data"}]});
     let conformance = json!({"conformsTo": ["http://www.opengis.net/spec/ogcapi-features-1/1.0/conf/core", "http://www.opengis.net/spec/ogcapi-features-1/1.0/conf/geojson"]});
-    entries.push(("index.json".into(), serde_json::to_vec_pretty(&landing).map_err(|e| e.to_string())?));
-    entries.push(("conformance.json".into(), serde_json::to_vec_pretty(&conformance).map_err(|e| e.to_string())?));
-    entries.push(("collections.json".into(), serde_json::to_vec_pretty(&json!({"collections": cols})).map_err(|e| e.to_string())?));
-    entries.extend(extra.iter().cloned());
-    rustgis_data::zip::write(&entries)
+    parts.push("index.json".into(), serde_json::to_vec_pretty(&landing).map_err(|e| e.to_string())?)?;
+    parts.push("conformance.json".into(), serde_json::to_vec_pretty(&conformance).map_err(|e| e.to_string())?)?;
+    parts.push("collections.json".into(), serde_json::to_vec_pretty(&json!({"collections": cols})).map_err(|e| e.to_string())?)
 }
 
 /// A web layer: the layer as an OGC API Features collection, its style, and a viewer page.
-fn web_layer_zip(s: &Session, l: &Layer, unplaced: &mut Unplaced) -> Result<Vec<u8>, String> {
-    let style = serde_json::to_vec_pretty(&web_style(l)).map_err(|e| e.to_string())?;
+fn web_layer_zip(
+    s: &Session,
+    l: &Layer,
+    unplaced: &mut Unplaced,
+    limited: &mut usize,
+    out: Output<'_>,
+    feature_limit: usize,
+) -> Result<Vec<u8>, String> {
+    let mut parts = out.parts();
+    ogc_entries(&mut parts, &l.name, &[&l.dataset], unplaced)?;
+    parts.make("style.json".into(), |w| serde_json::to_writer_pretty(w, &web_style(l)).map_err(|e| e.to_string()))?;
+    let src = safe(&l.name);
     // The same features as the collection's items, counted there.
-    let geojson = serde_json::to_vec(&rustgis_data::io::to_geojson(&l.dataset.in_lonlat_leaving_out()?.0)).map_err(|e| e.to_string())?;
+    parts.make(format!("{src}.geojson"), |w| {
+        rustgis_data::io::write_geojson_in_lonlat(&l.dataset, w).map(drop).map_err(|e| e.to_string())
+    })?;
     let mut m = s.map().clone();
     m.layers = vec![l.clone()];
     let e = l.extent();
@@ -947,15 +1316,18 @@ fn web_layer_zip(s: &Session, l: &Layer, unplaced: &mut Unplaced) -> Result<Vec<
         m.camera.res = ((b.x - a.x).abs() / 1000.0).max((b.y - a.y).abs() / 650.0).max(1.0) * 1.1;
         m.camera.clamp();
     }
-    // The page's features are the same, already counted by the collection below.
-    let html = web_map_html(&m, &l.name, &mut Unplaced::default())?;
-    let src = safe(&l.name);
-    ogc_zip(
-        &l.name,
-        &[&l.dataset],
-        &[("style.json".into(), style), (format!("{src}.geojson"), geojson), ("index.html".into(), html.into_bytes())],
-        unplaced,
-    )
+    // The page's features are the same, already counted by the collection.
+    parts.make("index.html".into(), |w| write_web_map(w, &m, &l.name, &mut Unplaced::default(), limited, feature_limit))?;
+    parts.zip()
+}
+
+/// Where a row's locator entries point (see `locator`).
+enum Place {
+    /// No coordinates to point at.
+    None,
+    /// Coordinates its layer's system can't give in longitude/latitude.
+    Unconverted,
+    At(Coord),
 }
 
 /// A locator: searchable place names and where they are.
@@ -967,7 +1339,14 @@ pub struct Locator {
     pub entries: Vec<(String, f64, f64)>,
 }
 
-fn locator(l: &Layer, fields: Option<&[String]>, unplaced: &mut Unplaced) -> Result<Locator, String> {
+fn locator(
+    l: &Layer,
+    fields: Option<&[String]>,
+    unplaced: &mut Unplaced,
+    limited: &mut usize,
+    out: Output<'_>,
+    feature_limit: usize,
+) -> Result<Locator, String> {
     let ds = &l.dataset;
     let fis: Vec<usize> = match fields {
         Some(fs) => {
@@ -979,31 +1358,81 @@ fn locator(l: &Layer, fields: Option<&[String]>, unplaced: &mut Unplaced) -> Res
         return Err("pick the fields to search (the layer has no text fields)".into());
     }
     let lonlat = ds.lonlat_conversion()?;
-    let mut entries = Vec::new();
-    for (row, ft) in ds.features.iter().enumerate().take(MAX_FEATURES) {
-        let Some(g) = &ft.geometry else { continue };
+    // Where a row's entries point: a point's place, or the centre of a line's or polygon's extent,
+    // in longitude/latitude, the entries' system. An empty extent (no coordinates, or a point with
+    // a NaN one) has none. The identity keeps the place as it is; a place another system can't
+    // convert is left out, and counted, as a NaN entry would make the locator unreadable.
+    let place = |g: &Geometry| {
         let e = g.extent();
         if e.is_empty() {
-            continue;
+            return Place::None;
         }
         let c = match g {
             Geometry::Point(p) => *p,
             _ => e.center(),
         };
-        // In longitude/latitude, the entries' system. The identity keeps the place as it is, as
-        // before; a place another system can't convert is left out, and counted, as a NaN entry
-        // would make the locator unreadable.
-        let Some(c) = (if lonlat.is_identity() { Some(c) } else { lonlat.point(c) }) else {
-            unplaced.add(&l.name, 1);
-            continue;
+        match if lonlat.is_identity() { Some(c) } else { lonlat.point(c) } {
+            Some(c) => Place::At(c),
+            None => Place::Unconverted,
+        }
+    };
+    let mut entries = Vec::new();
+    // The entries' text so far, less than the file they make comes to.
+    let mut held = 0usize;
+    let mut taken = 0usize;
+    for (row, ft) in ds.features.rows().enumerate() {
+        if taken >= feature_limit {
+            // A row without a place (`place`, as below) or a search term has no locator entry to
+            // omit. Each row is looked at as the rows before the limit were, so the count is what
+            // the limit cut. Like the rest of share.locator, this pass runs on the UI thread
+            // and has no Cancel check.
+            let mut unconverted = 0;
+            *limited = ds
+                .features
+                .rows()
+                .enumerate()
+                .skip(row)
+                .filter(|(i, ft)| {
+                    ft.geometry().is_some_and(|g| match place(g) {
+                        Place::At(_) => true,
+                        // Counted as unplaced, as it is before the limit.
+                        Place::Unconverted => {
+                            unconverted += 1;
+                            false
+                        }
+                        Place::None => false,
+                    }) && fis.iter().any(|&fi| match ds.value(*i, fi) {
+                        rustgis_data::Value::Null => false,
+                        rustgis_data::Value::Text(text) => !text.trim().is_empty(),
+                        _ => true,
+                    })
+                })
+                .count();
+            if unconverted > 0 {
+                unplaced.add(&l.name, unconverted);
+            }
+            break;
+        }
+        let Some(g) = ft.geometry() else { continue };
+        let c = match place(g) {
+            Place::None => continue,
+            Place::Unconverted => {
+                unplaced.add(&l.name, 1);
+                continue;
+            }
+            Place::At(c) => c,
         };
+        taken += 1;
         for &fi in &fis {
             let t = match ds.value(row, fi) {
                 rustgis_data::Value::Null => continue,
                 v => v.to_string(),
             };
             if !t.trim().is_empty() {
-                entries.push((t.trim().chars().take(500).collect(), c.x, c.y));
+                let entry: String = t.trim().chars().take(500).collect();
+                held = held.saturating_add(entry.len());
+                out.check(held)?;
+                entries.push((entry, c.x, c.y));
             }
         }
     }
@@ -1070,8 +1499,7 @@ struct SceneBytes {
 
 impl SceneBytes {
     /// The same counted explanations accompany a usable scene and an empty-result error. Features
-    /// left out are losses, with their codes; rings and line parts with too few vertices hold no
-    /// area or length to lose, and fanned caps and held heights say how the scene draws them.
+    /// and nonempty geometry parts left out are losses, with their codes.
     fn notes(&self) -> Vec<rustgis_data::loss::Note> {
         use rustgis_data::loss::{LossCode, Note};
         let mut notes = Vec::new();
@@ -1097,13 +1525,19 @@ impl SceneBytes {
             ));
         }
         if self.skipped_outer > 0 {
-            notes.push(Note::plain(format!("Skipped {} polygon(s) whose outer ring has fewer than 3 vertices", self.skipped_outer)));
+            notes.push(Note::loss(
+                LossCode::DroppedGeometry,
+                format!("Skipped {} polygon(s) whose outer ring has fewer than 3 vertices", self.skipped_outer),
+            ));
         }
         if self.holes_dropped > 0 {
-            notes.push(Note::plain(format!("Dropped {} hole(s) with fewer than 3 vertices", self.holes_dropped)));
+            notes.push(Note::loss(LossCode::DroppedRing, format!("Dropped {} hole(s) with fewer than 3 vertices", self.holes_dropped)));
         }
         if self.single_vertex_lines > 0 {
-            notes.push(Note::plain(format!("Skipped {} line part(s) with a single vertex", self.single_vertex_lines)));
+            notes.push(Note::loss(
+                LossCode::DroppedGeometry,
+                format!("Skipped {} line part(s) with a single vertex", self.single_vertex_lines),
+            ));
         }
         for (layer, n) in &self.held {
             notes.push(Note::plain(format!(
@@ -1120,7 +1554,11 @@ impl SceneBytes {
 /// from: its bearing and pitch, as far off as MapLibre's camera would be. Also the number of
 /// polygon caps that are fans (the triangulator gave up, or fell back to one), and counted
 /// explanations of features or parts left out.
-fn gltf(m: &Map, view: (f64, f64)) -> Result<SceneBytes, String> {
+fn gltf(m: &Map, view: (f64, f64), out: Output<'_>) -> Result<SceneBytes, String> {
+    // A downloaded scene's geometry is written in base64, a third larger: held to what fits.
+    let most = MAX_SCENE_BYTES.min(out.most() / 4 * 3);
+    let too_large =
+        || if most < MAX_SCENE_BYTES { out.refusal() } else { "the scene would be too large; share fewer features".to_string() };
     let c = m.center_lonlat();
     let origin = rustgis_geom::lonlat_to_merc(c);
     let k = c.y.to_radians().cos().abs().max(0.01);
@@ -1153,14 +1591,14 @@ fn gltf(m: &Map, view: (f64, f64)) -> Result<SceneBytes, String> {
         // The layer's conversion to longitude/latitude, made once (none: a system that can't be
         // converted, whose features are all left out, and said).
         let to_lonlat = l.dataset.lonlat_conversion().ok();
-        for (row, ft) in l.dataset.features.iter().enumerate() {
+        for (row, ft) in l.dataset.features.rows().enumerate() {
             if let Some((k, before)) = last.take() {
                 built += size(&tri, &lines, &k).saturating_sub(before);
             }
             if rows.get(row) != Some(&true) {
                 continue;
             }
-            let Some(g) = &ft.geometry else { continue };
+            let Some(g) = ft.geometry() else { continue };
             if budget == 0 {
                 scene.limited += 1;
                 continue;
@@ -1197,8 +1635,8 @@ fn gltf(m: &Map, view: (f64, f64)) -> Result<SceneBytes, String> {
             budget -= 1;
             // The geometry built so far, with the buffer already written, stays under the cap
             // (checked as it grows, so a few huge polygons can't run away first).
-            if buffer.len() + built > MAX_SCENE_BYTES {
-                return Err("the scene would be too large; share fewer features".into());
+            if buffer.len() + built > most {
+                return Err(too_large());
             }
             let sym = styler.symbol(row);
             // A layer without an extrusion stands flat on the ground; the base and the height
@@ -1234,10 +1672,10 @@ fn gltf(m: &Map, view: (f64, f64)) -> Result<SceneBytes, String> {
                         // A polygon whose outer ring is degenerate is skipped (a hole never
                         // stands in for it); degenerate holes are dropped.
                         let Some(outer) = open.first().filter(|r| r.len() >= 3) else {
-                            scene.skipped_outer += 1;
+                            scene.skipped_outer += usize::from(open.iter().any(|r| !r.is_empty()));
                             continue;
                         };
-                        scene.holes_dropped += open.iter().skip(1).filter(|r| r.len() < 3).count();
+                        scene.holes_dropped += open.iter().skip(1).filter(|r| !r.is_empty() && r.len() < 3).count();
                         let open: Vec<Vec<(f64, f64)>> =
                             std::iter::once(outer.clone()).chain(open.iter().skip(1).filter(|r| r.len() >= 3).cloned()).collect();
                         let Some(outer) = open.first() else { continue };
@@ -1254,8 +1692,8 @@ fn gltf(m: &Map, view: (f64, f64)) -> Result<SceneBytes, String> {
                         // checked before it is built, so a fan over a huge ring can't run away.
                         let walls = if h > 0.0 { flat.len() * (4 * 12 + 6 * 4) } else { 0 };
                         let grown = size(&tri, &lines, &key).saturating_sub(last.map_or(0, |(_, before)| before));
-                        if buffer.len() + built + grown + cap * 12 + triangles * 12 + walls > MAX_SCENE_BYTES {
-                            return Err("the scene would be too large; share fewer features".into());
+                        if buffer.len() + built + grown + cap * 12 + triangles * 12 + walls > most {
+                            return Err(too_large());
                         }
                         // The fallback fan follows the ring, which may run either way: it is wound
                         // counter-clockwise (in x, z) like the triangulator's answer, so it faces up too.
@@ -1373,8 +1811,8 @@ fn gltf(m: &Map, view: (f64, f64)) -> Result<SceneBytes, String> {
             meshes.push(json!({"name": l.name, "primitives": primitives}));
             nodes.push(json!({"name": l.name, "mesh": meshes.len() - 1}));
         }
-        if buffer.len() > MAX_SCENE_BYTES {
-            return Err("the scene would be too large; share fewer features".into());
+        if buffer.len() > most {
+            return Err(too_large());
         }
     }
     if nodes.is_empty() {
@@ -1403,7 +1841,7 @@ fn gltf(m: &Map, view: (f64, f64)) -> Result<SceneBytes, String> {
         "extras": {"origin": [c.x, c.y], "units": "metres east, up and south of origin (longitude, latitude)",
             "bearing": at.bearing, "pitch": at.pitch},
     });
-    scene.bytes = serde_json::to_vec(&doc).map_err(|e| e.to_string())?;
+    scene.bytes = out.json(&doc)?;
     Ok(scene)
 }
 
@@ -1434,17 +1872,45 @@ fn viewpoint(m: &Map, at: &rustgis_map::Camera, view: (f64, f64)) -> (Value, Val
     (camera, node)
 }
 
+/// A link chart's node: a feature's layer and row, and the relationship it came into the chart
+/// by.
+type ChartNode<'a> = (&'a Layer, usize, usize);
+
+/// A feature's node, made while the chart has room for one. `index` holds the nodes by map, layer
+/// id and row.
+fn chart_node<'a>(
+    index: &mut HashMap<(usize, u32, usize), usize>,
+    nodes: &mut Vec<ChartNode<'a>>,
+    mi: usize,
+    l: &'a Layer,
+    row: usize,
+    gi: usize,
+) -> Option<usize> {
+    if let Some(&i) = index.get(&(mi, l.id, row)) {
+        return Some(i);
+    }
+    if nodes.len() >= MAX_NODES {
+        return None;
+    }
+    nodes.push((l, row, gi));
+    index.insert((mi, l.id, row), nodes.len() - 1);
+    Some(nodes.len() - 1)
+}
+
 /// A link chart: the features joined by the map's relationships, as a node-link diagram (a
 /// self-contained page with a force layout; drag nodes, hover for names).
-/// The page, and what the chart's limits leave out of it when they do: said by whoever shares
-/// it, and on the page (#1947).
-fn link_chart(s: &Session, rel: Option<&str>) -> Result<(String, Option<String>), String> {
+/// The page is written to `page` as it is made, a feature or a link at a time. Gives what the
+/// chart's limits leave out of it when they do: said by whoever shares it, and on the page
+/// (#1947).
+fn link_chart(s: &Session, rel: Option<&str>, page: &mut dyn std::io::Write) -> Result<Option<String>, String> {
     let rels = link_relationships(s, rel)?;
     let find = |name: &str| link_layer(s, name).and_then(|(m, l)| s.project.maps.iter().position(|p| std::ptr::eq(p, m)).map(|i| (i, l)));
-    let mut nodes: Vec<Value> = Vec::new();
+    // Each node's layer, row and relationship; its name is read as the page is written.
+    let mut nodes: Vec<ChartNode> = Vec::new();
     // Nodes by map, layer id and row (same-named layers in different maps stay apart).
     let mut index: HashMap<(usize, u32, usize), usize> = HashMap::new();
-    let mut links: Vec<Value> = Vec::new();
+    // Each link's two nodes and its relationship's name.
+    let mut links: Vec<(usize, usize, &str)> = Vec::new();
     let label = |l: &Layer, row: usize| -> String {
         let ds = &l.dataset;
         let fi = ds
@@ -1453,18 +1919,6 @@ fn link_chart(s: &Session, rel: Option<&str>) -> Result<(String, Option<String>)
             .position(|f| f.name.eq_ignore_ascii_case("name"))
             .or_else(|| ds.fields.iter().position(|f| !f.ty.is_numeric()));
         fi.map(|i| ds.value(row, i).to_string()).unwrap_or_else(|| format!("{} {}", l.name, row + 1))
-    };
-    // A feature's node, made while the chart has room for one.
-    let node = |index: &mut HashMap<(usize, u32, usize), usize>, nodes: &mut Vec<Value>, mi: usize, l: &Layer, row: usize, gi: usize| {
-        if let Some(&i) = index.get(&(mi, l.id, row)) {
-            return Some(i);
-        }
-        if nodes.len() >= MAX_NODES {
-            return None;
-        }
-        nodes.push(json!({"name": label(l, row), "layer": l.name, "group": gi}));
-        index.insert((mi, l.id, row), nodes.len() - 1);
-        Some(nodes.len() - 1)
     };
     // What the chart would show without its limits, to say what they leave out: each related
     // feature once, and each relation.
@@ -1543,14 +1997,15 @@ fn link_chart(s: &Session, rel: Option<&str>) -> Result<(String, Option<String>)
                     }
                     continue;
                 }
-                let (Some(from), Some(to)) =
-                    (a.or_else(|| node(&mut index, &mut nodes, om, o, orow, gi)), node(&mut index, &mut nodes, dm, d, drow, gi))
-                else {
+                let (Some(from), Some(to)) = (
+                    a.or_else(|| chart_node(&mut index, &mut nodes, om, o, orow, gi)),
+                    chart_node(&mut index, &mut nodes, dm, d, drow, gi),
+                ) else {
                     i += 1;
                     continue;
                 };
                 a = Some(from);
-                links.push(json!({"source": from, "target": to, "relationship": r.name}));
+                links.push((from, to, r.name.as_str()));
                 drawn_here += 1;
                 i += 1;
             }
@@ -1564,7 +2019,7 @@ fn link_chart(s: &Session, rel: Option<&str>) -> Result<(String, Option<String>)
     let title = rel.unwrap_or("Relationships");
     let mut legend = String::new();
     let layers: Vec<String> = {
-        let mut v: Vec<String> = nodes.iter().filter_map(|n| n["layer"].as_str().map(str::to_string)).collect();
+        let mut v: Vec<String> = nodes.iter().map(|(l, ..)| l.name.clone()).collect();
         v.sort();
         v.dedup();
         v
@@ -1576,12 +2031,26 @@ fn link_chart(s: &Session, rel: Option<&str>) -> Result<(String, Option<String>)
     if let Some(left) = &left {
         let _ = write!(legend, "<br><small>Shows {}.</small>", html_escape(left));
     }
-    let html = format!(
+    let failed = |e: std::io::Error| e.to_string();
+    write!(
+        page,
         r#"<!doctype html><html><head><meta charset="utf-8"><title>{title}</title>
 <style>html,body{{margin:0;height:100%;font-family:system-ui,sans-serif;background:#fafbfc}}svg{{width:100%;height:100%}}line{{stroke:#9aa5b1;stroke-opacity:.6}}circle{{stroke:#fff;stroke-width:1.5;cursor:grab}}
 #k{{position:fixed;left:8px;top:8px;background:#fffe;padding:6px 10px;border-radius:6px;font-size:13px;box-shadow:0 1px 4px #0002}}#k span{{margin-right:10px}}#k i{{display:inline-block;width:10px;height:10px;border-radius:5px;margin-right:4px}}</style></head>
 <body><div id="k"><b>{title}</b><br>{legend}</div><svg id="s"></svg><script>
-const N={nodes},E={links},LY={layers};const s=document.getElementById('s'),ns='http://www.w3.org/2000/svg';
+const N="#,
+        title = html_escape(title),
+        legend = legend,
+    )
+    .map_err(failed)?;
+    let nodes = nodes.iter().map(|&(l, row, gi)| json!({"name": label(l, row), "layer": l.name, "group": gi}));
+    write_script_array(page, nodes).map_err(failed)?;
+    page.write_all(b",E=").map_err(failed)?;
+    let links = links.iter().map(|&(from, to, name)| json!({"source": from, "target": to, "relationship": name}));
+    write_script_array(page, links).map_err(failed)?;
+    write!(
+        page,
+        r#",LY={layers};const s=document.getElementById('s'),ns='http://www.w3.org/2000/svg';
 N.forEach((n,i)=>{{const r=30+Math.sqrt(i)*12;n.x=innerWidth/2+Math.cos(i*2.4)*r;n.y=innerHeight/2+Math.sin(i*2.4)*r;n.vx=0;n.vy=0}});
 const ln=E.map(e=>{{const l=document.createElementNS(ns,'line');s.appendChild(l);return l}});
 const deg=N.map(()=>0);E.forEach(e=>{{deg[e.source]++;deg[e.target]++}});
@@ -1598,18 +2067,15 @@ cs.forEach((c,i)=>{{c.setAttribute('cx',N[i].x);c.setAttribute('cy',N[i].y)}});
 const moving=N.reduce((m,a)=>Math.max(m,Math.abs(a.vx),Math.abs(a.vy)),0);if(moving>0.05||drag!==null)requestAnimationFrame(tick);else running=false}}wake();
 </script></body></html>
 "#,
-        title = html_escape(title),
-        legend = legend,
-        nodes = script_json(&Value::Array(nodes)),
-        links = script_json(&Value::Array(links)),
         layers = script_json(&json!(layers)),
-    );
+    )
+    .map_err(failed)?;
     let said = left.map(|left| {
         format!(
             "the link chart shows {left}; a link chart takes at most {MAX_NODES} features, {MAX_LINKS} links and {MAX_FEATURE_LINKS} links from one feature in each relationship"
         )
     });
-    Ok((html, said))
+    Ok(said)
 }
 
 /// Resolves saved/default and literal locator paths without reading their contents.
@@ -1677,7 +2143,7 @@ fn update_web_scene_inputs(input: &super::InputContext<'_>, p: &Value) -> Result
 }
 /// Binds a managed feature layer even when the request omits its source.
 fn update_layer_inputs(input: &super::InputContext<'_>, p: &Value) -> Result<super::Inputs, String> {
-    update_source_inputs(input, p, "webLayer", ps(p, "layer"))
+    update_source_inputs(input, p, "webLayer", super::given_layer_name(input.map(), p, "layer")?)
 }
 /// Binds the managed chart's stored relationship selection and saved path.
 fn update_links_inputs(input: &super::InputContext<'_>, p: &Value) -> Result<super::Inputs, String> {
@@ -1685,6 +2151,8 @@ fn update_links_inputs(input: &super::InputContext<'_>, p: &Value) -> Result<sup
 }
 /// Uses the same effective parameter reconstruction as the actual managed update.
 fn update_source_inputs(input: &impl super::InputSource, p: &Value, kind: &str, new_source: Option<&str>) -> Result<super::Inputs, String> {
+    // Before the item is looked for, so the browser's refusal is the one said.
+    refuse_update(&input.input_context(), kind)?;
     let q = update_params(input, p, kind, new_source)?;
     let mut inputs = share_kind_inputs(input, &q, kind)?;
     inputs.state = json!({"source":inputs.state,"effective":q});
@@ -1743,7 +2211,7 @@ fn shared_model(input: &impl super::InputSource, p: &Value) -> Result<usize, Str
     let s = &context;
     match ps(p, "model") {
         Some(n) => s.project.models.iter().position(|m| m.name.eq_ignore_ascii_case(n)).ok_or_else(|| format!("no model '{n}'")),
-        None => s.project.models.len().checked_sub(1).ok_or_else(|| "make a model first (ModelBuilder)".into()),
+        None => s.project.models.len().checked_sub(1).ok_or_else(|| "make a model first (Model Designer)".into()),
     }
 }
 /// Binds effective included datasets and the actual target path without producing export bytes.
@@ -1814,4 +2282,32 @@ fn style_inputs(input: &super::InputContext<'_>, p: &Value) -> Result<super::Inp
 /// Binds the locator's feature layer and effective locator destination.
 fn locator_inputs(input: &super::InputContext<'_>, p: &Value) -> Result<super::Inputs, String> {
     share_kind_inputs(input, p, "locator")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use rustgis_data::loss::LossCode;
+    use rustgis_data::{Dataset, Field, FieldType, GeometryType, Value as Attr};
+
+    #[test]
+    fn web_shares_and_locator_code_their_feature_limits() {
+        let mut ds = Dataset::new("Places", GeometryType::Point, vec![Field::new("name", FieldType::Text)]);
+        for (i, text) in ["First", "Second", "Third", "  ", ""].into_iter().enumerate() {
+            ds.push(Some(Geometry::Point(Coord::new(i as f64, 0.0))), vec![Attr::Text(text.into())]);
+        }
+        ds.push(Some(Geometry::Point(Coord::new(5.0, 0.0))), vec![Attr::Null]);
+        let mut s = Session::new(crate::Project::default());
+        s.map_mut().add_dataset(ds);
+        for (kind, output, omitted) in [("webMap", "web map", 4), ("webLayer", "web layer's viewer page", 4), ("locator", "locator", 1)] {
+            let params = json!({"layer": "Places"});
+            let mark = s.notice_mark();
+            share_bytes_inner(&mut s, kind, &params, Output::UNLIMITED, 6).unwrap();
+            assert!(!s.notices_since(mark).iter().any(|n| n.loss() == Some(LossCode::DroppedOverLimit)), "{kind}");
+            share_bytes_inner(&mut s, kind, &params, Output::UNLIMITED, 2).unwrap();
+            let name = format!("{omitted} feature(s) left out of the {output}: the 2 feature limit was reached");
+            let notices = s.notices_since(mark);
+            assert_eq!(notices.iter().filter(|n| n.loss() == Some(LossCode::DroppedOverLimit) && n.text == name).count(), 1, "{notices:?}");
+        }
+    }
 }

@@ -35,7 +35,8 @@ sample again. **Settings › Start-up › Start With** chooses what opens next t
    adds a web tile layer, and its **Celestial Bodies** take the map to the Moon or Mars.
    Right-drag (or ++ctrl++-drag) turns and tilts the map; click the north arrow to reset it.
 6. **Share.** **Publish › Export Map** saves a PNG with labels and a scale bar. **Home › New
-   Layout** offers page sizes and **Publication Layout** presets for sheets (in one of seven styles) and figures.
+   Layout** offers page sizes and **Publication Layout** presets for sheets (in one of seven styles) and figures;
+   its **Layout Wizard…**, also on **Publish › New**, builds one step by step.
    Choose a page size for a page with a map frame, legend, north arrow and scale bar.
    **Project › Save As** writes a `.rgis` project.
 
@@ -61,8 +62,10 @@ MySQL/MariaDB and SQL Server/Azure SQL. See [Data](user-guide/data.md) and
 **Analyze › AI Assistant** opens a chat pane. Choose a model provider (Anthropic, OpenAI,
 your ChatGPT account, Gemini, OpenRouter, a local Ollama, or any OpenAI-compatible server) and ask, for example,
 "Which 5 countries have the largest GDP?" or "Label the cities and zoom to Tokyo".
-By default, the assistant asks before file, network and plugin operations. Undo restores
-project changes, not files already written. See [AI Assistant](user-guide/assistant.md).
+On desktop, the default **Project folder** access lets the assistant open supported data and
+create new exports in the saved project's folder. A project saved in your home folder or above
+it still asks first, and network and plugin operations always ask.
+Undo restores project changes, not files already written. See [AI Assistant](user-guide/assistant.md).
 
 ## Next steps
 

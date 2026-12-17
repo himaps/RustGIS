@@ -6,7 +6,7 @@ use serde_json::{Value, json};
 
 use super::ps;
 use crate::notice_text::NoticeText;
-use crate::{CmdResult, CommandSpec as C, Project, Session, Tool};
+use crate::{CmdResult, CommandSpec as C, OnACopy, Project, Session, Tool};
 
 pub fn commands() -> Vec<C> {
     vec![
@@ -14,18 +14,20 @@ pub fn commands() -> Vec<C> {
         // that manage `dirty` and the history themselves.
         C::new("project.new", "New Project", "Project", new).roles(&[]).effects(crate::policy::Effects::NONE.with(crate::policy::Effect::Replaces)).key("Mod+N").view().params(r#"{"name"?: string}"#),
         C::new("project.sample", "World Atlas Sample", "Project", sample).roles(&[]).effects(crate::policy::Effects::NONE.with(crate::policy::Effect::Replaces)).view(),
+        C::new("project.china", "China Standard Map", "Project", china).roles(&[]).effects(crate::policy::Effects::NONE.with(crate::policy::Effect::Replaces)).view(),
         C::new("project.open", "Open Project", "Project", open).roles(&[]).effects(crate::policy::Effects::NONE.with(crate::policy::Effect::Replaces).with(crate::policy::Effect::Files)).key("Mod+O").view().params(r#"{"path": string}"#),
         C::new("project.openText", "Open Project (from text)", "Project", open_text).roles(&[crate::ParamRole { key: "text", role: crate::Role::Document(crate::Document::Project) }]).effects(crate::policy::Effects::NONE.with(crate::policy::Effect::Replaces).with(crate::policy::Effect::Network)).view().params(r#"{"text": project JSON, "fileName"?: string, "package"?: "true for package contents: never restore saved layer secrets"}"#),
         C::new("project.save", "Save Project", "Project", save).inputs(save_inputs).roles(&[]).effects(crate::policy::Effects::NONE.with(crate::policy::Effect::Files)).key("Mod+S").view().params(r#"{"path"?: string}"#),
         C::new("project.saveAs", "Save Project As", "Project", save_as).inputs(save_as_inputs).roles(&[]).effects(crate::policy::Effects::NONE.with(crate::policy::Effect::Files)).key("Mod+Shift+S").view().params(r#"{"path": string}"#),
         C::new("project.rename", "Rename Project", "Project", rename).roles(&[]).effects(crate::policy::Effects::NONE).params(r#"{"name": string}"#),
         C::new("project.coordinateSystem", "Project Coordinate System", "Project", coordinate_system).roles(&[]).effects(crate::policy::Effects::NONE)
+            .on_a_copy(OnACopy::UnlessItTouchesFiles)
             .params(r#"{"crs"?: the system new maps are drawn in and new empty layers are held in: EPSG:<code>, ESRI:<code>, WKT or a PROJ string ("" or null: none, as a project starts; omitted: kept), "fromFirstLayer"?: bool (while the project has none, the first layer added with a coordinate system gives it; omitted: kept)}"#),
-        C::new("edit.undo", "Undo", "Quick Access Toolbar", |s, _| if s.undo() { Ok(Value::Null) } else { Err("nothing to undo".into()) }).roles(&[]).effects(crate::policy::Effects::NONE.with(crate::policy::Effect::History))
+        C::new("edit.undo", "Undo", "Quick Access Toolbar", |s, _| s.move_history(false)).roles(&[]).effects(crate::policy::Effects::NONE.with(crate::policy::Effect::History))
             .key("Mod+Z")
             .view()
             .when(|s| if s.can_undo() { None } else { Some("nothing to undo") }),
-        C::new("edit.redo", "Redo", "Quick Access Toolbar", |s, _| if s.redo() { Ok(Value::Null) } else { Err("nothing to redo".into()) }).roles(&[]).effects(crate::policy::Effects::NONE.with(crate::policy::Effect::History))
+        C::new("edit.redo", "Redo", "Quick Access Toolbar", |s, _| s.move_history(true)).roles(&[]).effects(crate::policy::Effects::NONE.with(crate::policy::Effect::History))
             .key("Mod+Y")
             .view()
             .when(|s| if s.can_redo() { None } else { Some("nothing to redo") }),
@@ -122,11 +124,21 @@ fn export_log(s: &mut Session, p: &Value) -> CmdResult {
     // Written entry by entry, so a long log isn't held as text first; a failure part way leaves
     // an existing file as it was.
     let n = s.log.len();
-    rustgis_data::io::write_atomic_with(&path, |w| s.log.write(w, format == "csv")).map_err(|e| format!("{}: {e}", path.display()))?;
     // Entries dropped past the log's limits aren't in the file: said.
     let dropped = s.log.dropped_said().map(|d| format!("; not in it: {d}")).unwrap_or_default();
-    s.notify_written(format!("Exported the session log ({n} entries) to {}{dropped}", path.display()));
-    Ok(json!({"path": path.display().to_string(), "entries": n, "format": format}))
+    let said = |path: &str| format!("Exported the session log ({n} entries) to {path}{dropped}");
+    let answer = |path: &str| json!({"path": path, "entries": n, "format": format});
+    if s.downloads_files() {
+        return super::exports::download_command(s, "project.exportLog", p, |s, out| {
+            let bytes = out.file(|w| s.log.write(w, format == "csv").map_err(|e| format!("{}: {e}", out.path)))?;
+            let path = out.path;
+            Ok(super::exports::Made { done: Some(said(path)), ..super::exports::Made::new(bytes, answer(path)) })
+        });
+    }
+    rustgis_data::io::write_atomic_with(&path, |w| s.log.write(w, format == "csv")).map_err(|e| format!("{}: {e}", path.display()))?;
+    let path = path.display().to_string();
+    s.notify_written(said(&path));
+    Ok(answer(&path))
 }
 
 /// `project.clearLog`: empties the log, which then holds this command's own entry, so a cleared
@@ -147,8 +159,14 @@ fn log_commands(s: &mut Session, p: &Value) -> CmdResult {
 }
 
 /// Replaces the project, clearing history and per-project state.
-pub(crate) fn reset_to(s: &mut Session, p: Project) {
-    reset(s, p);
+pub(crate) fn reset_to(s: &mut Session, p: Project) -> Result<(), String> {
+    reset(s, p)
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn install_replayed_project(s: &mut Session, p: Project) -> Result<(), String> {
+    // The replay session already reported opening-time view notices.
+    reset_with_reports(s, p, false)
 }
 
 /// One kind of loss on opening, gathered over the layers that said it.
@@ -291,8 +309,133 @@ pub(super) fn off_dem(extent: Option<[f64; 4]>, dem: Option<&(String, Option<[f6
     }
 }
 
+/// What a block's walls layer (#1914), walls' top band (#2607) and water bed (#2434) can't be
+/// drawn from in the project's maps `range` says: as a project opens ([`reset`]) and as maps are
+/// imported (`map.import`), each kept by name so a layer of that name brings it back.
+pub(crate) fn say_block_layers(s: &mut Session, range: std::ops::Range<usize>) {
+    // A block whose walls layer (#1914) is missing, holds no polygons, is read a view at a time or
+    // shares its name with another layer draws its walls in their own colour (`block::runs`, as
+    // the terrain command refuses such a layer): said, and kept, so a polygon layer of that name
+    // colours them again.
+    let plain: Vec<String> = s
+        .project
+        .maps
+        .get(range.clone())
+        .unwrap_or_default()
+        .iter()
+        .filter_map(|m| {
+            let l = m.view.terrain.as_ref()?.block.as_ref()?.walls_layer.as_ref()?;
+            rustgis_render::terrain::walls_layer(m, l).is_none().then(|| format!("{} ('{l}')", m.name))
+        })
+        .collect();
+    match plain.as_slice() {
+        [] => {}
+        [one] => s.notify(
+            format!("{one}: the block diagram's walls layer is missing, isn't a polygon layer, holds its features only a view at a time, or shares its name with another layer, so its walls are one colour"),
+            false,
+        ),
+        _ => s.notify(
+            format!(
+                "{} block diagrams have a walls layer that is missing, isn't a polygon layer, holds its features only a view at a time, or shares its name with another layer, so their walls are one colour: {}",
+                plain.len(),
+                plain.join(", ")
+            ),
+            false,
+        ),
+    }
+    // So does a walls' top band (#2607) whose layer can't be read: no band, said, and kept.
+    let bandless: Vec<String> = s
+        .project
+        .maps
+        .get(range.clone())
+        .unwrap_or_default()
+        .iter()
+        .filter_map(|m| {
+            let l = &m.view.terrain.as_ref()?.block.as_ref()?.walls_top.as_ref()?.layer;
+            rustgis_render::terrain::walls_layer(m, l).is_none().then(|| format!("{} ('{l}')", m.name))
+        })
+        .collect();
+    match bandless.as_slice() {
+        [] => {}
+        [one] => s.notify(
+            format!("{one}: the block diagram's walls' top layer is missing, isn't a polygon layer, holds its features only a view at a time, or shares its name with another layer, so its walls have no top band"),
+            false,
+        ),
+        _ => s.notify(
+            format!(
+                "{} block diagrams have a walls' top layer that is missing, isn't a polygon layer, holds its features only a view at a time, or shares its name with another layer, so their walls have no top band: {}",
+                bandless.len(),
+                bandless.join(", ")
+            ),
+            false,
+        ),
+    }
+    // A block's water bed (#2434) that is missing, isn't a raster layer or shares its name with
+    // another layer gives no floor (`block::water_runs` reads it as the terrain command takes it):
+    // said, and kept, so a raster layer of that name brings it back.
+    let unread: Vec<String> = s
+        .project
+        .maps
+        .get(range.clone())
+        .unwrap_or_default()
+        .iter()
+        .filter_map(|m| {
+            let bed = m.view.terrain.as_ref()?.block.as_ref()?.water.as_ref()?.bed.as_ref()?;
+            let mut named = m.layers.iter().filter(|l| l.name.eq_ignore_ascii_case(bed));
+            let read = named.next().filter(|l| l.raster.is_some()).is_some() && named.next().is_none();
+            (!read).then(|| format!("{} ('{bed}')", m.name))
+        })
+        .collect();
+    match unread.as_slice() {
+        [] => {}
+        [one] => s.notify(
+            format!("{one}: the block's water bed is missing, isn't a raster layer, or shares its name with another layer, so its walls show the water down to its depth or field (none without either)"),
+            false,
+        ),
+        _ => s.notify(
+            format!(
+                "{} block diagrams have a water bed that is missing, isn't a raster layer, or shares its name with another layer, so their walls show the water down to its depth or field (none without either): {}",
+                unread.len(),
+                unread.join(", ")
+            ),
+            false,
+        ),
+    }
+}
+
 /// Replaces project authority, clearing the exchange record, item trust and active connections.
-fn reset(s: &mut Session, p: Project) {
+fn reset(s: &mut Session, p: Project) -> Result<(), String> {
+    reset_with_reports(s, p, true)
+}
+
+fn reset_with_reports(s: &mut Session, mut p: Project, report_views: bool) -> Result<(), String> {
+    // Complete the new project's point cloud opens under the authority that started them.
+    let warnings = match Session::wait_in_place_point_clouds(&mut p, s.in_place_wait) {
+        Ok(warnings) => warnings,
+        Err(error) => {
+            super::connections::restore_active(s);
+            return Err(error);
+        }
+    };
+    #[cfg(not(target_arch = "wasm32"))]
+    let (deferred_point_clouds, deferred_databases) = {
+        let layers = || p.maps.iter().flat_map(|map| &map.layers);
+        let defers = defer_point_clouds(s);
+        let clouds = defers && layers().any(point_cloud_needs_open);
+        let databases = defers && layers().any(database_needs_open);
+        if clouds || databases {
+            use rustgis_data::source::remote::{check_still, current_still};
+
+            if let Err(error) = check_still(&current_still()) {
+                super::connections::restore_active(s);
+                return Err(error);
+            }
+            let still = s.replacement_still();
+            (clouds.then(|| still.clone()), databases.then_some(still))
+        } else {
+            (None, None)
+        }
+    };
     s.exchange = None;
     super::connections::clear_active();
     s.database_logins.clear_activations();
@@ -300,19 +443,50 @@ fn reset(s: &mut Session, p: Project) {
     // Kept until the command ends: a failure gives the project back with its history.
     s.put_aside();
     s.project = p;
+    // Its database layers open once its saved logins are in (`connections::resolve_project`).
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        s.deferred_databases = deferred_databases;
+        s.opening_databases.clear();
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        s.recovery_file = None;
+    }
+    for warning in warnings {
+        s.warn(warning);
+    }
     // Reads begun for the previous project aren't joined by the new one's layers.
     #[cfg(not(target_arch = "wasm32"))]
     s.zarr_reads.forget_shared(None);
-    for text in s.project.take_read_notices(&crate::project::ALL_PARTS) {
-        s.notify_text(text, false);
-    }
+    say_project_read_notices(s);
     s.opened_package = None;
     s.opened = s.opened.wrapping_add(1);
     s.sync_policy_generation();
+    #[cfg(not(target_arch = "wasm32"))]
+    if let Some(still) = deferred_point_clouds {
+        rustgis_data::source::remote::with_captured_still(Some(still), || {
+            let mut warnings = Vec::new();
+            for layer in s.project.maps.iter_mut().flat_map(|m| &mut m.layers) {
+                if point_cloud_needs_open(layer)
+                    && let Err(error) = layer.open_saved_source()
+                {
+                    if let Some(source) = layer.source.as_mut() {
+                        source.error = Some(error.clone());
+                    }
+                    warnings.push(format!("{}: {error}", layer.name));
+                }
+            }
+            for warning in warnings {
+                s.warn(warning);
+            }
+        });
+    }
     s.active_layer = s.map().layers.first().map(|l| l.id);
     s.table_layer = None;
     s.table_standalone = None;
-    s.active_layout = None;
+    // The layout open when it was saved; one the file doesn't have is the map view (#3446).
+    s.active_layout = s.project.saved_open_layout();
     s.tool = Tool::Explore;
     s.clear_history();
     s.file_identity = s.state();
@@ -325,7 +499,13 @@ fn reset(s: &mut Session, p: Project) {
     crate::s3_connections::resolve_project_s3(s);
     // Its rasters read in place, begun together as it was read: waited for where the session
     // waits (the command line, Python), landing as the map draws on the desktop.
-    s.wait_in_place_reads();
+    s.wait_in_place_raster_reads();
+    say_opened_raster_losses(s);
+    repair_and_report_opened_views(s, report_views);
+    Ok(())
+}
+
+fn say_opened_raster_losses(s: &mut Session) {
     // What reading a raster left out (a colour table, names, a sidecar's scale) is said again as
     // the project opens, as when it was added. One still read in the background isn't here yet.
     let mut lost: Vec<(String, rustgis_data::loss::Note)> = Vec::new();
@@ -335,7 +515,28 @@ fn reset(s: &mut Session, p: Project) {
         }
     }
     super::raster::say_losses(s, lost);
+}
+
+fn repair_and_report_opened_views(s: &mut Session, report_views: bool) {
     say_conversion_fallbacks(s);
+    drop_invalid_terrain_blocks(s);
+    if report_views {
+        say_terrain_blocks(s);
+    }
+    repair_terrain_water(s);
+    if report_views {
+        say_shared_dem_names(s);
+    }
+}
+
+fn say_project_read_notices(s: &mut Session) {
+    for notice in s.project.take_read_notices(&crate::project::ALL_PARTS) {
+        s.say_read(notice);
+    }
+    s.say_unread_styles();
+}
+
+fn drop_invalid_terrain_blocks(s: &mut Session) {
     // A block diagram the terrain command would refuse (a box turned inside out, say) is dropped
     // as the project opens, and said: the terrain then draws the whole map.
     let mut dropped: Vec<(String, String)> = Vec::new();
@@ -386,19 +587,9 @@ fn reset(s: &mut Session, p: Project) {
             );
         }
     }
-    // A block whose walls layer (#1914) is missing, holds no polygons, is read a view at a time or
-    // shares its name with another layer draws its walls in their own colour (`block::runs`, as
-    // the terrain command refuses such a layer): said, and kept, so a polygon layer of that name
-    // colours them again.
-    let plain: Vec<String> = s
-        .project
-        .maps
-        .iter()
-        .filter_map(|m| {
-            let l = m.view.terrain.as_ref()?.block.as_ref()?.walls_layer.as_ref()?;
-            rustgis_render::terrain::walls_layer(m, l).is_none().then(|| format!("{} ('{l}')", m.name))
-        })
-        .collect();
+}
+
+fn say_terrain_blocks(s: &mut Session) {
     // A block cut to polygons (#2318) whose layer is missing or picks no polygon with an area
     // isn't drawn: said, and kept, so a polygon layer of that name, or an edit, brings it back.
     // One whose outline was simplified to stay under 65 535 sides is said as `map.terrain` says
@@ -414,7 +605,7 @@ fn reset(s: &mut Session, p: Project) {
             uncut.push(format!("{} ('{layer}')", m.name));
             continue;
         };
-        simplified.extend(super::view::outline_simplified(layer, &o).map(|said| format!("{}: {said}", m.name)));
+        simplified.extend(super::view::outline_simplified(layer, &o, "block").map(|said| format!("{}: {said}", m.name)));
     }
     match simplified.as_slice() {
         [] => {}
@@ -436,50 +627,11 @@ fn reset(s: &mut Session, p: Project) {
         );
         super::terrain_blocks::told_uncut(s);
     }
-    match plain.as_slice() {
-        [] => {}
-        [one] => s.notify(
-            format!("{one}: the block diagram's walls layer is missing, isn't a polygon layer, holds its features only a view at a time, or shares its name with another layer, so its walls are one colour"),
-            false,
-        ),
-        _ => s.notify(
-            format!(
-                "{} block diagrams have a walls layer that is missing, isn't a polygon layer, holds its features only a view at a time, or shares its name with another layer, so their walls are one colour: {}",
-                plain.len(),
-                plain.join(", ")
-            ),
-            false,
-        ),
-    }
-    // A block's water bed (#2434) that is missing, isn't a raster layer or shares its name with
-    // another layer gives no floor (`block::water_runs` reads it as the terrain command takes it):
-    // said, and kept, so a raster layer of that name brings it back.
-    let unread: Vec<String> = s
-        .project
-        .maps
-        .iter()
-        .filter_map(|m| {
-            let bed = m.view.terrain.as_ref()?.block.as_ref()?.water.as_ref()?.bed.as_ref()?;
-            let mut named = m.layers.iter().filter(|l| l.name.eq_ignore_ascii_case(bed));
-            let read = named.next().filter(|l| l.raster.is_some()).is_some() && named.next().is_none();
-            (!read).then(|| format!("{} ('{bed}')", m.name))
-        })
-        .collect();
-    match unread.as_slice() {
-        [] => {}
-        [one] => s.notify(
-            format!("{one}: the block's water bed is missing, isn't a raster layer, or shares its name with another layer, so its walls show the water down to its depth or field (none without either)"),
-            false,
-        ),
-        _ => s.notify(
-            format!(
-                "{} block diagrams have a water bed that is missing, isn't a raster layer, or shares its name with another layer, so their walls show the water down to its depth or field (none without either): {}",
-                unread.len(),
-                unread.join(", ")
-            ),
-            false,
-        ),
-    }
+    say_block_layers(s, 0..s.project.maps.len());
+    super::raster::say_relief_out_of_range(s, 0..s.project.maps.len(), |_| true);
+}
+
+fn repair_terrain_water(s: &mut Session) {
     // Water on a layer read a view at a time (#2305), which `map.terrain` refuses, would come
     // from the rows the view holds (the map draws none from it): dropped and said, as the project
     // opens.
@@ -625,6 +777,9 @@ fn reset(s: &mut Session, p: Project) {
             );
         }
     }
+}
+
+fn say_shared_dem_names(s: &mut Session) {
     // A terrain saved on a DEM name two layers share draws the first of them: said, as the
     // project opens (its layers keep their names).
     let shared: Vec<(String, String)> = s
@@ -661,16 +816,59 @@ fn reset(s: &mut Session, p: Project) {
     }
 }
 
+/// Window sessions start assigned point cloud opens under the replacement generation.
+pub(crate) fn defer_point_clouds(s: &Session) -> bool {
+    cfg!(not(target_arch = "wasm32")) && !s.in_place_wait
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn point_cloud_needs_open(layer: &rustgis_map::Layer) -> bool {
+    layer.source.as_ref().is_some_and(|src| {
+        src.reopens_assigned_point_cloud()
+            && !src.is_open()
+            && !src.is_pending()
+            && src.error.is_none()
+            && !src.path.as_deref().is_some_and(crate::s3_connections::is_s3_backed)
+    })
+}
+
+/// A saved database layer a window opens off the frame ([`rustgis_map::source::open_databases`]).
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn database_needs_open(layer: &rustgis_map::Layer) -> bool {
+    layer
+        .source
+        .as_ref()
+        .is_some_and(|src| crate::connections::defers_database(src) && !src.is_open() && !src.is_pending() && src.error.is_none())
+}
+
 fn new(s: &mut Session, p: &Value) -> CmdResult {
-    reset(s, Project::new(super::ps(p, "name").unwrap_or("Untitled")));
+    let mut project = Project::new(super::ps(p, "name").unwrap_or("Untitled"));
+    if let Some(basemap) = s.new_map_basemap {
+        project.map_mut().basemap = basemap;
+    }
+    reset(s, project)?;
     s.path = None;
     Ok(Value::Null)
 }
 
 fn sample(s: &mut Session, _: &Value) -> CmdResult {
-    reset(s, crate::sample::world_project());
+    reset(s, crate::sample::world_project())?;
     s.active_layer = s.map().layer_by_name("Countries").map(|l| l.id);
     s.path = None;
+    Ok(Value::Null)
+}
+
+/// A new project holding only the bundled China standard map: province, city and county
+/// boundaries with their approval number travelling on the group as a credit. The bundle is
+/// read from the installation's china folder; a project with unsaved changes asks first, as
+/// `project.new` does (the command replaces, which the policy reads from `Effect::Replaces`).
+fn china(s: &mut Session, _: &Value) -> CmdResult {
+    reset(
+        s,
+        crate::Project::new(crate::bundled::manifest("china-admin-2026").map_or_else(|| "中国标准地图".to_string(), |m| m.name.clone())),
+    )?;
+    s.path = None;
+    s.run("layer.addBundle", &json!({ "id": "china-admin-2026" }))?;
     Ok(Value::Null)
 }
 
@@ -685,6 +883,10 @@ const MAX_PACKAGE: u64 = 1 << 30;
 /// no Cancel between them.
 fn open(s: &mut Session, p: &Value) -> CmdResult {
     let path = PathBuf::from(super::ps(p, "path").ok_or("path is required")?);
+    // An Esri package isn't a project RustGIS opens: said by name, with how to get at its data (#4159).
+    if let Some(refused) = rustgis_data::formats::package_refusal(&path) {
+        return Err(format!("{}: {refused}", path.display()));
+    }
     // A field package opens as a package does, from where it is unpacked.
     let is_field = super::field::is_field_package(&path.to_string_lossy());
     let is_package = is_field || path.extension().is_some_and(|e| e.eq_ignore_ascii_case("rgispkg"));
@@ -693,21 +895,30 @@ fn open(s: &mut Session, p: &Value) -> CmdResult {
     super::connections::clear_active();
     // What it names is held within this as it is read, before anything it names is read.
     let reach = s.file_reach(p);
+    let defer_point_clouds = defer_point_clouds(s);
+    #[cfg(not(target_arch = "wasm32"))]
+    let mut stamp = None;
     let proj = (|| -> Result<_, String> {
         if is_field {
             let bytes = crate::project::read_file(&path, MAX_PACKAGE)?;
             let stem = path.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
             let (dir, text, notes) = super::field::unpack(&bytes, &stem)?;
-            let (proj, named) = super::field::project_in_within(&text, &dir, reach)?;
-            Ok((proj, named, notes))
-        } else if is_package {
-            let bytes = crate::project::read_file(&path, MAX_PACKAGE)?;
-            let (proj, named) = Project::from_import_json_within(&super::items::package_text(&bytes)?, None, reach)?;
-            Ok((proj, named, Vec::new()))
-        } else {
-            let (proj, named) = Project::load_within(&path, Some(reach))?;
-            Ok((proj, named, Vec::new()))
+            let (proj, named) = super::field::project_in_within(&text, &dir, reach, defer_point_clouds)?;
+            return Ok((proj, named, notes));
         }
+        if is_package {
+            let bytes = crate::project::read_file(&path, MAX_PACKAGE)?;
+            let (proj, named) = Project::from_import_json_within(&super::items::package_text(&bytes)?, None, reach, defer_point_clouds)?;
+            return Ok((proj, named, Vec::new()));
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        if s.capture_recovery_file && s.policy_user() && crate::project::is_project_file(&path.to_string_lossy()) {
+            let (proj, named, observed) = Project::load_observed(&path, Some(reach), defer_point_clouds)?;
+            stamp = observed;
+            return Ok((proj, named, Vec::new()));
+        }
+        let (proj, named) = Project::load_within(&path, Some(reach), defer_point_clouds)?;
+        Ok((proj, named, Vec::new()))
     })();
     let (proj, named, notes) = match proj {
         Ok(proj) => proj,
@@ -716,7 +927,7 @@ fn open(s: &mut Session, p: &Value) -> CmdResult {
             return Err(error);
         }
     };
-    reset(s, proj);
+    reset(s, proj)?;
     // The rows a package from home gave are kept on this device. The app keeps them on a thread of
     // its own (it runs `offline.keepRows` next); a script or the command line keeps them here.
     #[cfg(not(target_arch = "wasm32"))]
@@ -739,6 +950,8 @@ fn open(s: &mut Session, p: &Value) -> CmdResult {
         s.opened_package = Some(origin);
         s.path = None;
     } else {
+        #[cfg(not(target_arch = "wasm32"))]
+        s.remember_recovery_file(&origin, stamp);
         s.path = Some(origin);
     }
     s.notify(format!("Opened {}", s.project.name), false);
@@ -783,7 +996,12 @@ fn open_text(s: &mut Session, p: &Value) -> CmdResult {
     super::connections::clear_active();
     // What it names is held within this as it is read, before anything it names is read.
     let reach = s.file_reach(p);
-    let proj = if package { Project::from_import_json_within(text, None, reach) } else { Project::from_json_within(text, reach) };
+    let defer_point_clouds = defer_point_clouds(s);
+    let proj = if package || !s.policy_user() {
+        Project::from_import_json_within(text, None, reach, defer_point_clouds)
+    } else {
+        Project::from_json_within(text, reach, defer_point_clouds)
+    };
     let (proj, named) = match proj {
         Ok(proj) => proj,
         Err(error) => {
@@ -791,7 +1009,7 @@ fn open_text(s: &mut Session, p: &Value) -> CmdResult {
             return Err(error);
         }
     };
-    reset(s, proj);
+    reset(s, proj)?;
     let legacy_field = package && legacy_field_package(&s.project);
     unlink_partial_copies(s, legacy_field);
     // The browser opens files by name and contents: the name still names the project.
@@ -806,6 +1024,33 @@ fn open_text(s: &mut Session, p: &Value) -> CmdResult {
     Ok(Value::Null)
 }
 
+/// Loads the private recovery base in an isolated session. Installation and connection
+/// activation belong to the live session, after the desktop accepts the replay result.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn recovery_base(text: &str, package: bool) -> Result<Session, String> {
+    recovery_base_in(text, package, None)
+}
+
+/// Parses the verified file buffer with the same recovery restrictions, resolving relative
+/// paths from the original project folder.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn recovery_base_in(text: &str, package: bool, dir: Option<&std::path::Path>) -> Result<Session, String> {
+    let (project, named) = Project::from_import_json_within(text, dir, crate::render::rustgis_tiles::address::Reach::Local, false)?;
+    let mut s = Session::new(project);
+    s.log.set_on(false);
+    // Match Open's persisted repairs before any command takes an Undo snapshot. Keep
+    // live login activation and project replacement out of the isolated replay session.
+    say_project_read_notices(&mut s);
+    s.wait_in_place_raster_reads();
+    say_opened_raster_losses(&mut s);
+    repair_and_report_opened_views(&mut s, true);
+    let legacy_field = package && legacy_field_package(&s.project);
+    unlink_partial_copies(&mut s, legacy_field);
+    let title = s.project.name.clone();
+    named.say(&mut s, &format!("the project '{title}'"));
+    Ok(s)
+}
+
 /// Saves the project to `path` (`.rgis` added when it has no extension) and makes it the
 /// project's file. The project as it is now is the saved state undo can return to.
 ///
@@ -813,20 +1058,20 @@ fn open_text(s: &mut Session, p: &Value) -> CmdResult {
 /// never goes over a data file, a package or any other kind of file, including when the
 /// project was opened from a file with another extension.
 fn write(s: &mut Session, path: PathBuf) -> CmdResult {
-    let path = if path.extension().is_none() { path.with_extension(crate::project::EXTENSION) } else { path };
+    let path = project_path(path)?;
     let destination = std::path::absolute(&path).map_err(|error| format!("{}: {error}", path.display()))?;
-    if !crate::project::is_project_file(&path.to_string_lossy()) {
-        let ext = path.extension().map(|e| e.to_string_lossy().to_ascii_lowercase()).unwrap_or_default();
-        return Err(if ext == crate::project::PACKAGE_EXTENSION {
-            "a project saves to a .rgis file; Package Project (project.package) writes a .rgispkg package".into()
-        } else if ext.is_empty() || ext == crate::project::EXTENSION {
-            // `foo.` and `a.rgis.` end in a bare dot; `atlas.rgis/` names a folder.
-            "a project saves to a .rgis file".into()
-        } else {
-            format!("a project saves to a .rgis file, not a .{ext} one")
-        });
-    }
     let construction_notes = s.construction_output_notes()?;
+    #[cfg(not(target_arch = "wasm32"))]
+    let report = if s.capture_recovery_file && s.policy_user() {
+        let (report, stamp) = s.project.save_stamped(&destination)?;
+        s.remember_recovery_file(&destination, stamp);
+        report
+    } else {
+        let report = s.project.save(&destination)?;
+        s.remember_recovery_file(&destination, None);
+        report
+    };
+    #[cfg(target_arch = "wasm32")]
     let report = s.project.save(&destination)?;
     let stripped = report.layer_addresses();
     s.mark_saved();
@@ -842,6 +1087,72 @@ fn write(s: &mut Session, path: PathBuf) -> CmdResult {
     Ok(json!({"path": path.display().to_string(), "stripped": stripped}))
 }
 
+/// `path` as the project file a save writes (`.rgis` added when it has no extension), refused
+/// when it names another kind of file.
+pub(crate) fn project_path(path: PathBuf) -> Result<PathBuf, String> {
+    let path = if path.extension().is_none() { path.with_extension(crate::project::EXTENSION) } else { path };
+    if !crate::project::is_project_file(&path.to_string_lossy()) {
+        let ext = path.extension().map(|e| e.to_string_lossy().to_ascii_lowercase()).unwrap_or_default();
+        return Err(if ext == crate::project::PACKAGE_EXTENSION {
+            "a project saves to a .rgis file; Package Project (project.package) writes a .rgispkg package".into()
+        } else if ext.is_empty() || ext == crate::project::EXTENSION {
+            // `foo.` and `a.rgis.` end in a bare dot; `atlas.rgis/` names a folder.
+            "a project saves to a .rgis file".into()
+        } else {
+            format!("a project saves to a .rgis file, not a .{ext} one")
+        });
+    }
+    Ok(path)
+}
+
+/// [`write`] where files are downloaded: the project downloads as the file `path` names, and with
+/// `rename` (Save As) takes that file's name once the download is taken, unless it was renamed
+/// meanwhile. It isn't marked saved, and no file becomes the project's: the browser doesn't say
+/// whether it saved the download.
+fn download(s: &mut Session, command: &str, path: PathBuf, rename: bool) -> CmdResult {
+    let path = project_path(path)?.to_string_lossy().into_owned();
+    super::exports::download_command(s, command, &json!({"path": path}), |s, out| {
+        let file = out.path;
+        let construction_notes = s.construction_output_notes()?;
+        let old = s.project.name.clone();
+        let stem = std::path::Path::new(file).file_stem().and_then(|x| x.to_str()).map(str::trim).filter(|x| !x.is_empty());
+        let name = match stem {
+            Some(stem) if rename => stem.chars().take(200).collect(),
+            _ => old.clone(),
+        };
+        // The file holds the name Save As gives the project; the project takes it with the download.
+        s.project.name.clone_from(&name);
+        let saved = s.project.saved_with(None, |p| {
+            let max = crate::project::max_bytes();
+            let most = usize::try_from(max).unwrap_or(usize::MAX);
+            let too_large = || crate::project::too_large_to_save(max);
+            let text = out.file_up_to(most, too_large, |w| serde_json::to_writer(w, p).map_err(|e| e.to_string()))?;
+            String::from_utf8(text).map_err(|e| e.to_string())
+        });
+        s.project.name.clone_from(&old);
+        let (text, report) = saved?;
+        if let Some(n) = stem.map(|stem| stem.chars().count()).filter(|n| rename && *n > 200) {
+            s.notify(
+                format!("Save Project As: the file's name is {n} characters, so the project's name is its first 200 characters"),
+                false,
+            );
+        }
+        crate::durable::notify(s, &report);
+        for note in construction_notes {
+            s.say(note);
+        }
+        let answer = json!({"path": file, "stripped": report.layer_addresses()});
+        let done = format!("Download offered: {file}. The browser doesn't say whether it saved the file.");
+        let taken: Box<dyn FnOnce(&mut Session) + Send> = Box::new(move |s: &mut Session| {
+            if name != old && s.project.name == old {
+                s.project.name = name;
+                s.mark_unsaved();
+            }
+        });
+        Ok(super::exports::Made { done: Some(done), taken: Some(taken), ..super::exports::Made::new(text.into_bytes(), answer) })
+    })
+}
+
 /// Names the project after its file, as Save As does, so a renamed or copied file opens under
 /// its own name. A file name over 200 characters is cut to 200, and that is said.
 fn name_from_file(s: &mut Session, file: &std::path::Path) {
@@ -854,14 +1165,21 @@ fn name_from_file(s: &mut Session, file: &std::path::Path) {
     }
 }
 
+/// Saves the project to the path given, else to its own file.
 fn save(s: &mut Session, p: &Value) -> CmdResult {
     let path = save_path(s, p)?;
+    if s.downloads_files() {
+        return download(s, "project.save", path, false);
+    }
     write(s, path)
 }
 
 /// Saves with the destination's name, restoring the current name if writing fails.
 fn save_as(s: &mut Session, p: &Value) -> CmdResult {
     let path = PathBuf::from(super::ps(p, "path").ok_or("path is required")?);
+    if s.downloads_files() {
+        return download(s, "project.saveAs", path, true);
+    }
     let previous_name = path.file_stem().and_then(|x| x.to_str()).map(|stem| std::mem::replace(&mut s.project.name, stem.to_string()));
     let result = write(s, path);
     // Only undoable commands get a Session snapshot; restore this view command's name by hand.
@@ -969,11 +1287,13 @@ pub(crate) struct FirstLayerWatch {
 }
 
 /// The coordinate system a layer says it is in: a raster's, or the one a feature layer was read
-/// in. `None` for a layer whose file named none: a feature layer taken for longitude/latitude, a
-/// raster read as WGS 84 because its coordinates look like degrees, a scan not yet placed.
+/// in. `None` for a feature layer in longitude/latitude, whether its file named WGS 84 or nothing
+/// (a reader leaves `Dataset::crs` empty for it), a raster read as WGS 84 because its coordinates
+/// look like degrees, and a scan not yet placed. A raster that names WGS 84 or another system in
+/// degrees gives that.
 pub fn layer_system(l: &rustgis_map::Layer) -> Option<rustgis_data::raster::Crs> {
     match &l.raster {
-        Some(r) => r.data.as_ref().filter(|d| d.georeferenced && !d.crs_assumed).map(|d| d.crs),
+        Some(r) => r.drawing_grid().filter(|d| d.georeferenced && !d.crs_assumed).map(|d| d.crs),
         None => l.dataset.crs,
     }
 }
@@ -1078,17 +1398,47 @@ pub(crate) fn bbox(e: rustgis_geom::Extent) -> Value {
     if e.is_empty() { Value::Null } else { json!([down(e.min_x), down(e.min_y), up(e.max_x), up(e.max_y)]) }
 }
 
+fn field_list(fields: &[rustgis_data::Field]) -> Value {
+    json!(fields.iter().map(|f| format!("{} ({})", f.name, f.ty.label())).collect::<Vec<_>>())
+}
+
+/// The common layer metadata used by the inventory and Assistant mentions.
+pub fn layer_description(layer: &rustgis_map::Layer, include_fields: bool) -> Value {
+    layer_description_with_fields(layer, include_fields.then_some(&layer.dataset.fields))
+}
+
+/// Describe a layer with a caller-selected subset of its fields.
+pub fn layer_description_with_fields(layer: &rustgis_map::Layer, fields: Option<&[rustgis_data::Field]>) -> Value {
+    let extent = bbox(layer.extent());
+    if layer.is_raster() {
+        json!({"id": layer.id, "name": layer.name, "type": "Raster", "extent": extent})
+    } else {
+        let mut description = json!({
+            "id": layer.id, "name": layer.name, "type": layer.geometry_type().label(),
+            "features": layer.feature_count(), "extent": extent,
+        });
+        if let Some(fields) = fields {
+            description["fields"] = field_list(fields);
+        }
+        description
+    }
+}
+
 /// Everything about the open project in one call (the AI Assistant's and MCP's `list_layers`).
 /// Layers are in table-of-contents order, top first. `nameFilter` keeps the layers and tables
 /// whose name holds it (ignoring case); `includeFields: false` leaves out their fields.
 /// A feature layer's `features` is its size: for a layer read in place (`streamed`) its source's
 /// total, `null` when the source doesn't say or isn't open; `loaded` is what is in memory now.
+/// With a definition query, `shown` is how many features it lets through and `shownExtent` their
+/// longitude/latitude box (null when it lets none through), by the definition query alone, read
+/// with no map scale (`@map_scale` is null), time window or display filters, as `layer.zoomTo`
+/// frames (`features` and `extent` stay the table's); for a layer read in place `shown` counts the features loaded now (`shownOf: "loaded"`) and
+/// `shownExtent` is the source's whole extent, which a query doesn't narrow.
 /// Project inventory; additive element addresses leave existing map-frame summaries intact.
 fn info(s: &mut Session, p: &Value) -> CmdResult {
     let filter = ps(p, "nameFilter").map(|f| f.trim().to_lowercase()).filter(|f| !f.is_empty());
     let named = |name: &str| filter.as_deref().is_none_or(|f| name.to_lowercase().contains(f));
     let fields = super::b(p, "includeFields").unwrap_or(true);
-    let field_list = |fs: &[rustgis_data::Field]| json!(fs.iter().map(|f| format!("{} ({})", f.name, f.ty.label())).collect::<Vec<_>>());
     // Addresses lose passwords, keys and tokens: the AI Assistant sends this to its provider.
     let source = |l: &rustgis_map::Layer| -> Option<String> {
         let from = match (&l.raster, &l.source) {
@@ -1106,14 +1456,13 @@ fn info(s: &mut Session, p: &Value) -> CmdResult {
         .iter()
         .filter(|l| named(&l.name))
         .map(|l| {
-            let mut v = match &l.raster {
+            let extra = match &l.raster {
                 Some(rl) => json!({
-                    "id": l.id, "name": l.name, "type": "Raster", "visible": l.visible, "renderer": rl.style.renderer.label(),
+                    "visible": l.visible, "renderer": rl.style.renderer.label(),
                     "size": rl.data.as_ref().map(|d| json!([d.width, d.height, d.band_count()])),
                     "missing": rl.data.is_none(),
                 }),
                 None => json!({
-                    "id": l.id, "name": l.name, "type": l.geometry_type().label(), "features": l.feature_count(),
                     "loaded": l.dataset.features.len(), "streamed": l.is_streamed(), "visible": l.visible, "renderer": l.renderer.kind_label(), "selected": l.selection.len(),
                     "definitionQuery": l.definition_query.as_deref().filter(|q| !q.trim().is_empty()),
                     // The text expression it labels by while that reads, as the map draws, else its field.
@@ -1124,16 +1473,24 @@ fn info(s: &mut Session, p: &Value) -> CmdResult {
                     }).flatten(),
                     "labelClasses": label_classes_set(&l.labels)
                         .then(|| l.labels.in_order().map(|c| json!({"name": c.name, "where": c.where_, "field": c.field, "text": c.by.text, "visible": c.visible})).collect::<Vec<_>>()),
-                    "fields": field_list(&l.dataset.fields),
                 }),
             };
-            if let Some(o) = v.as_object_mut() {
+            let mut v = layer_description(l, fields);
+            if let (Some(o), Value::Object(extra)) = (v.as_object_mut(), extra) {
+                o.extend(extra);
                 o.insert("group".into(), json!(m.group_of(l.id).map(|g| g.name.as_str())));
                 o.insert("transparency".into(), json!(percent(l.transparency)));
                 o.insert("source".into(), json!(source(l)));
-                o.insert("extent".into(), bbox(l.extent()));
-                if !fields {
-                    o.remove("fields");
+                // A definition query: what the map draws, beside the table's own `features` and `extent`.
+                if l.raster.is_none() && l.definition_query.as_deref().is_some_and(|q| !q.trim().is_empty()) {
+                    // ponytail: runs the query once for the count and again inside `shown_extent`; O(rows) per filtered layer.
+                    o.insert("shown".into(), json!(l.visible_rows().iter().filter(|v| **v).count()));
+                    // Read in place: the source's whole extent, as the tool describes, not what a
+                    // zoom measured last.
+                    o.insert("shownExtent".into(), bbox(if l.is_streamed() { l.extent() } else { l.shown_extent() }));
+                    if l.is_streamed() {
+                        o.insert("shownOf".into(), json!("loaded"));
+                    }
                 }
             }
             v
@@ -1198,7 +1555,7 @@ fn list(s: &mut Session, _: &Value) -> CmdResult {
         .registry
         .commands
         .iter()
-        .map(|c| json!({"id": c.id, "label": c.label, "location": c.location, "shortcut": c.shortcut, "params": c.params}));
+        .map(|c| json!({"id": c.id, "label": c.label, "location": c.location, "shortcut": c.shortcut, "params": s.command_help(c)}));
     let plugins = rustgis_plugins::commands().into_iter().map(|c| {
         json!({"id": c.id, "label": c.decl.label, "location": format!("Plugins › {}", c.plugin.manifest.name), "shortcut": "", "params": c.decl.params})
     });
@@ -1215,26 +1572,74 @@ fn label_classes_set(labels: &rustgis_map::Labeling) -> bool {
         || d.where_.as_deref().is_some_and(|w| !w.trim().is_empty())
 }
 
-/// Save uses the explicit string path, otherwise the current native project path.
+/// Save uses the explicit string path, otherwise the current native project path. Its errors
+/// mustn't depend on the disk: the policy gives them below Full access too ([`saved_place`]).
 fn save_path(input: &impl super::InputSource, p: &Value) -> Result<PathBuf, String> {
     let context = input.input_context();
     let s = &context;
     match super::ps(p, "path") {
         Some(x) => Ok(PathBuf::from(x)),
-        None => s.path.clone().ok_or_else(|| "this project hasn't been saved yet; use Save As".into()),
+        None => s.path.clone().ok_or_else(|| "this project hasn't been saved yet; use Save As (project.saveAs with a path)".into()),
     }
 }
 /// Binds the full exported project and the same implicit destination used by Save.
 fn save_inputs(input: &super::InputContext<'_>, p: &Value) -> Result<super::Inputs, String> {
     let mut inputs = super::items::project_inputs(input, p)?;
-    inputs.state = json!({"path":save_path(input,p)?});
+    let path = save_path(input, p)?;
+    // A path that isn't UTF-8 is bound as its lossy text: `json!` of the path itself would panic.
+    inputs.state = json!({ "path": path.to_string_lossy() });
+    saved_place(input, &mut inputs, path);
     Ok(inputs)
 }
 /// Save As requires its explicit path; there is no stored-path fallback.
 fn save_as_inputs(input: &super::InputContext<'_>, p: &Value) -> Result<super::Inputs, String> {
     let mut inputs = super::items::project_inputs(input, p)?;
-    inputs.state = json!({"path":ps(p,"path").ok_or("path is required")?});
+    let path = ps(p, "path").ok_or("path is required")?;
+    inputs.state = json!({ "path": path });
+    saved_place(input, &mut inputs, PathBuf::from(path));
     Ok(inputs)
+}
+
+/// The file a save to `path` writes: `.rgis` added when it has none ([`project_path`]).
+pub(crate) fn saved_file(path: PathBuf) -> PathBuf {
+    project_path(path.clone()).unwrap_or(path)
+}
+
+/// Binds the file a save writes ([`write`]). Its temporary copy goes in the same folder, and a
+/// link there is followed: the policy's check of this path covers both. Left unlisted, so the
+/// save asks at Full access, with the reason, unless the file is new or the open project's own,
+/// which is what `rustgis-cli run --save` writes (#3985).
+fn saved_place(input: &super::InputContext<'_>, inputs: &mut super::Inputs, named: PathBuf) {
+    use super::Unlisted;
+    let path = saved_file(named.clone());
+    // A name a project can't take is refused as such, whatever is on disk: the save refuses it too.
+    // Every refusal here is decided without the disk: the policy gives it below Full access too.
+    // No file is given for it, so its place (protected, a broken link) doesn't replace the reason.
+    if let Err(refused) = project_path(named) {
+        inputs.unlisted = Unlisted::Refused(refused);
+        return;
+    }
+    inputs.file_given = Some(path.clone());
+    // The browser binds no files (the policy holds none back there): its disk isn't probed.
+    if cfg!(target_arch = "wasm32") {
+        inputs.file_places = Some(vec![path]);
+        return;
+    }
+    let mine = input.path.as_deref().map(|p| p.canonicalize().ok());
+    // Only a file that is certainly not there is new: an error that can't tell counts as one there.
+    let unlisted = match std::fs::symlink_metadata(&path) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+        Err(_) => Some(Unlisted::Unchecked(path.clone())),
+        Ok(_) => match (path.canonicalize(), mine) {
+            (Ok(file), Some(Some(mine))) if file == mine => None,
+            (Err(_), _) | (_, Some(None)) => Some(Unlisted::Unchecked(path.clone())),
+            _ => Some(Unlisted::Replaces(path.clone())),
+        },
+    };
+    match unlisted {
+        None => inputs.file_places = Some(vec![path]),
+        Some(unlisted) => inputs.unlisted = unlisted,
+    }
 }
 
 #[cfg(test)]

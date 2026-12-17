@@ -117,9 +117,9 @@ _GeoLibre: docs/features.md › Layers, styling, and labels; docs/user-guide/sty
   which QGIS's rule-based renderers import, scale ranges as `@map_scale`; display filters are
   per-scale clauses; a rule renderer edited as rules is missing
   (_Roadmap: style and map_).
-- [ ] **Heatmap and point-clustering renderers**. Partial: hexagon/square aggregation; kernel density
-  is implemented as an analysis tool, while dynamic heatmap and point-clustering renderers remain outstanding
-  (_Roadmap: style and map_).
+- [x] **Heatmap and point-clustering renderers**: hexagon/square aggregation, heat maps, clusters
+  and point displacement (Style › Aggregation › Heat Map, Clusters and Displacement, worked out for
+  every view); kernel density is also an analysis tool (_Roadmap: style and map_).
 - [x] **More classification methods**: standard deviation, geometric interval, manual breaks.
 - [ ] **Symbol library**: a marker library, custom SVG/PNG markers, fill patterns, pie/donut/bar
   diagrams, arrow lines, inverted-polygon masks, geometry generators. Partial: 5 marker shapes,
@@ -169,7 +169,7 @@ _GeoLibre: docs/features.md › Attribute data and expressions; docs/arcgis-edit
   (_Roadmap: style and map_).
 - [x] **Selection gestures**: polygon, freehand, radius.
 - [ ] **Charts panel and dashboards**: histogram, scatter, bar, line, box and pie charts,
-  indicators, cross-filtering. Partial: Exploratory Analysis, Infographics, layout/report charts
+  indicators, cross-filtering. Partial: Exploratory Analysis, Infographics (grouped bars and scatter plots), layout/report charts
   (_Roadmap: analyse_ for charts linked to the selection).
 
 ## Analysis
@@ -195,7 +195,7 @@ model-builder.md, segmentation.md, obia.md_
   import): left to GeoLibre, which has SAM and ONNX models built in and an OBIA workbench with
   eCognition import. RustGIS has pixel classification.
 - [ ] **Visual Model Builder canvas**: a node graph with validation and export to code. Partial:
-  ModelBuilder with a node canvas and models from history.
+  Model Designer with a node canvas and models from history.
 - [x] **Re-run or copy history as code; batch runs over a folder**: history copied as code, batch
   runs over layers and folders (`gp.batch`).
 - [ ] **Viewshed from public terrain tiles (no DEM needed)**. Partial: needs a loaded elevation
@@ -287,8 +287,8 @@ deployment-capabilities.md, ui-profiles.md_
 - [ ] **Package-manager and store channels**: winget, a Homebrew Cask, the Mac App Store. Partial:
   winget, Homebrew, the AUR, Fedora COPR and the Microsoft Store; the Mac App Store is missing.
 - [ ] **Windows code signing**. Missing (_Roadmap: platform, docs and security_).
-- [ ] **Auto-update**. Partial: Check for Updates, with Download and Install for Windows `setup.exe`
-  installs (_Roadmap: platform, docs and security_ for the macOS app).
+- [ ] **Auto-update**. Removed in this fork: updates come from the release page (run the new
+  `setup.exe` over the install, checked against `SHA256SUMS`).
 - [ ] **Desktop network features**: OS trust store, mTLS client certificates, network log,
   reloading files changed on disk. Partial: reloading files changed on disk is done (Reload Data,
   and a notice when a linked file or tile archive changes,

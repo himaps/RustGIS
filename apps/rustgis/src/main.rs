@@ -1,7 +1,7 @@
 //! RustGIS desktop app.
 //!
 //! `rustgis [project.rgis | data.geojson|csv|shp …] [--sample] [--backend dx12|vulkan|gl|metal]`
-#![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+#![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable)]
 #![cfg_attr(not(target_os = "macos"), forbid(unsafe_code))]
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
@@ -10,6 +10,7 @@ use rustgis_engine::{Project, Session};
 use rustgis_ui_egui::RustGisApp;
 use serde_json::json;
 
+mod gate;
 #[cfg(target_os = "macos")]
 mod macos;
 #[cfg(target_os = "macos")]
@@ -63,8 +64,16 @@ mod prefs {
         SetAside(PathBuf),
         /// A setting couldn't be saved.
         NotSaved(String),
+        /// The whole-read cap is queued for the next preference retry.
+        ReadBudgetPending,
+        /// Settings were saved without the lock other copies of RustGIS share, and why.
+        Unlocked(String),
+        /// Changes of this many settings, left to save, were dropped in one retry: another copy
+        /// saved them since (the engine logs which).
+        Overtaken(usize),
     }
 
+    static PREFS_UNAVAILABLE: AtomicBool = AtomicBool::new(false);
     static NOTICES: Mutex<Vec<Notice>> = Mutex::new(Vec::new());
     /// Repeated equivalent failures stay quiet; changed recovery details must reach the window.
     static LAST_FAILURE: Mutex<Option<String>> = Mutex::new(None);
@@ -78,6 +87,7 @@ mod prefs {
     fn read() -> Map<String, Value> {
         static WARNED: AtomicBool = AtomicBool::new(false);
         rustgis_engine::prefs::read().unwrap_or_else(|error| {
+            PREFS_UNAVAILABLE.store(true, Ordering::Relaxed);
             if !WARNED.swap(true, Ordering::Relaxed) {
                 log::warn!("{error}");
                 notices().push(Notice::Unreadable(error));
@@ -88,11 +98,19 @@ mod prefs {
 
     /// Keeps what a save came to for the window: a malformed file set aside (which also explains
     /// an earlier read failure still waiting), or a failure whose outcome changed since last time.
+    /// A save made without the shared lock is said once a session, whatever the save came to.
     pub fn saved(result: Result<Option<PathBuf>, String>) {
+        // Saved without the lock (said once a session): two copies can then write over each
+        // other's settings, data sources included. Asked whatever the save came to, as a file
+        // replaced without the lock whose sync then failed is an error.
+        if let Some(why) = rustgis_engine::prefs::unlocked_once() {
+            notices().push(Notice::Unlocked(why));
+        }
         match result {
             Ok(set_aside) => {
                 *LAST_FAILURE.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = None;
                 if let Some(path) = set_aside {
+                    PREFS_UNAVAILABLE.store(true, Ordering::Relaxed);
                     log::warn!("unreadable preferences set aside as {}", path.display());
                     let mut notices = notices();
                     notices.retain(|n| !matches!(n, Notice::Unreadable(_)));
@@ -100,6 +118,8 @@ mod prefs {
                 }
             }
             Err(error) => {
+                // A failed durability check can follow replacement of a malformed file.
+                PREFS_UNAVAILABLE.store(true, Ordering::Relaxed);
                 log::warn!("{error}");
                 let mut last = LAST_FAILURE.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
                 if last.as_deref() != Some(error.as_str()) {
@@ -108,6 +128,31 @@ mod prefs {
                 }
             }
         }
+    }
+
+    /// Writes again the settings left to save while another copy of RustGIS saved its own,
+    /// waiting up to `wait` for it (none on the UI thread); what they came to is kept as
+    /// [`saved`] keeps it. Whether any is still left.
+    pub fn retry_saves(wait: std::time::Duration) -> Option<rustgis_ui_egui::PrefsLeft> {
+        use rustgis_engine::prefs::Retried;
+        let (results, left) = rustgis_engine::prefs::retry_pending(wait);
+        let mut overtaken = 0;
+        for result in results {
+            match result {
+                Retried::Saved(set_aside) => saved(Ok(set_aside)),
+                Retried::Failed(error) => saved(Err(error)),
+                // Said once for the pass, with a count (the engine logs each key); the window
+                // reads them again (`overtaken_prefs`).
+                Retried::Overtaken(_) => overtaken += 1,
+            }
+        }
+        if overtaken > 0 {
+            notices().push(Notice::Overtaken(overtaken));
+        }
+        left.map(|why| match why {
+            rustgis_engine::prefs::Left::Busy => rustgis_ui_egui::PrefsLeft::Busy,
+            rustgis_engine::prefs::Left::Failed => rustgis_ui_egui::PrefsLeft::Failed,
+        })
     }
 
     /// The problems since the last call, oldest first.
@@ -135,6 +180,18 @@ mod prefs {
                 &[("path", &path.display().to_string())],
             ),
             Notice::NotSaved(error) => fmt("Settings could not be saved reliably ({error}).", &[("error", error)]),
+            Notice::ReadBudgetPending => rustgis_ui_egui::read_budget_save_pending(),
+            Notice::Overtaken(1) => {
+                fmt("1 setting changed here wasn't saved: another copy of RustGIS saved it since, so that copy's value is kept.", &[])
+            }
+            Notice::Overtaken(count) => fmt(
+                "{count} settings changed here weren't saved: another copy of RustGIS saved them since, so that copy's values are kept.",
+                &[("count", &count.to_string())],
+            ),
+            Notice::Unlocked(why) => fmt(
+                "Settings are saved without a lock ({why}), so two copies of RustGIS open at once can overwrite each other's saved settings, data sources included.",
+                &[("why", why)],
+            ),
         }
     }
 
@@ -146,12 +203,100 @@ mod prefs {
         // The ChatGPT sign-in's tokens go to the same keychain (its accounts stay in the file).
         rustgis_assistant::chatgpt::set_secret_store(Some(secrets.clone()));
         Services {
-            load_pref: Some(Box::new(|key: &str| read().get(key).and_then(Value::as_str).map(str::to_string))),
-            save_pref: Some(Box::new(|key: &str, value: &str| saved(rustgis_engine::prefs::write(key, value)))),
+            // A value left to save is newer than the file's: it is what the setting is.
+            load_pref: Some(Box::new(|key: &str| {
+                rustgis_engine::prefs::pending(key).or_else(|| read().get(key).and_then(Value::as_str).map(str::to_string))
+            })),
+            // While another copy of RustGIS saves its preferences, a value is kept to save and
+            // `retry_prefs` writes it on a later frame (and `on_exit` at the end).
+            save_pref: Some(Box::new(|key: &str, value: &str| match rustgis_engine::prefs::write(key, value) {
+                Ok(rustgis_engine::prefs::Updated::Saved(set_aside)) => saved(Ok(set_aside)),
+                Ok(rustgis_engine::prefs::Updated::Unchanged) => saved(Ok(None)),
+                // Never written over, nor tried again this session; said once for the key.
+                Ok(rustgis_engine::prefs::Updated::Newer) => {
+                    if let Some(notice) = rustgis_engine::prefs::newer_notice_once(key) {
+                        saved(Err(notice));
+                    }
+                }
+                Ok(rustgis_engine::prefs::Updated::Busy) if key == rustgis_engine::READ_BUDGET_KEY => {
+                    notices().push(Notice::ReadBudgetPending);
+                }
+                Ok(_) => {}
+                Err(error) => saved(Err(error)),
+            })),
+            retry_prefs: Some(Box::new(retry_saves)),
+            overtaken_prefs: Some(Box::new(rustgis_engine::prefs::take_overtaken)),
+            update_pref: Some(Box::new(|key: &str, value: &mut dyn FnMut(Option<&str>) -> Option<String>| {
+                use rustgis_engine::prefs::Updated;
+                use rustgis_ui_egui::PrefUpdate;
+                match rustgis_engine::prefs::update(key, value) {
+                    Ok(Updated::Saved(set_aside)) => {
+                        saved(Ok(set_aside));
+                        PrefUpdate::Saved
+                    }
+                    Ok(Updated::Unchanged) => PrefUpdate::Unchanged,
+                    Ok(Updated::Busy) => PrefUpdate::Busy,
+                    // Never written over; the window says it (once) and stops trying.
+                    Ok(Updated::Newer) => {
+                        log::warn!("{}", rustgis_engine::prefs::newer_notice(key));
+                        PrefUpdate::Refused
+                    }
+                    Err(error) => {
+                        saved(Err(error));
+                        PrefUpdate::Failed
+                    }
+                }
+            })),
+            // A value left to save is newer than the file's, as for `load_pref`.
+            load_access_pref: Some(Box::new(|key: &str| match rustgis_engine::prefs::pending(key) {
+                Some(value) => Some(value),
+                None => match read().get(key) {
+                    Some(value) => Some(value.as_str().unwrap_or_default().to_owned()),
+                    None if PREFS_UNAVAILABLE.load(Ordering::Relaxed) => Some("ask".into()),
+                    None => None,
+                },
+            })),
             secrets: Some(secrets),
             ..Services::default()
         }
     }
+}
+
+/// What the start of a run says of the last one: an internal error it met (`crash_log`, which a
+/// caught one writes too) and, when it didn't close (`unclean`), the command it was running then,
+/// said apart, as the error may have been an earlier command's. Without a crash log, a run that
+/// didn't close was stopped from outside (most often by running out of memory) or by a crash
+/// RustGIS can't catch, such as a stack overflow.
+fn last_run_notice(app: &RustGisApp, crash_log: Option<&std::path::Path>, unclean: bool, last: Option<&running::Breadcrumb>) -> String {
+    use rustgis_ui_egui::i18n::{fmt, t};
+    let what = last.map(|b| {
+        let name = app.session.registry.get(b.command.as_str()).map_or(b.command.as_str(), |spec| t(spec.label));
+        let at = crash::utc(b.at);
+        match &b.target {
+            Some(target) => fmt("{command} on {target}, started {at} UTC", &[("command", name), ("target", target), ("at", &at)]),
+            None => fmt("{command}, started {at} UTC", &[("command", name), ("at", &at)]),
+        }
+    });
+    let report = |log: &std::path::Path| {
+        fmt(
+            "RustGIS ran into an internal error last time. The details are in {path}; please attach them to a bug report.",
+            &[("path", &log.display().to_string())],
+        )
+    };
+    let closed = match (unclean, &what, crash_log) {
+        (false, _, _) => None,
+        (true, Some(what), _) => Some(fmt("RustGIS didn't close normally last time, while running {what}.", &[("what", what)])),
+        (true, None, _) => Some(t("RustGIS didn't close normally last time, between commands.").to_string()),
+    };
+    let cause = (unclean && crash_log.is_none()).then(|| {
+        let mut cause = t("With no crash report, it was most likely stopped from outside (the computer running out of memory, a forced quit or a power cut) or by a crash RustGIS can't catch, such as a stack overflow.").to_string();
+        if what.is_some() {
+            cause.push(' ');
+            cause.push_str(t("If it happens again with the same data, try a smaller part of it, such as by filtering or clipping it first."));
+        }
+        cause
+    });
+    [closed, cause, crash_log.map(report)].into_iter().flatten().collect::<Vec<_>>().join(" ")
 }
 
 /// Crash reports. A panic, caught or not, is written to `crash.log` in the settings folder (a
@@ -173,17 +318,20 @@ mod crash {
         }));
     }
 
+    /// Appends a panic to `<dir>/crash.log`: the version, system, time, thread and the incident's
+    /// reference, the panic and its backtrace. The log starts over past its cap.
     fn write(dir: &Path, info: &std::panic::PanicHookInfo<'_>) {
         let path = dir.join("crash.log");
         let used = std::fs::metadata(&path).map_or(0, |m| m.len());
         let thread = std::thread::current();
         let entry = format!(
-            "--- RustGIS {} on {} {}, {} UTC, thread {}\n{info}\n{}\n\n",
+            "--- RustGIS {} on {} {}, {} UTC, thread {}{}\n{info}\n{}\n\n",
             env!("CARGO_PKG_VERSION"),
             std::env::consts::OS,
             std::env::consts::ARCH,
             utc_now(),
             thread.name().unwrap_or("unnamed"),
+            rustgis_engine::data::incident::last_id().map(|id| format!(", incident {id}")).unwrap_or_default(),
             std::backtrace::Backtrace::force_capture(),
         );
         // The log starts over when this entry doesn't fit, and one huge entry is cut to the cap.
@@ -243,28 +391,77 @@ mod running {
         file: File,
         /// This run has it to itself: no other copy can take it while this one runs.
         locked: bool,
+        /// The command noted has ended, but is kept until the work it started in the background
+        /// has too ([`Marker::settle`]).
+        ended: bool,
     }
 
     /// Why a run has no marker: shown as it starts without autosave.
     #[derive(Debug)]
     pub struct NoMarker {
         pub why: String,
-        /// Another copy holds it, as opposed to a settings folder that can't be written.
-        pub other_copy: bool,
+    }
+
+    /// The command the last run was running when it ended without closing, as its marker held it.
+    #[derive(Debug, PartialEq, Eq)]
+    pub struct Breadcrumb {
+        /// The registered command's id.
+        pub command: String,
+        /// What it worked on, redacted as a message is ([`rustgis_engine::data::diagnostics::Run`]).
+        pub target: Option<String>,
+        /// When it started, in seconds since 1970 (UTC).
+        pub at: u64,
+    }
+
+    /// The marker's text while `run` runs: `running`, then the command, its target and its start,
+    /// tab-separated on a second line.
+    fn running_text(run: Option<&rustgis_engine::data::diagnostics::Run>, at: u64) -> String {
+        match run {
+            None => "running".to_string(),
+            Some(run) => {
+                // One line of fields: tabs and line breaks in a layer's name read as spaces.
+                let clean = |s: &str| s.chars().map(|c| if c.is_control() { ' ' } else { c }).collect::<String>();
+                format!("running\n{}\t{}\t{at}", clean(&run.command), clean(run.target.as_deref().unwrap_or("")))
+            }
+        }
+    }
+
+    /// The command a marker's text says was running ([`running_text`]), if any.
+    fn breadcrumb(text: &str) -> Option<Breadcrumb> {
+        let line = text.strip_prefix("running\n")?;
+        let mut fields = line.trim_end().split('\t');
+        let command = fields.next().filter(|c| !c.is_empty())?.to_string();
+        let target = fields.next().filter(|t| !t.is_empty()).map(str::to_string);
+        let at = fields.next().and_then(|s| s.parse().ok()).unwrap_or(0);
+        Some(Breadcrumb { command, target, at })
     }
 
     /// Takes `<dir>/running` for this run: the marker, or why there is none (another copy holds
-    /// it, or the folder can't be written), and whether the previous run didn't close cleanly.
-    pub fn start(dir: Option<&Path>) -> (Result<Marker, NoMarker>, bool) {
-        let none = |why: String| Err(NoMarker { why, other_copy: false });
-        let Some(dir) = dir else { return (none("this computer has no settings folder for RustGIS".into()), false) };
-        let file = std::fs::create_dir_all(dir)
-            .and_then(|_| OpenOptions::new().read(true).write(true).create(true).truncate(false).open(dir.join("running")));
+    /// it, or the folder can't be written), whether the previous run didn't close cleanly, and the
+    /// command it was running then, when its marker says.
+    pub fn start(dir: Option<&Path>) -> (Result<Marker, NoMarker>, bool, Option<Breadcrumb>) {
+        let none = |why: String| Err(NoMarker { why });
+        let Some(dir) = dir else { return (none("this computer has no settings folder for RustGIS".into()), false, None) };
+        // Readable by this user only: it names the command running and what it worked on.
+        let file = std::fs::create_dir_all(dir).and_then(|_| {
+            let mut options = OpenOptions::new();
+            options.read(true).write(true).create(true).truncate(false);
+            #[cfg(unix)]
+            std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+            let file = options.open(dir.join("running"))?;
+            // `mode` applies only when the file is made: one an earlier version made is set too.
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                file.set_permissions(std::fs::Permissions::from_mode(0o600))?;
+            }
+            Ok(file)
+        });
         let mut file = match file {
             Ok(f) => f,
             Err(e) => {
                 log::warn!("no run marker in {} ({e}): an unclean exit won't be noticed", dir.display());
-                return (none(format!("the settings folder {} can't be written ({e})", dir.display())), false);
+                return (none(format!("the settings folder {} can't be written ({e})", dir.display())), false, None);
             }
         };
         let locked = match file.try_lock() {
@@ -272,7 +469,7 @@ mod running {
             Err(std::fs::TryLockError::WouldBlock) => {
                 log::info!("the run marker is held: another copy of RustGIS is running");
                 let why = "another copy of RustGIS is running, and only the first keeps a recovery copy".into();
-                return (Err(NoMarker { why, other_copy: true }), false);
+                return (Err(NoMarker { why }), false, None);
             }
             // The folder can't lock files (some network or FUSE folders): keep the marker unlocked,
             // so unclean exits are still noticed. Without a lock, copies running side by side share
@@ -295,6 +492,8 @@ mod running {
                 true
             }
         };
+        // What it was running when it ended, when it says.
+        let crumb = if unclean { breadcrumb(&String::from_utf8_lossy(&bytes)) } else { None };
         // Written over what is there, then cut to its length: a write that fails leaves the old
         // content, so a marker that was set never reads as a clean exit.
         const RUNNING: &[u8] = b"running";
@@ -303,7 +502,7 @@ mod running {
         if let Err(e) = marked {
             log::warn!("could not mark this run: {e}");
         }
-        (Ok(Marker { file, locked }), unclean)
+        (Ok(Marker { file, locked, ended: false }), unclean, crumb)
     }
 
     impl Marker {
@@ -311,6 +510,35 @@ mod running {
         /// recovery folder this run's alone.
         pub fn locked(&self) -> bool {
             self.locked
+        }
+
+        /// Writes what is running now (`run`, or nothing between commands), so a run that ends
+        /// without closing leaves it for the next launch to say. A few bytes over the old ones; a
+        /// write that fails leaves the marker set, as a run without a note.
+        pub fn note(&mut self, run: Option<&rustgis_engine::data::diagnostics::Run>, at: u64) {
+            // A command's end is kept for [`Marker::settle`]: what it started may still run.
+            self.ended = run.is_none();
+            if self.ended {
+                return;
+            }
+            self.write(&running_text(run, at));
+        }
+
+        /// Between frames: once no work runs in the background (`busy`), a command that has ended
+        /// is no longer noted, and the marker says only that this run is open.
+        pub fn settle(&mut self, busy: bool) {
+            if self.ended && !busy {
+                self.ended = false;
+                self.write(&running_text(None, 0));
+            }
+        }
+
+        fn write(&mut self, text: &str) {
+            let written =
+                self.file.rewind().and_then(|_| self.file.write_all(text.as_bytes())).and_then(|_| self.file.set_len(text.len() as u64));
+            if let Err(e) = written {
+                log::warn!("could not note the running command in the run marker: {e}");
+            }
         }
 
         /// A clean exit: the next launch starts as usual. Dropping the file releases the lock.
@@ -325,6 +553,23 @@ mod running {
     /// clears it (the app's `on_exit`, or `main` when `run_native` returns, which also covers
     /// eframe failing to start before the app exists).
     pub type Shared = std::sync::Arc<std::sync::Mutex<Option<Marker>>>;
+
+    /// Notes what a shared marker's run is running now ([`Marker::note`]).
+    pub fn note(marker: &Shared, run: Option<&rustgis_engine::data::diagnostics::Run>) {
+        let at = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
+        let mut held = marker.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(m) = held.as_mut() {
+            m.note(run, at);
+        }
+    }
+
+    /// [`Marker::settle`] on a shared marker.
+    pub fn settle(marker: &Shared, busy: bool) {
+        let mut held = marker.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(m) = held.as_mut() {
+            m.settle(busy);
+        }
+    }
 
     /// Clears a shared marker once.
     pub fn close(marker: &Shared) {
@@ -378,10 +623,54 @@ fn append_documents(app: &mut RustGisApp, inbox: &open_documents::Inbox, raw_inp
     }
 }
 
+/// A monitor at `at`, `size` large, both in pixels, in points at `pixels_per_point`, as egui gives
+/// a window's position.
+fn in_points(at: (i32, i32), size: (u32, u32), pixels_per_point: f32) -> egui::Rect {
+    let ppp = if pixels_per_point.is_finite() && pixels_per_point > 0.0 { pixels_per_point } else { 1.0 };
+    egui::Rect::from_min_size(egui::pos2(at.0 as f32 / ppp, at.1 as f32 / ppp), egui::vec2(size.0 as f32 / ppp, size.1 as f32 / ppp))
+}
+
 impl eframe::App for App {
     fn logic(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
         // The GPU map backend draws inside egui's wgpu pass; hand over the render state.
         self.0.set_render_state(frame.wgpu_render_state().cloned());
+        // Which GPU stack the window landed on, once: a silent wrong backend (景嘉微 mwv206 的
+        // GL 呈现链首帧后冻结) was undiagnosable without this line — read it with `RUSTGIS_LOG`
+        // set (glog), since the desktop has no other log.
+        if let Some(rs) = frame.wgpu_render_state() {
+            static ADAPTER_LOGGED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+            if !ADAPTER_LOGGED.swap(true, std::sync::atomic::Ordering::Relaxed) {
+                let info = rs.adapter.get_info();
+                log::info!("GPU: {}", gate::graphics(rs));
+                let name = info.name.to_ascii_uppercase();
+                if name.contains("MWV206") || name.contains("MWV207") || name.starts_with("JM") || name.contains("JINGJIA") {
+                    // A JM72 series (mwv206) restarts on software rendering once the installer's
+                    // marker is there. A JM9 series (mwv207) draws through the vendor's own EGL,
+                    // which that switch doesn't reach: what its presentation did is in this log.
+                    let way = if name.contains("MWV206") {
+                        "创建 /etc/rustgis/gpu-env-mwv206 并重启即可自动走软渲染"
+                    } else {
+                        "请以 RUSTGIS_LOG=debug 从终端启动，并保留这份日志"
+                    };
+                    log::warn!("GPU {}: 景嘉微显卡的 GL 呈现链在 wgpu 下可能首帧后冻结；{}", info.name, way);
+                }
+            }
+        }
+        // A window of its own about to open where it was last: on a monitor still there?
+        if self.0.wants_monitors()
+            && let Some(window) = frame.winit_window()
+        {
+            // Each in its own scale, as a window on it gives its position: a mixed-DPI desktop.
+            let zoom = ctx.zoom_factor();
+            let monitors = window
+                .available_monitors()
+                .map(|m| {
+                    let (at, size) = (m.position(), m.size());
+                    in_points((at.x, at.y), (size.width, size.height), zoom * m.scale_factor() as f32)
+                })
+                .collect();
+            self.0.set_monitors(monitors);
+        }
         #[cfg(target_os = "macos")]
         {
             let titlebar = macos::titlebar();
@@ -391,12 +680,23 @@ impl eframe::App for App {
             }
             self.0.ui.titlebar = titlebar;
         }
-        // Settings that couldn't be read or saved, since the last frame.
+        // Windows and Linux: the caption is drawn by the app (the header itself), unless the window
+        // is full screen — that draws no caption, and the map may use every pixel — or the run
+        // opted out of the unified title bar and keeps the system's.
+        #[cfg(any(target_os = "windows", target_os = "linux"))]
+        {
+            let fullscreen = ctx.input(|i| i.viewport().fullscreen.unwrap_or(false));
+            self.0.ui.titlebar = (!fullscreen && unified_titlebar()).then_some(rustgis_ui_egui::titlebar_unified::metrics());
+        }
+        // Preference notices from the last frame.
         for notice in prefs::take_notices() {
             let text = prefs::text(&notice);
-            self.0.session.notify(text, true);
+            let error = !matches!(notice, prefs::Notice::ReadBudgetPending);
+            self.0.session.notify(text, error);
         }
         self.0.logic(ctx);
+        // A command that has ended stays noted while what it started runs in the background.
+        running::settle(&self.1, self.0.work_under_way());
         #[cfg(target_os = "macos")]
         self.menus(ctx);
         if self.0.quit_requested {
@@ -446,7 +746,7 @@ impl eframe::App for App {
                         press(&mut raw_input.events, k);
                     }
                 }
-                // Undo and Redo as when typed: a focused text field or ModelBuilder's canvas takes
+                // Undo and Redo as when typed: a focused text field or Model Designer's canvas takes
                 // the Mac's key, the keymap the key it gives them; with none, the command runs.
                 menu::Action::Keys { command, .. } => {
                     let own = ctx.text_edit_focused() || (self.0.mb.shown() && !ctx.egui_wants_keyboard_input());
@@ -465,12 +765,12 @@ impl eframe::App for App {
     fn on_exit(&mut self) {
         self.0.end_exports();
         self.0.end_autosave();
+        // Settings left to save while another copy of RustGIS saved its own: tried once more,
+        // waiting a little for it within one deadline (closing isn't the path that must answer at
+        // once); what still isn't saved is logged with why and said in the session.
+        self.0.save_prefs_at_exit(std::time::Duration::from_millis(1500));
         // Session plugins' programs end with the app, with what they started.
         rustgis_engine::plugins::session::stop_all();
-        // The installer starts before the marker goes, so a RustGIS started meanwhile finds this
-        // one still running.
-        #[cfg(windows)]
-        run_installer(&self.0);
         running::close(&self.1);
     }
 }
@@ -526,11 +826,20 @@ impl App {
     }
 }
 
+/// Chooses the interface language before anything on this thread speaks: opening the autosave
+/// store (and saying why it couldn't) comes before `with_services` reads the rest.
+fn choose_startup_language(app: &mut RustGisApp, saved: Option<String>) {
+    if let Some(language) = saved {
+        app.ui.language = language;
+    }
+    rustgis_ui_egui::i18n::set_current(app.chosen_lang());
+}
+
 /// This run's recovery folder, `recovery` in the app-data folder `data` (see
 /// `docs/installation.md`), or why there is none: the app then starts without autosave and says so.
 fn recovery_store(data: Option<std::path::PathBuf>) -> Result<Box<dyn rustgis_ui_egui::RecoveryStore>, String> {
     let dir = data.ok_or("this computer has no folder for RustGIS's app data")?.join("recovery");
-    let store = rustgis_ui_egui::FolderStore::open(&dir)?;
+    let store = rustgis_ui_egui::FolderStore::open_desktop(&dir)?;
     Ok(Box::new(store))
 }
 
@@ -539,7 +848,10 @@ fn recovery_store(data: Option<std::path::PathBuf>) -> Result<Box<dyn rustgis_ui
 fn open_files(app: &mut RustGisApp, files: &[&String]) -> Vec<String> {
     let mut errors = Vec::new();
     for f in files {
-        if let Err(e) = app.run(rustgis_engine::project::open_command(f), json!({"path": f})) {
+        // Typed in a shell (or given by the system as a full path): read from its working folder,
+        // not from the folder of a project named before it (#3390).
+        let path = rustgis_engine::cmd::given_paths::from_working_folder(f);
+        if let Err(e) = app.run(rustgis_engine::project::open_command(f), json!({"path": path})) {
             errors.push(format!("{f}: {e}"));
         }
     }
@@ -573,43 +885,113 @@ fn backends(flag: Option<&str>, env: Option<&str>, windows: bool) -> wgpu::Backe
     chosen.unwrap_or(if windows { wgpu::Backends::DX12 | wgpu::Backends::GL } else { wgpu::Backends::PRIMARY | wgpu::Backends::GL })
 }
 
-/// Help › Check for Updates › Install and Restart: the downloaded, checked installer runs as
-/// RustGIS closes, silently, and opens RustGIS again when done (#1290). It waits for this
-/// process to end before replacing its files (`packaging/windows/rustgis.nsi`).
-///
-/// Nothing can be shown here, as RustGIS closes: the next start says whether the update arrived
-/// (`UpdateState::last_install_notice`), a failure to run the installer included.
-#[cfg(windows)]
-fn run_installer(app: &RustGisApp) {
-    use std::os::windows::process::CommandExt;
-    let Some(i) = app.update.installer_at_exit() else { return };
-    // NSIS reads `/D=` last and unquoted, spaces and all: raw, not quoted as an argument.
-    match std::process::Command::new(&i.installer).args(&i.args).raw_arg(&i.folder).spawn() {
-        Ok(_) => log::info!("running {} to update RustGIS", i.installer.display()),
-        Err(e) => log::warn!("could not run the installer {} ({e}): RustGIS stays as it is", i.installer.display()),
+/// Whether the app draws its own caption in place of the system's (Windows and Linux): on unless
+/// `RUSTGIS_UNIFIED_TITLEBAR=0`, which returns to the system title bar for support and roll-out.
+#[cfg(any(target_os = "windows", target_os = "linux"))]
+fn unified_titlebar() -> bool {
+    std::env::var("RUSTGIS_UNIFIED_TITLEBAR").map(|v| v != "0").unwrap_or(true)
+}
+
+/// A Jingjiwei mwv206 (JM72 series) has no Vulkan and its GL presentation freezes after the
+/// first frame under wgpu; the installer leaves a marker on such machines and the run restarts
+/// itself once with Mesa's software rendering, which draws correctly (the marker check keeps the
+/// re-exec from looping). design/景嘉威7201显卡适配/ has the analysis.
+#[cfg(target_os = "linux")]
+fn restart_on_software_render_for_mwv206() {
+    const MARKER: &str = "/etc/rustgis/gpu-env-mwv206";
+    if !std::path::Path::new(MARKER).exists() || std::env::var_os("LIBGL_ALWAYS_SOFTWARE").is_some() {
+        return;
+    }
+    use std::os::unix::process::CommandExt;
+    let exe = std::env::current_exe().unwrap_or_else(|_| std::path::PathBuf::from("rustgis"));
+    let err = std::process::Command::new("/usr/bin/env").arg("LIBGL_ALWAYS_SOFTWARE=1").arg(exe).args(std::env::args_os().skip(1)).exec();
+    eprintln!("rustgis: 软渲染重启失败 ({err})；继续以硬件路径运行（景嘉微显卡可能首帧后冻结）");
+}
+
+/// The log on standard error, when `RUSTGIS_LOG` asks for it. The desktop installs no logger
+/// otherwise, so every `log` line — wgpu's (which graphics adapter a window landed on, why a
+/// surface couldn't be made) and this app's own — went nowhere, and a machine whose graphics
+/// froze or crashed left nothing to read. With the variable set, run the app from a terminal, or
+/// redirect its errors: `RUSTGIS_LOG=debug rustgis 2> rustgis.log`.
+mod glog {
+    /// The most that is written: `RUSTGIS_LOG`'s level by name (`error`, `warn`, `info`, `debug`,
+    /// `trace`, `off`); any other non-empty value means `debug`. None when the variable is unset
+    /// or empty, which leaves the log off, as it was.
+    pub fn level(value: Option<&str>) -> Option<log::LevelFilter> {
+        let value = value.map(str::trim).filter(|v| !v.is_empty())?;
+        Some(match value.to_ascii_lowercase().as_str() {
+            "off" => log::LevelFilter::Off,
+            "error" => log::LevelFilter::Error,
+            "warn" => log::LevelFilter::Warn,
+            "info" => log::LevelFilter::Info,
+            "trace" => log::LevelFilter::Trace,
+            _ => log::LevelFilter::Debug,
+        })
+    }
+
+    /// Writes each line as seconds since the start, the level, the module and the message.
+    pub fn install() {
+        let Some(level) = level(std::env::var("RUSTGIS_LOG").ok().as_deref()) else { return };
+        struct Stderr {
+            level: log::LevelFilter,
+            start: std::time::Instant,
+        }
+        impl log::Log for Stderr {
+            fn enabled(&self, metadata: &log::Metadata) -> bool {
+                metadata.level() <= self.level
+            }
+
+            fn log(&self, record: &log::Record) {
+                if self.enabled(record.metadata()) {
+                    eprintln!("[{:8.3} {:5} {}] {}", self.start.elapsed().as_secs_f32(), record.level(), record.target(), record.args());
+                }
+            }
+
+            fn flush(&self) {}
+        }
+        if log::set_boxed_logger(Box::new(Stderr { level, start: std::time::Instant::now() })).is_ok() {
+            log::set_max_level(level);
+        }
     }
 }
 
 /// Run the desktop event loop, retaining native document callbacks and the crash marker until exit.
 fn main() -> eframe::Result {
+    // The log first, before the gate's window makes the first wgpu instance.
+    glog::install();
     let args: Vec<String> = std::env::args().skip(1).collect();
     if args.iter().any(|a| a == "--version" || a == "-V") {
         println!("rustgis {}", env!("CARGO_PKG_VERSION"));
         return Ok(());
     }
+    // The graphics backends the whole process opens with, decided once and before either window
+    // is made: `--backend`, else `WGPU_BACKEND`, else the platform's default (no Vulkan on
+    // Windows: #470).
+    let gpu = backends(flag(&args, "--backend"), std::env::var("WGPU_BACKEND").ok().as_deref(), cfg!(windows));
+    // A Jingjiwei mwv206 machine (marked by the installer) restarts on software rendering: this
+    // must happen before any EGL/GPU initialization, the gate's window included — it is the first
+    // wgpu instance in the process, and its card would freeze it the same — which is why it re-execs.
+    #[cfg(target_os = "linux")]
+    restart_on_software_render_for_mwv206();
+    // The offline gate, before anything a window could load (the spec's §9): an open trial or
+    // an activation lets on; otherwise the gate window waits for 先试用 or the code, and a
+    // closed gate quits the app.
+    gate::enforce(gpu);
     // Datum grids: RustGIS's own folder, then those PROJ uses on this computer (#2032 A4).
     rustgis_engine::data::raster::crs::use_grid_folders();
     // What an earlier session left, before this one can write a new log.
     let crashed = crash::take_previous(prefs::dir());
     // Whether it closed cleanly: if not, the Start With project isn't opened (it may be what
     // crashed, and reopening it on every launch would leave no way into Settings).
-    let (marker, unclean) = running::start(prefs::dir().as_deref());
+    let (marker, unclean, last_command) = running::start(prefs::dir().as_deref());
     crash::install(prefs::dir());
+    // Every panic an incident with a reference, which the crash log above names and a caught bug's
+    // message gives (installed after it, so it runs first).
+    rustgis_engine::data::incident::install();
     // Finder can supply documents before eframe creates the app. Keep the native target alive
     // through run_native and attach its wakeup when the app's egui context becomes available.
     #[cfg(target_os = "macos")]
     let (_documents, document_inbox) = macos_documents::Registration::install().map_err(|e| eframe::Error::AppCreation(e.into()))?;
-    let backend = flag(&args, "--backend");
     // Options and the value after `--backend` aren't files.
     let files: Vec<&String> = args
         .iter()
@@ -619,8 +1001,12 @@ fn main() -> eframe::Result {
         .collect();
     // Installed plugins, before the first session lists commands and tools.
     let plugin_errors = rustgis_engine::cmd::plugins::load_installed();
-    let mut app = if args.iter().any(|a| a == "--sample") || files.is_empty() {
+    let mut app = if args.iter().any(|a| a == "--sample") {
         RustGisApp::with_sample()
+    } else if files.is_empty() {
+        // A plain launch opens the distribution's own map: the bundled standard map over the
+        // ocean, when the installation carries it, the sample otherwise.
+        RustGisApp::with_startup_default()
     } else {
         RustGisApp::new(Session::new(Project::default()))
     };
@@ -633,7 +1019,10 @@ fn main() -> eframe::Result {
     // Autosave, in a recovery folder only the copy holding the run marker uses: a second copy
     // running alongside would offer, or overwrite, the first one's unsaved work.
     // Without the marker to itself, a run can't tell whether another copy uses the folder: it
-    // doesn't autosave, and says why.
+    // doesn't autosave, and says why, in the user's language: the store opens before
+    // `with_services` reads the preference, so choose it first.
+    let startup_language = services.load_pref.as_ref().and_then(|load| load("language"));
+    choose_startup_language(&mut app, startup_language);
     let no_autosave = match &marker {
         Ok(m) if m.locked() => match recovery_store(rustgis_engine::data::dirs::app_data_dir()) {
             Ok(store) => {
@@ -645,17 +1034,27 @@ fn main() -> eframe::Result {
         Ok(_) => Some("the settings folder can't lock files, so a second copy of RustGIS couldn't be told apart".into()),
         Err(no) => Some(no.why.clone()),
     };
-    // The keys the macOS menu bar keeps, before the stored shortcuts load: the keymap leaves them
-    // out and the shortcut editor refuses them.
+    // The macOS menu's keys, before stored shortcuts load: consumed keys stay out of the keymap;
+    // a forwarded key may keep its own command, and the editor refuses other commands on it.
     #[cfg(target_os = "macos")]
     let app = {
         let mut app = app;
         app.ui.reserved_shortcuts = menu::reserved();
+        app.ui.forwarded_shortcuts = menu::forwarded();
         app
     };
     let mut app = app.with_services(services);
+    // The marker, shared from here: what runs is noted in it, start-up commands (a project or file
+    // opened) included, so a run that ends without closing says what it was doing.
+    // Without a marker an unclean exit isn't noticed, so the report can't say the last run closed.
+    let tracked = marker.is_ok();
+    let marker: running::Shared = std::sync::Arc::new(std::sync::Mutex::new(marker.ok()));
+    let crumbs = marker.clone();
+    app.session.on_run = Some(Box::new(move |run| running::note(&crumbs, run)));
     // Add Data and Load All read on a thread of their own, so a large file doesn't hold the window.
     app.reads_off_frame = true;
+    // A development build warns of whatever still holds the window past 100 ms, naming it.
+    app.watch_interface_thread();
     // Linked local files changed by another program are reported, with Reload Data (#1477).
     app.watch_files = true;
     // Settings › Start-up; `--sample` still opens the sample.
@@ -663,14 +1062,15 @@ fn main() -> eframe::Result {
     if let Err(e) = app.start(&rustgis_ui_egui::Start { blank, after_crash: unclean, ..Default::default() }) {
         log::warn!("start-up: {e}");
     }
-    if let Some(log) = crashed {
+    if crashed.is_some() || unclean {
         // Notices are shown as written: translate this one now that the language is known.
         rustgis_ui_egui::i18n::set_current(app.chosen_lang());
-        let text = rustgis_ui_egui::i18n::fmt(
-            "RustGIS ran into an internal error last time. The details are in {path}; please attach them to a bug report.",
-            &[("path", &log.display().to_string())],
-        );
-        app.session.notify(text, true);
+        let notice = last_run_notice(&app, crashed.as_deref(), unclean, last_command.as_ref());
+        // Kept for Report a Problem too: Messages may have let it go by then.
+        app.last_run = rustgis_engine::problem_report::LastRun::Left(notice.clone());
+        app.session.notify(notice, true);
+    } else if tracked {
+        app.last_run = rustgis_engine::problem_report::LastRun::Closed;
     }
     if let Some(e) = no_autosave {
         log::warn!("no autosave: {e}");
@@ -682,25 +1082,13 @@ fn main() -> eframe::Result {
         log::warn!("{e}");
         app.session.notify(e, true);
     }
-    // Help › Check for Updates' Install and Restart, last time: did the update arrive? Not asked
-    // by a second copy, started while the first is still open: it would take the note of an
-    // update that hasn't run yet. A settings folder that can't lock, or can't be written, can't
-    // tell a second copy apart, and is asked anyway: a note the installer may still be at work on
-    // is left alone, and asked about again once it can't be, and the notice isn't put off for good.
-    if !marker.as_ref().is_err_and(|no| no.other_copy)
-        && let Some((text, error)) = {
-            rustgis_ui_egui::i18n::set_current(app.chosen_lang());
-            app.update.last_install_notice()
-        }
-    {
-        app.session.notify(text, error);
-    }
     for e in open_files(&mut app, &files) {
         eprintln!("rustgis: {e}");
     }
     app.session.mark_saved();
+    app.start_recovery_journal();
     let mut viewport = egui::ViewportBuilder::default()
-        .with_title("RustGIS")
+        .with_title("PandaGIS")
         .with_app_id("org.rustgis.RustGIS")
         .with_inner_size([1480.0, 920.0])
         .with_min_inner_size([900.0, 560.0])
@@ -721,11 +1109,18 @@ fn main() -> eframe::Result {
     if let Some((size, rgba)) = rustgis_engine::render::logo::rgba(256) {
         viewport = viewport.with_icon(egui::IconData { rgba, width: size, height: size });
     }
-    let mut wgpu_options = eframe::WgpuConfiguration::default();
-    if let eframe::egui_wgpu::WgpuSetup::CreateNew(setup) = &mut wgpu_options.wgpu_setup {
-        let env = std::env::var("WGPU_BACKEND").ok();
-        setup.instance_descriptor.backends = backends(backend, env.as_deref(), cfg!(windows));
+    // Windows and Linux: the app draws its own caption (the 34pt header *is* the title bar; see
+    // chrome::TitlebarMetrics), so the system frame goes. On Windows the shadow and rounded
+    // corners come from DWM — an undecorated but resizable window keeps WS_THICKFRAME, so Win11
+    // still rounds it; a Linux window manager draws no frame or shadow for an undecorated window
+    // (UKUI's windows are square), and resizing is the app's own border (titlebar_unified).
+    // `RUSTGIS_UNIFIED_TITLEBAR=0` returns to the system title bar, for support and roll-out.
+    #[cfg(any(target_os = "windows", target_os = "linux"))]
+    {
+        viewport = viewport.with_decorations(!unified_titlebar());
     }
+    // The gate window's own configuration: both windows open with the one policy.
+    let wgpu_options = gate::wgpu_configuration(gpu);
     #[cfg_attr(not(target_os = "macos"), expect(unused_mut, reason = "only macOS sets its own menu bar"))]
     let mut options = eframe::NativeOptions { viewport, wgpu_options, ..Default::default() };
     // macOS: the app's own menu bar (menu.rs) in place of winit's minimal one.
@@ -736,7 +1131,6 @@ fn main() -> eframe::Result {
             builder.with_default_menu(false);
         }));
     }
-    let marker: running::Shared = std::sync::Arc::new(std::sync::Mutex::new(marker.ok()));
     let held = marker.clone();
     let menus = Menus::default();
     let result = eframe::run_native(
@@ -765,8 +1159,110 @@ fn main() -> eframe::Result {
 #[expect(clippy::disallowed_methods, reason = "a thread the system refuses fails the test, as it should")]
 #[cfg(test)]
 mod tests {
-    use super::{backends, crash, flag, prefs, running};
+    use super::{backends, crash, flag, glog, prefs, running};
     use eframe::wgpu::Backends;
+
+    #[test]
+    fn the_log_is_off_until_it_is_asked_for() {
+        use log::LevelFilter as L;
+        assert_eq!(glog::level(None), None);
+        assert_eq!(glog::level(Some("")), None);
+        assert_eq!(glog::level(Some("  ")), None);
+        assert_eq!(glog::level(Some("warn")), Some(L::Warn));
+        assert_eq!(glog::level(Some(" TRACE ")), Some(L::Trace));
+        assert_eq!(glog::level(Some("1")), Some(L::Debug));
+        assert_eq!(glog::level(Some("off")), Some(L::Off));
+    }
+
+    /// The autosave store opens before `with_services` reads the preference: the startup choice
+    /// must already be the saved one. The worker's use of the language it is given is covered by
+    /// `rustgis_ui_egui::autosave::tests::the_worker_follows_a_language_change`; this test keeps
+    /// the order that matters here, which a store opened in a test would not exercise.
+    ///
+    /// This distribution ships English and Simplified Chinese, so the saved language is Chinese:
+    /// a test binary starts in English, and only the saved preference turns it.
+    #[test]
+    fn the_startup_language_is_the_saved_one() {
+        const CHILD: &str = "RUSTGIS_TEST_STARTUP_LANGUAGE";
+        if std::env::var_os(CHILD).is_some() {
+            let dir = prefs::dir().unwrap();
+            std::fs::create_dir_all(&dir).unwrap();
+            std::fs::write(dir.join(rustgis_engine::prefs::FILE), r#"{"language":"zh"}"#).unwrap();
+            let services = prefs::services();
+            let saved = services.load_pref.as_ref().and_then(|load| load("language"));
+            let mut app = super::RustGisApp::with_sample();
+            super::choose_startup_language(&mut app, saved);
+            assert_eq!(app.ui.language, "zh", "the preference read is the one chosen");
+            assert_eq!(rustgis_ui_egui::i18n::current().code(), "zh");
+            return;
+        }
+        let dir = std::env::temp_dir().join(format!("rustgis-startup-language-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let _cleanup = TempDir(dir.clone());
+        let result = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "tests::the_startup_language_is_the_saved_one"])
+            .env("RUSTGIS_CONFIG_DIR", &dir)
+            .env("RUSTGIS_APP_DATA_DIR", &dir)
+            .env(CHILD, "1")
+            .output()
+            .unwrap();
+        let out = String::from_utf8_lossy(&result.stdout);
+        assert!(result.status.success() && out.contains("1 passed"), "{out}");
+    }
+
+    #[test]
+    fn malformed_preferences_keep_assistant_access_at_ask() {
+        use rustgis_assistant::AssistantAccess;
+        use rustgis_ui_egui::assistant;
+
+        // A child owns the preferences directory and the process-wide recovery state.
+        const CASE: &str = "RUSTGIS_TEST_MALFORMED_ASSISTANT_PREFS";
+        if let Ok(case) = std::env::var(CASE) {
+            let file = prefs::dir().unwrap().join(rustgis_engine::prefs::FILE);
+            let ctx = egui::Context::default();
+            let access = || {
+                let mut app = super::RustGisApp::new(rustgis_engine::Session::new(rustgis_engine::Project::default()));
+                app.services = prefs::services();
+                assistant::open(&mut app, &ctx);
+                assistant::access(&app)
+            };
+            assert_eq!(access(), AssistantAccess::ProjectFolder, "a missing file gets the desktop default");
+            std::fs::write(&file, r#"{"assistant_access":"ask"}"#).unwrap();
+            assert_eq!(access(), AssistantAccess::Ask);
+            std::fs::write(&file, r#"{"assistant_access":false}"#).unwrap();
+            assert_eq!(access(), AssistantAccess::Ask, "an invalid access value cannot widen access");
+            let services = prefs::services();
+            assert_eq!(services.load_pref.as_ref().unwrap()("assistant_access"), None);
+            std::fs::write(&file, r#"{"assistant_access":"ask""#).unwrap();
+            if case == "read-first" {
+                assert_eq!(access(), AssistantAccess::Ask, "a malformed file cannot widen access");
+            }
+            // Saved as the window saves it, which says what a save came to through `saved`.
+            services.save_pref.as_ref().unwrap()("theme", "light");
+            assert!(file.with_extension("json.bad").is_file());
+            assert_eq!(access(), AssistantAccess::Ask, "recovery cannot widen access");
+            std::fs::write(&file, r#"{"assistant_access":"project"}"#).unwrap();
+            assert_eq!(access(), AssistantAccess::ProjectFolder, "a saved choice is still respected");
+            return;
+        }
+
+        for case in ["read-first", "save-first"] {
+            let dir = std::env::temp_dir().join(format!("rustgis-assistant-prefs-{case}-{}", std::process::id()));
+            std::fs::create_dir(&dir).unwrap();
+            let _cleanup = TempDir(dir.clone());
+            let result = std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", "tests::malformed_preferences_keep_assistant_access_at_ask"])
+                .env("RUSTGIS_CONFIG_DIR", &dir)
+                .env("RUSTGIS_APP_DATA_DIR", &dir)
+                .env(CASE, case)
+                .output()
+                .unwrap();
+            let out = String::from_utf8_lossy(&result.stdout);
+            // A name that stops matching would run nothing and still exit cleanly.
+            assert!(result.status.success() && out.contains("1 passed"), "{case}: {out}");
+        }
+    }
 
     /// The UI handoff reports each loss kind once, with counts, and stays quiet for clean input.
     #[test]
@@ -851,27 +1347,68 @@ mod tests {
     }
 
     #[test]
+    fn a_run_that_did_not_close_says_the_command_it_was_running() {
+        let dir = std::env::temp_dir().join(format!("rustgis-running-crumb-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let _cleanup = TempDir(dir.clone());
+        let (first, _, _) = running::start(Some(&dir));
+        let mut first = first.unwrap();
+        let run = rustgis_engine::data::diagnostics::Run {
+            id: 1,
+            command: "gp.run".into(),
+            before: 0,
+            after: None,
+            target: Some("Parcels\tcounty".into()),
+        };
+        first.note(Some(&run), 1_700_000_000);
+        // It ends without closing, in the middle of the command.
+        drop(first);
+        let (second, unclean, crumb) = running::start(Some(&dir));
+        assert!(unclean);
+        assert_eq!(crumb, Some(running::Breadcrumb { command: "gp.run".into(), target: Some("Parcels county".into()), at: 1_700_000_000 }));
+        // A command that ended stays noted while what it started runs on; once that is done,
+        // there is nothing to say, and a clean close says nothing at all.
+        let mut second = second.unwrap();
+        second.note(Some(&run), 1_700_000_000);
+        second.note(None, 0);
+        second.settle(true);
+        drop(second);
+        let (second, unclean, crumb) = running::start(Some(&dir));
+        assert!(unclean && crumb.is_some_and(|c| c.command == "gp.run"), "kept while work runs on");
+        let mut second = second.unwrap();
+        second.note(Some(&run), 1_700_000_000);
+        second.note(None, 0);
+        second.settle(false);
+        drop(second);
+        let (third, unclean, crumb) = running::start(Some(&dir));
+        assert!(unclean && crumb.is_none());
+        third.unwrap().close();
+        let (_, unclean, crumb) = running::start(Some(&dir));
+        assert!(!unclean && crumb.is_none());
+    }
+
+    #[test]
     fn a_run_that_did_not_close_is_noticed_once() {
         let dir = std::env::temp_dir().join(format!("rustgis-running-test-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         // Removed however the test ends (declared first, so dropped after the markers).
         let _cleanup = TempDir(dir.clone());
-        let (first, unclean) = running::start(Some(&dir));
+        let (first, unclean, _) = running::start(Some(&dir));
         assert!(first.is_ok() && !unclean, "a first run");
         // Held alone: autosave may use the recovery folder.
         assert!(first.as_ref().is_ok_and(running::Marker::locked));
         // Another copy running alongside can't take it, and doesn't count as a crash.
-        let (second, unclean) = running::start(Some(&dir));
+        let (second, unclean, _) = running::start(Some(&dir));
         // It says why, which the app shows as it starts without autosave.
-        assert!(second.as_ref().err().is_some_and(|no| no.other_copy && no.why.contains("another copy")) && !unclean);
+        assert!(second.as_ref().err().is_some_and(|no| no.why.contains("another copy")) && !unclean);
         // A folder that can't be written isn't another copy.
-        assert!(running::start(None).0.err().is_some_and(|no| !no.other_copy));
+        assert!(running::start(None).0.err().is_some_and(|no| no.why.contains("no settings folder")));
         // This run ends without closing (a crash): the next one notices, once it closes cleanly.
         drop(first);
-        let (after_crash, unclean) = running::start(Some(&dir));
+        let (after_crash, unclean, _) = running::start(Some(&dir));
         assert!(unclean);
         after_crash.unwrap().close();
-        let (next, unclean) = running::start(Some(&dir));
+        let (next, unclean, _) = running::start(Some(&dir));
         assert!(!unclean);
         drop(next);
     }
@@ -916,6 +1453,93 @@ mod tests {
         assert!(blocked.contains("recovery"), "{blocked}");
         assert!(super::recovery_store(None).err().unwrap().contains("app data"));
         assert!(super::recovery_store(Some(dir.join("fresh"))).is_ok());
+    }
+
+    /// Settings dropped in one retry, as another copy saved them since, are said once with a count.
+    #[test]
+    fn dropped_settings_are_said_with_a_count() {
+        assert!(prefs::text(&prefs::Notice::Overtaken(1)).starts_with("1 setting changed here wasn't saved"));
+        assert!(prefs::text(&prefs::Notice::Overtaken(3)).starts_with("3 settings changed here weren't saved"));
+    }
+
+    /// A save without the lock says why, and that any setting can be written over.
+    #[test]
+    fn a_save_without_the_lock_says_why() {
+        let text = prefs::text(&prefs::Notice::Unlocked("couldn't open prefs.json.lock".into()));
+        assert!(text.contains("couldn't open prefs.json.lock") && text.contains("saved settings, data sources included"), "{text}");
+    }
+
+    #[test]
+    fn a_busy_read_budget_save_announces_the_pending_retry() {
+        // Isolate the config directory and process-wide notices from other tests.
+        const CHILD: &str = "RUSTGIS_TEST_BUSY_READ_BUDGET_SAVE";
+        if std::env::var_os(CHILD).is_some() {
+            let file = prefs::dir().unwrap().join(rustgis_engine::prefs::FILE);
+            let old = r#"{"whole_read_budget":"v1:256"}"#;
+            std::fs::write(&file, old).unwrap();
+            let lock = std::fs::File::create(file.with_extension("json.lock")).unwrap();
+            lock.try_lock().unwrap();
+            let mut app =
+                super::RustGisApp::new(rustgis_engine::Session::new(rustgis_engine::Project::default())).with_services(prefs::services());
+            app.run("ui.readBudget", serde_json::json!({"mib": 512})).unwrap();
+            assert_eq!(prefs::take_notices(), [prefs::Notice::ReadBudgetPending]);
+            assert_eq!(std::fs::read_to_string(&file).unwrap(), old);
+            drop(lock);
+
+            assert!(prefs::retry_saves(std::time::Duration::ZERO).is_none());
+            assert_eq!(rustgis_engine::prefs::read().unwrap()[rustgis_engine::READ_BUDGET_KEY], "v1:512");
+            assert!(prefs::take_notices().is_empty(), "a successful retry stays quiet");
+            return;
+        }
+
+        let dir = std::env::temp_dir().join(format!("rustgis-busy-budget-{}", std::process::id()));
+        std::fs::create_dir(&dir).unwrap();
+        let _cleanup = TempDir(dir.clone());
+        let result = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "tests::a_busy_read_budget_save_announces_the_pending_retry"])
+            .env("RUSTGIS_CONFIG_DIR", &dir)
+            .env(CHILD, "1")
+            .output()
+            .unwrap();
+        let out = String::from_utf8_lossy(&result.stdout);
+        assert!(result.status.success() && out.contains("1 passed"), "{out}");
+    }
+
+    #[test]
+    fn an_unchanged_read_budget_save_rearms_the_refusal_notice() {
+        const CHILD: &str = "RUSTGIS_TEST_DESKTOP_READ_BUDGET_REFUSAL";
+        if std::env::var_os(CHILD).is_some() {
+            let file = prefs::dir().unwrap().join(rustgis_engine::prefs::FILE);
+            let save = prefs::services().save_pref.unwrap();
+            let newer = r#"{"whole_read_budget":"v2:adaptive"}"#;
+            let refuse = || {
+                std::fs::write(&file, newer).unwrap();
+                save(rustgis_engine::READ_BUDGET_KEY, "v1:512");
+                assert_eq!(std::fs::read_to_string(&file).unwrap(), newer);
+                let said = prefs::take_notices();
+                assert!(matches!(&said[..], [prefs::Notice::NotSaved(error)] if error.contains("newer RustGIS")), "{said:?}");
+            };
+            refuse();
+            let already_saved = r#"{"whole_read_budget": "v1:512"}"#;
+            std::fs::write(&file, already_saved).unwrap();
+            save(rustgis_engine::READ_BUDGET_KEY, "v1:512");
+            assert!(prefs::take_notices().is_empty());
+            assert_eq!(std::fs::read_to_string(&file).unwrap(), already_saved);
+            refuse();
+            return;
+        }
+
+        let dir = std::env::temp_dir().join(format!("rustgis-budget-refusal-{}", std::process::id()));
+        std::fs::create_dir(&dir).unwrap();
+        let _cleanup = TempDir(dir.clone());
+        let result = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "tests::an_unchanged_read_budget_save_rearms_the_refusal_notice"])
+            .env("RUSTGIS_CONFIG_DIR", &dir)
+            .env(CHILD, "1")
+            .output()
+            .unwrap();
+        let out = String::from_utf8_lossy(&result.stdout);
+        assert!(result.status.success() && out.contains("1 passed"), "{out}");
     }
 
     #[test]

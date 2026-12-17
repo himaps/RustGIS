@@ -7,11 +7,14 @@ use rustgis_map::{Basemap, Bookmark, Map, Projection};
 use serde_json::{Value, json};
 
 use super::{f, ps};
-use crate::{CmdResult, CommandSpec as C, Session};
+use crate::{CmdResult, CommandSpec as C, OnACopy, Session};
 
 pub fn commands() -> Vec<C> {
     vec![
-        C::new("map.zoomFull", "Full Extent", "Home › Navigate", zoom_full).roles(&[]).effects(crate::policy::Effects::NONE).view(),
+        C::new("map.zoomFull", "Full Extent", "Home › Navigate", zoom_full).roles(&[]).effects(crate::policy::Effects::NONE).view()
+            // A layer read in place measures the features its definition query shows.
+            // It takes no params: the layers are those the map shows.
+            .read_ahead("Full Extent", true, |s, _, _| Ok(super::shown::ahead(s, "map.zoomFull", &Value::Null).into())),
         C::new("map.zoomIn", "Fixed Zoom In", "Home › Navigate", |s, _| zoom(s, 2.0)).roles(&[]).effects(crate::policy::Effects::NONE).view().key("Mod+="),
         C::new("map.zoomOut", "Fixed Zoom Out", "Home › Navigate", |s, _| zoom(s, 0.5)).roles(&[]).effects(crate::policy::Effects::NONE).view().key("Mod+-"),
         C::new("map.prevExtent", "Previous Extent", "Home › Navigate", |s, _| {
@@ -77,9 +80,9 @@ pub fn commands() -> Vec<C> {
         .view()
         .params(r#"{"scale": number}"#),
         C::new("map.basemap", "Basemap", "Home › Add", basemap).roles(&[]).effects(crate::policy::Effects::NONE)
-            .params(r##"{"name": "paper"|"midnight"|"ocean"|"atlas"|"blank", "keepTiles"?: bool (keeps the web tile basemaps over it), "color"?: "#RRGGBB" (blank: the paper's colour, drawn where a blank map draws white, the tilted view's sky included; null or #FFFFFF: white; default: as it was. Another basemap takes the paper off and keeps its own colours; a color given with it is said as a warning)}"##),
+            .params(r##"{"name": "paper"|"midnight"|"ocean"|"atlas"|"blank" (or "none"), "keepTiles"?: bool (keeps the web tile basemaps over it), "color"?: "#RRGGBB" (blank: the paper's colour, drawn where a blank map draws white, the tilted view's sky included; null: reset to default paper; default: as it was. Another basemap takes the paper off and keeps its own colours; a color given with it is said as a warning)}"##),
         C::new("map.graticule", "Graticule", "View › Display", graticule).roles(&[]).effects(crate::policy::Effects::NONE)
-        .params(r##"{"on"?: bool (toggles when omitted, on when a type or crs is given, kept as it is when only onTop or color is given), "type"?: "degrees"|"measured"|"utm"|"mgrs", "crs"?: a projected system for the measured grid (EPSG:2056, WKT or a PROJ string; "" or null: the map's own when projected, else the UTM zone at the view's centre), "onTop"?: bool (the lines over the layers, under the labels; false or null: with the basemap, under the layers), "color"?: "#RRGGBB"|"#RRGGBBAA" ("" or null: the basemap's)}"##),
+        .params(r##"{"on"?: bool (toggles when omitted, on when a type, crs or style is given, kept as it is when only onTop or color is given), "type"?: "degrees"|"measured"|"utm"|"mgrs", "crs"?: a projected system for the measured grid (EPSG:2056, WKT or a PROJ string; "" or null: the map's own when projected, else the UTM zone at the view's centre), "onTop"?: bool (the lines over the layers, under the labels; false or null: with the basemap, under the layers), "color"?: "#RRGGBB"|"#RRGGBBAA" ("" or null: the basemap's), "step"?: degrees between the degrees graticule's lines (0 or null: one picked for the view), "width"?: points (0: the theme's), "labels"?: bool (latitude and longitude labels at the view's edges), "labelSize"?: points (0: the theme's), "labelColor"?: "#RRGGBB"|"#RRGGBBAA" ("" or null: the lines' color), "halo"?: bool (the labels' halo, default on), "format"?: "decimal"|"dms", "hemisphere"?: bool (112.5°W rather than -112.5°), "edges"?: "bottomLeft"|"all"|"bottomLeftRight"|"none"|"topBottomLeft" or a list such as "top,right" (style keys are the degrees graticule's; the other types step by their own algorithms)}"##),
         C::new("map.reloadWebLayers", "Reload Web Layers", "View › Display", |_, _| {
             // The map view draws again when the tile cache's generation moves.
             crate::render::rustgis_tiles::cache::clear();
@@ -95,6 +98,7 @@ pub fn commands() -> Vec<C> {
                 }
             }
             let m = s.map_mut();
+            let before = m.projection.code();
             let next = if given.is_empty() {
                 match ps(p, "type") {
                     Some(t) => Projection::from_code(t)?,
@@ -106,11 +110,18 @@ pub fn commands() -> Vec<C> {
             };
             m.set_projection(next);
             let out = json!({"projection": m.projection.code(), "label": m.projection.label()});
+            // Frames on this map now centred where its projection can't show the centre (a pole
+            // on Web Mercator) are drawn centred elsewhere: one counted notice for them all (#2684).
+            // Said only when the projection changed: setting it again changes no frame.
+            if out["projection"].as_str() != Some(before.as_str()) {
+                super::layout::say_unplaced_on_active_map(s);
+            }
             if s.auto_cache {
                 super::workspace::fill_cache(s);
             }
             Ok(out)
         }).roles(&[]).effects(crate::policy::Effects::NONE)
+            .on_a_copy(OnACopy::UnlessItTouchesFiles)
         .params(r#"{"type"?: "mercator"|"globe"|preset id (with parameters: "robinson +lon_0=150")|"EPSG:<code>"|"ESRI:<code>" (toggles the globe when omitted), "lon_0"?: degrees (a preset's central meridian), "lat_1"?, "lat_2"?: degrees (a conic preset's standard parallels; these apply to the map's own preset when type is omitted)}"#),
         C::new("map.projections", "Projections", "View › View", |_, _| {
             let mut v = vec![json!({"id": "mercator", "label": "Web Mercator"}), json!({"id": "globe", "label": "Globe"})];
@@ -179,7 +190,7 @@ pub fn commands() -> Vec<C> {
             Ok(Value::Null)
         }).inputs(bookmark_inputs).roles(&[]).effects(crate::policy::Effects::NONE)
         .params(r#"{"name": string, "to": index (0: first; past the end: last), "map"?: name}"#),
-        C::new("bookmark.save", "Export Bookmarks", "Home › Navigate › Bookmarks", |s, p| super::items::save_item(s, "bookmarks", p)).roles(&[]).effects(crate::policy::Effects::NONE.with(crate::policy::Effect::Files))
+        C::new("bookmark.save", "Export Bookmarks", "Home › Navigate › Bookmarks", |s, p| super::items::save_item(s, "bookmark.save", "bookmarks", p)).roles(&[]).effects(crate::policy::Effects::NONE.with(crate::policy::Effect::Files))
             .view()
             .params(r#"{"path": "*.rgisbookmarks"}"#),
         C::new("bookmark.import", "Import Bookmarks", "Home › Navigate › Bookmarks", import_bookmarks).roles(&[]).effects(crate::policy::Effects::NONE.with(crate::policy::Effect::Files))
@@ -215,7 +226,7 @@ pub fn commands() -> Vec<C> {
             }
             let i = required_map_at(s,p)?;
             let named = super::layout::maps_layouts_name(&s.project);
-            s.project.maps.remove(i);
+            let gone = s.project.maps.remove(i).name;
             // Deleting another map keeps the one in view (a map tab's close button).
             let active = s.project.active_map;
             if i < active {
@@ -226,6 +237,7 @@ pub fn commands() -> Vec<C> {
                 s.table_layer = None;
             }
             super::layout::say_map_texts(s, &named);
+            super::presentation::say_pages_without_their_map(s, super::presentation::PagesOf::Map(&gone));
             Ok(Value::Null)
         }).transition(unmodelled_transition).inputs(required_map_inputs).roles(&[]).effects(crate::policy::Effects::NONE)
         .params(r#"{"name": string}"#),
@@ -326,10 +338,56 @@ pub(crate) fn follow_renamed_map(s: &mut Session, old: &str, new: &str) {
     }
 }
 
+/// China, framed: the home view a map with no place of its own takes, centred on 106° E, 28° N
+/// and holding the mainland and the islands south of it.
+pub(crate) const CHINA_HOME: Extent = Extent::new(73.0, 2.5, 139.0, 53.5);
+
+/// The web-map zoom level (MapLibre's 512-pixel-tile count) the home view settles at, and the
+/// camera resolution that produces it at the view centre (`zoom = log2(τR / (512·merc))`).
+const HOME_ZOOM: f64 = 1.8;
+
+/// Sets the camera resolution so [`view_of`] reports exactly `level`, keeping the centre.
+fn set_zoom_level(map: &mut Map, level: f64) {
+    let Some((c, _)) = view_of(map) else { return };
+    let ground_per_unit = map.flat().ground_per_unit(map.camera.center);
+    let merc = std::f64::consts::TAU * rustgis_geom::MERCATOR_R / (512.0 * level.exp2());
+    let lat = c.y.clamp(-rustgis_geom::MAX_LAT, rustgis_geom::MAX_LAT).to_radians().cos().abs().max(1e-9);
+    map.camera.res = merc * lat / ground_per_unit;
+}
+
 fn zoom_full(s: &mut Session, _: &Value) -> CmdResult {
+    super::shown::measure(s, "map.zoomFull", &Value::Null)?;
     let ids = s.shown_layer_ids();
     if s.zoom_to_layers(&ids, rustgis_map::ExtentOf::Shown).is_none() {
-        s.zoom_to(&Extent::new(-170.0, -58.0, 180.0, 78.0));
+        // Layers shown that give no extent (a definition query that picks nothing, say): said, so
+        // the home view isn't taken for their extent. An empty map has nothing to say.
+        // Said only when the home view is shown: a view too small to zoom leaves the camera as it was.
+        if s.zoom_to(&CHINA_HOME) && !ids.is_empty() {
+            s.notify(
+                "Full Extent: the shown layers have nothing to zoom to (no feature or cell they draw), so the map shows the home view",
+                false,
+            );
+        }
+        set_zoom_level(s.map_mut(), HOME_ZOOM);
+        return Ok(Value::Null);
+    }
+    // Layers that cover the whole world (a basemap alone) frame no place: the home view instead.
+    // On a flat map the view's own extent says so. On the globe a full-world view is one
+    // hemisphere at best, so the view's extent never reaches 300° — the layers' longitude/latitude
+    // extent is read instead, which says world-covering in any projection.
+    let world_covering = if s.map().projection.is_globe() {
+        let m = s.map();
+        let union = ids
+            .iter()
+            .filter_map(|id| m.layer(*id))
+            .fold(rustgis_geom::Extent::EMPTY, |e, l| e.union(&l.extent_of(rustgis_map::ExtentOf::Shown)));
+        !union.is_empty() && union.width() >= 300.0
+    } else {
+        super::workspace::view_extent(s).width() >= 300.0
+    };
+    if world_covering {
+        s.zoom_to(&CHINA_HOME);
+        set_zoom_level(s.map_mut(), HOME_ZOOM);
     }
     Ok(Value::Null)
 }
@@ -1140,7 +1198,7 @@ pub(crate) fn go_to_view(
     pitch: Option<f64>,
 ) -> Result<(), String> {
     let m = s.map();
-    let flat = m.flat();
+    let flat = m.flat().unnoted();
     let lonlat = match center {
         Some(c) => c,
         None => flat.inverse(m.camera.center).ok_or("the view shows no part of the Earth")?,
@@ -1271,12 +1329,92 @@ fn graticule(s: &mut Session, p: &Value) -> CmdResult {
         }
         Some(other) => return Err(format!("crs must be a coordinate system (EPSG:2056, WKT or a PROJ string), or \"\", not {other}")),
     };
+    // The degrees graticule's interval, width and edge labels. Parsed before the map is held, so
+    // an ill-formed key refuses before anything changes.
+    use rustgis_map::graticule::{CoordFormat, GridEdges, MAX_LABEL_PT, MAX_STEP, MAX_WIDTH};
+    let mut style = s.map().graticule_style;
+    let mut restyled = false;
+    if let Some(v) = p.get("step") {
+        let step = match v {
+            Value::Null => 0.0,
+            v => v.as_f64().ok_or_else(|| format!("step must be degrees, not {v}"))?,
+        };
+        if !(0.0..=MAX_STEP).contains(&step) {
+            return Err(format!("step must be 0 (auto) or 0 to {MAX_STEP} degrees, not {step}"));
+        }
+        style.step = step;
+        restyled = true;
+    }
+    if let Some(v) = p.get("width") {
+        let width = match v {
+            Value::Null => 0.0,
+            v => v.as_f64().ok_or_else(|| format!("width must be points, not {v}"))?,
+        };
+        if !(0.0..=MAX_WIDTH).contains(&width) {
+            return Err(format!("width must be 0 (the theme's) or 0.1 to {MAX_WIDTH} points, not {width}"));
+        }
+        style.width = width;
+        restyled = true;
+    }
+    if let Some(v) = p.get("labelSize") {
+        let size = match v {
+            Value::Null => 0.0,
+            v => v.as_f64().ok_or_else(|| format!("labelSize must be points, not {v}"))?,
+        };
+        if !(0.0..=MAX_LABEL_PT).contains(&size) {
+            return Err(format!("labelSize must be 0 (the theme's) or 4 to {MAX_LABEL_PT} points, not {size}"));
+        }
+        style.label_size = size;
+        restyled = true;
+    }
+    if let Some(v) = p.get("labels") {
+        style.labels = super::bool_value(v).ok_or_else(|| format!("labels must be true or false, not {v}"))?;
+        restyled = true;
+    }
+    if let Some(v) = p.get("labelColor") {
+        style.label_color = match v {
+            Value::Null => None,
+            Value::String(c) if c.trim().is_empty() => None,
+            Value::String(c) => Some(
+                rustgis_map::Rgba::from_hex(c)
+                    .ok_or_else(|| format!("labelColor must be #RRGGBB or #RRGGBBAA (\"\" or null to follow the lines), not {v}"))?,
+            ),
+            other => return Err(format!("labelColor must be a color or \"\", not {other}")),
+        };
+        restyled = true;
+    }
+    if let Some(v) = p.get("halo") {
+        style.halo = super::bool_value(v).ok_or_else(|| format!("halo must be true or false, not {v}"))?;
+        restyled = true;
+    }
+    if let Some(v) = p.get("hemisphere") {
+        style.hemisphere = super::bool_value(v).ok_or_else(|| format!("hemisphere must be true or false, not {v}"))?;
+        restyled = true;
+    }
+    if let Some(v) = p.get("format") {
+        style.format = match v {
+            Value::Null => CoordFormat::Decimal,
+            Value::String(f) => CoordFormat::from_name(f).ok_or_else(|| format!("format must be \"decimal\" or \"dms\", not \"{f}\""))?,
+            other => return Err(format!("format must be \"decimal\" or \"dms\", not {other}")),
+        };
+        restyled = true;
+    }
+    if let Some(v) = p.get("edges") {
+        style.edges = match v {
+            Value::Null => GridEdges::default(),
+            Value::String(e) => GridEdges::from_name(e).ok_or_else(|| {
+                format!("edges must be one of bottomLeft, all, bottomLeftRight, none, topBottomLeft, or a list such as \"top,right\", not \"{e}\"")
+            })?,
+            other => return Err(format!("edges must be a name or a list of edges, not {other}")),
+        };
+        restyled = true;
+    }
     let m = s.map_mut();
     let kind_after = kind.unwrap_or(m.graticule_type);
     if matches!(crs, Some(Some(_))) && kind_after != GraticuleType::Measured {
         return Err(format!("crs is the measured grid's; the graticule is \"{}\" (give \"type\": \"measured\")", kind_after.code()));
     }
-    let set = kind.is_some() || crs.is_some();
+    let set = kind.is_some() || crs.is_some() || restyled;
     // Only the lines' place or color given: shown or hidden as it was.
     let styled = on_top.is_some() || color.is_some();
     m.graticule = super::b(p, "on").unwrap_or(if set {
@@ -1296,20 +1434,37 @@ fn graticule(s: &mut Session, p: &Value) -> CmdResult {
     if let Some(c) = color {
         m.graticule_color = c;
     }
+    if restyled {
+        m.graticule_style = style;
+    }
     Ok(json!({
         "on": m.graticule,
         "type": m.graticule_type.code(),
         "crs": m.graticule_crs,
         "onTop": m.graticule_on_top,
         "color": m.graticule_color.map(rustgis_map::Rgba::hex),
+        "style": {
+            "step": m.graticule_style.step,
+            "width": m.graticule_style.width,
+            "labels": m.graticule_style.labels,
+            "labelSize": m.graticule_style.label_size,
+            "labelColor": m.graticule_style.label_color.map(rustgis_map::Rgba::hex),
+            "halo": m.graticule_style.halo,
+            "format": m.graticule_style.format.code(),
+            "hemisphere": m.graticule_style.hemisphere,
+            "edges": m.graticule_style.edges.code(),
+        },
     }))
 }
 
 fn basemap(s: &mut Session, p: &Value) -> CmdResult {
     let n = s_name(p)?;
-    let basemap = Basemap::from_code(n).ok_or_else(|| format!("unknown basemap '{n}'"))?;
-    // The blank basemap's paper (#2532): absent keeps it, null takes it off (white).
+    // "none" is the word people reach for when they mean the basemap that draws only paper.
+    let basemap = if n.trim().eq_ignore_ascii_case("none") { Some(Basemap::Blank) } else { Basemap::from_code(n) };
+    let basemap = basemap.ok_or_else(|| unknown_basemap(n))?;
+    // Omit paper colour to keep it. Null restores the theme's canvas on screen and white in exports.
     let paper = super::opaque_color(p, "color")?;
+    s.basemap_choices = s.basemap_choices.wrapping_add(1);
     let m = s.map_mut();
     m.basemap = basemap;
     // A built-in basemap takes the place of the web basemaps (tile overlays stay).
@@ -1325,10 +1480,20 @@ fn basemap(s: &mut Session, p: &Value) -> CmdResult {
             return Ok(json!({"warning": warning}));
         }
     } else if let Some(paper) = paper {
-        // White is the blank basemap's own paper: nothing to keep, or to require of a reader.
-        m.paper = paper.filter(|c| *c != rustgis_map::Rgba::rgb(0xFF, 0xFF, 0xFF));
+        m.paper = paper;
     }
     Ok(Value::Null)
+}
+
+/// The refusal of an unknown basemap, naming the ones there are (#3742).
+fn unknown_basemap(n: &str) -> String {
+    let codes: Vec<&str> = Basemap::ALL.iter().map(|b| b.code()).collect();
+    let list = match codes.split_last() {
+        Some((last, rest)) if !rest.is_empty() => format!("{} or {last}", rest.join(", ")),
+        Some((last, _)) => (*last).to_string(),
+        None => String::new(),
+    };
+    format!("unknown basemap '{n}': {list} (\"none\" is blank)")
 }
 
 fn add_bookmark(s: &mut Session, p: &Value) -> CmdResult {
@@ -1393,7 +1558,7 @@ fn place_at(map: &Map, lonlat: Coord, ground: f64) -> Option<rustgis_map::Camera
     if !(ground.is_finite() && ground > 0.0) {
         return None;
     }
-    let flat = map.flat();
+    let flat = map.flat().unnoted();
     let center = flat.forward_checked(lonlat)?;
     let mut camera = map.camera;
     camera.center = center;
@@ -1478,6 +1643,7 @@ pub(crate) fn bookmarks_file(map: &Map) -> Result<Vec<u8>, String> {
 
 fn import_bookmarks(s: &mut Session, p: &Value) -> CmdResult {
     let text = super::items::read_text(p)?;
+    crate::project::check_format(&text, "bookmarks file")?;
     let v: Value = serde_json::from_str(&text).map_err(|e| format!("not a RustGIS bookmarks file: {e}"))?;
     let list = v.get("bookmarks").and_then(Value::as_array).ok_or("not a RustGIS bookmarks file: no bookmarks")?;
     let m = s.map_mut();
@@ -1579,7 +1745,11 @@ fn new_map(s: &mut Session, p: &Value) -> CmdResult {
         name = format!("{base}{i}");
     }
     let mut m = Map::new(name.clone());
-    (m.basemap, m.paper) = (s.map().basemap, s.map().paper);
+    if let Some(basemap) = s.new_map_basemap {
+        m.basemap = basemap;
+    } else {
+        (m.basemap, m.paper) = (s.map().basemap, s.map().paper);
+    }
     // Drawn in the project's coordinate system, where the active map is looking; one a map can't
     // be drawn in is said, and the map starts in Web Mercator as without one.
     if let Some(crs) = s.project.coordinate_system {

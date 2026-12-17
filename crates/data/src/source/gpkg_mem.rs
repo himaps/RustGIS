@@ -56,10 +56,7 @@ fn get<'a>(row: &'a [(String, Val)], col: &str) -> Option<&'a Val> {
 }
 
 fn text(v: Option<&Val>) -> Option<String> {
-    match v? {
-        Val::Text(s) => Some(s.clone()),
-        _ => None,
-    }
+    v?.text().map(std::borrow::Cow::into_owned)
 }
 
 /// An integer value, exactly (an id, a code).
@@ -79,12 +76,51 @@ fn real(v: Option<&Val>) -> Option<f64> {
     }
 }
 
+/// A coordinate epoch cell as it is written: a number, or text that may not be one; `None` for null.
+/// As the desktop reader reads it.
+fn epoch(v: Option<&Val>) -> Option<String> {
+    match v? {
+        Val::Real(x) => Some(x.to_string()),
+        Val::Int(i) => Some(i.to_string()),
+        Val::Text(t) => Some(t.clone()),
+        Val::BadText(b) | Val::Blob(b) => Some(String::from_utf8_lossy(b).into_owned()),
+        Val::Null => None,
+    }
+}
+
 /// The feature tables of a GeoPackage held in memory (sorted, as the desktop lists them).
 pub fn layers(bytes: Shared) -> Result<Vec<String>> {
     let db = Db::open(bytes).map_err(err)?;
     let tables = db.tables().map_err(err)?;
     let mut names: Vec<String> =
         meta_rows(&db, &tables, "gpkg_geometry_columns")?.iter().filter_map(|r| text(get(r, "table_name"))).collect();
+    names.sort();
+    Ok(names)
+}
+
+/// The raster tables (`tiles` or `2d-gridded-coverage`) of a GeoPackage held in memory, sorted.
+pub fn raster_tables(bytes: Shared) -> Result<Vec<String>> {
+    let db = Db::open(bytes).map_err(err)?;
+    let schema = db.tables().map_err(err)?;
+    let registered: std::collections::HashSet<String> = meta_rows(&db, &schema, "gpkg_geometry_columns")?
+        .iter()
+        .filter_map(|row| text(get(row, "table_name")))
+        .map(|name| name.to_ascii_lowercase())
+        .collect();
+    let mut names: Vec<String> = meta_rows(&db, &schema, "gpkg_contents")?
+        .iter()
+        .filter_map(|row| {
+            let name = text(get(row, "table_name"))?;
+            let kind = text(get(row, "data_type"))?;
+            if (kind.eq_ignore_ascii_case("tiles") || kind.eq_ignore_ascii_case("2d-gridded-coverage"))
+                && !registered.contains(&name.to_ascii_lowercase())
+            {
+                Some(name)
+            } else {
+                None
+            }
+        })
+        .collect();
     names.sort();
     Ok(names)
 }
@@ -119,7 +155,7 @@ pub fn unsupported_table_counts(bytes: Shared) -> Result<Vec<(String, u64)>> {
     let mut invalid = 0u64;
     // Count in place: the contents catalog can be large without materializing its rows.
     db.rows(table, |_, row| {
-        let (Some(Val::Text(kind)), Some(Val::Text(name))) = (row.get(kind_col), row.get(name_col)) else {
+        let (Some(kind), Some(name)) = (row.get(kind_col).and_then(Val::text), row.get(name_col).and_then(Val::text)) else {
             invalid = invalid.saturating_add(1);
             return ControlFlow::Continue(());
         };
@@ -176,6 +212,7 @@ impl GpkgMemSource {
             code: int(get(r, "organization_coordsys_id")),
             definition: text(get(r, "definition")),
             definition_12_063: text(get(r, "definition_12_063")),
+            epoch: epoch(get(r, "epoch")),
         });
         let reproject = super::gpkg_reproject(srs_id, row, &mut notes)?;
 
@@ -320,29 +357,47 @@ impl GpkgMemSource {
 }
 
 /// An attribute value of a field's type, for the field `k`. One a date field can't hold is null,
-/// and counted in `unread` ([`Batch::unread_dates`]); a date-time with digits past the microsecond
-/// is rounded and counted in `rounded` ([`Batch::rounded_dates`]).
-fn value(v: &Val, ty: FieldType, unread: &mut Vec<usize>, rounded: &mut Vec<usize>, k: usize) -> Value {
+/// and counted in `unread` ([`Batch::unread_dates`]): text that isn't a number in a number field,
+/// a blob. A date-time with digits past the microsecond, or a whole number past 2^53 in a Double
+/// field, is rounded and counted in `rounded` ([`Batch::rounded_dates`]).
+fn value(v: &Val, ty: FieldType, unread: &mut Vec<usize>, rounded: &mut Vec<usize>, not_utf8: &mut Vec<usize>, k: usize) -> Value {
     match (v, ty) {
         (Val::Null, _) => Value::Null,
-        (v, FieldType::Date | FieldType::DateTime) => {
-            super::gpkg_blob::temporal(if let Val::Text(t) = v { Some(t) } else { None }, ty, unread, Some(rounded), k)
-        }
-        (Val::Blob(_), _) => Value::Null,
+        (v, FieldType::Date | FieldType::DateTime) => super::gpkg_blob::temporal(v.text().as_deref(), ty, unread, Some(rounded), k),
         (Val::Int(i), FieldType::Boolean) => Value::Bool(*i != 0),
-        (Val::Int(i), FieldType::Double) => Value::Float(*i as f64),
+        (Val::Int(i), FieldType::Double) => super::int_as_double(*i, Some(rounded), k),
         (Val::Int(i), _) => Value::Int(*i),
         (Val::Real(f), FieldType::Integer) if f.fract() == 0.0 && f.abs() < 9e15 => Value::Int(*f as i64),
         (Val::Real(f), _) => Value::Float(*f),
         (Val::Text(t), FieldType::Text) => Value::Text(t.clone()),
+        (Val::BadText(b), FieldType::Text) => super::utf8_text(b, not_utf8, k),
+        // Elsewhere it reads as its text with U+FFFD, which no number, date or yes/no word holds.
+        (Val::BadText(b), FieldType::Boolean) => super::yes_no_text(&String::from_utf8_lossy(b), unread, k),
+        (Val::BadText(b), ty) => super::number_text(&String::from_utf8_lossy(b), ty, unread, Some(rounded), k),
         (Val::Text(t), FieldType::Boolean) => super::yes_no_text(t, unread, k),
-        (Val::Text(t), ty) => Value::parse_source(t, ty),
+        (Val::Text(t), ty) => super::number_text(t, ty, unread, Some(rounded), k),
+        // A blob in a text column is its text, as SQLite stores text either way.
+        (Val::Blob(b), FieldType::Text) => super::utf8_text(b, not_utf8, k),
+        // A blob isn't a value another attribute column holds.
+        (Val::Blob(_), _) => {
+            super::unread_date(unread, k);
+            Value::Null
+        }
     }
 }
 
 impl FeatureSource for GpkgMemSource {
+    /// Text that isn't valid UTF-8 is said as GeoPackage text ([`super::not_utf8_note`]).
+    fn text_encoding(&self) -> &'static str {
+        super::GEOPACKAGE_TEXT
+    }
     fn info(&self) -> &SourceInfo {
         &self.info
+    }
+
+    /// The immutable upload's exact count shows when a window contains the whole table in order.
+    fn window_row_order(&self, batch: &Batch) -> Option<super::WindowRowOrder> {
+        (batch.complete && self.info.count == Some(batch.features.len() as u64)).then_some(super::WindowRowOrder::WholeLayer)
     }
 
     fn reads_own_box(&self) -> bool {
@@ -365,7 +420,7 @@ impl FeatureSource for GpkgMemSource {
         }
         // A whole read knows its count; an extent, bounded natively or not, is matched as it goes.
         let mut sample = if req.extent.is_none() { Sampler::with_total(limit, self.info.count.unwrap_or(0)) } else { Sampler::new(limit) };
-        let (mut skipped, mut unread_dates, mut rounded_dates) = (0, Vec::new(), Vec::new());
+        let (mut skipped, mut unread_dates, mut rounded_dates, mut not_utf8) = (0, Vec::new(), Vec::new(), Vec::new());
         let mut failed = None;
         crate::progress::begin(self.info.count.and_then(|n| usize::try_from(n).ok()).unwrap_or(0));
         self.db
@@ -383,7 +438,7 @@ impl FeatureSource for GpkgMemSource {
                             sample.keep(Feature {
                                 id: rowid as u64,
                                 geometry: None,
-                                attrs: self.attrs(r, &mut unread_dates, &mut rounded_dates),
+                                attrs: self.attrs(r, &mut unread_dates, &mut rounded_dates, &mut not_utf8),
                             });
                         }
                         return ControlFlow::Continue(());
@@ -420,7 +475,7 @@ impl FeatureSource for GpkgMemSource {
                 sample.keep(Feature {
                     id: rowid as u64,
                     geometry: Some(geometry),
-                    attrs: self.attrs(r, &mut unread_dates, &mut rounded_dates),
+                    attrs: self.attrs(r, &mut unread_dates, &mut rounded_dates, &mut not_utf8),
                 });
                 ControlFlow::Continue(())
             })
@@ -437,7 +492,7 @@ impl FeatureSource for GpkgMemSource {
             rounded_dates,
             null_text: Vec::new(),
             notes: Default::default(),
-            not_utf8: Vec::new(),
+            not_utf8,
         })
     }
 
@@ -449,80 +504,142 @@ impl FeatureSource for GpkgMemSource {
     /// A scan in table order, keeping and skipping the rows a whole read does, with progress
     /// and a Cancel check between records.
     fn visit_chunks(&self, extent: Option<Extent>, bytes: usize, visit: &mut dyn FnMut(Vec<Feature>) -> Result<()>) -> Result<Batch> {
-        let mut chunks = super::chunk_memory::Chunker::new(bytes, visit)?;
-        let req = Request { extent, limit: usize::MAX, own: None };
-        let native = extent.and_then(|e| self.reproject.extent_from_lonlat(&e));
-        let mut out = Batch { complete: true, ..Batch::default() };
-        // The visitor's error, which stops the scan.
-        let mut failed = None;
-        crate::progress::begin(self.info.count.and_then(|n| usize::try_from(n).ok()).unwrap_or(0));
-        self.db
-            .rows(&self.table, |rowid, r| {
-                if let Err(e) = crate::progress::step(1) {
-                    failed = Some(e);
-                    return ControlFlow::Break(());
-                }
-                let geometry = match r.get(self.geom_col) {
-                    Some(Val::Blob(b)) if !super::gpkg_blob::is_whole_empty_blob(b) => {
-                        let Some((envelope, body)) = super::gpkg_blob::split_blob(b) else {
-                            out.skipped += 1;
-                            return ControlFlow::Continue(());
-                        };
-                        if let (Some(q), Some(e)) = (&native, envelope)
-                            && !e.intersects(q)
-                        {
-                            return ControlFlow::Continue(());
-                        }
-                        let Some(placed) = wkb::decode(body).and_then(|g| self.reproject.place(g, &req)) else {
-                            out.skipped += 1;
-                            return ControlFlow::Continue(());
-                        };
-                        if !placed.inside {
-                            return ControlFlow::Continue(());
-                        }
-                        Some(placed.geometry)
-                    }
-                    // Without geometry (NULL, or an empty one): kept unless an extent is asked for.
-                    Some(Val::Null | Val::Blob(_)) | None if req.extent.is_none() => None,
-                    Some(Val::Null | Val::Blob(_)) | None => return ControlFlow::Continue(()),
-                    Some(_) => {
-                        out.skipped += 1;
-                        return ControlFlow::Continue(());
-                    }
-                };
-                out.matched += 1;
-                match chunks.push(Feature {
-                    id: rowid as u64,
-                    geometry,
-                    attrs: self.attrs(r, &mut out.unread_dates, &mut out.rounded_dates),
-                }) {
-                    Ok(()) => ControlFlow::Continue(()),
-                    Err(e) => {
-                        failed = Some(e);
-                        ControlFlow::Break(())
-                    }
-                }
-            })
-            .map_err(err)?;
-        if let Some(e) = failed {
-            return Err(e);
-        }
-        chunks.flush()?;
-        Ok(out)
+        let chunks = super::chunk_memory::Chunker::new(bytes, visit)?;
+        self.visit_rows(extent, super::chunk_memory::ReadRows::Chunks(chunks))
+    }
+
+    fn visit_whole_rows(
+        &self,
+        check_workspace: &dyn Fn(usize) -> Result<()>,
+        visit: &mut dyn FnMut(Feature, usize) -> Result<()>,
+    ) -> Option<Result<Batch>> {
+        Some(self.visit_rows(None, super::chunk_memory::ReadRows::Whole { check_workspace, visit }))
     }
 }
 
 impl GpkgMemSource {
+    fn visit_rows(&self, extent: Option<Extent>, mut sink: super::chunk_memory::ReadRows<'_>) -> Result<Batch> {
+        let req = Request { extent, limit: usize::MAX, own: None };
+        let native = extent.and_then(|e| self.reproject.extent_from_lonlat(&e));
+        use crate::columns::CellBytes;
+        use crate::memory::allocation_block as block;
+
+        let width = self.info.fields.len();
+        let mut out = Batch { complete: true, ..Batch::default() };
+        let counts = sink.reserve_counts(width, [&mut out.unread_dates, &mut out.rounded_dates, &mut out.not_utf8], 0)?;
+        // Keep a refusal from the scan in its original form, including the caller's message.
+        let workspace = sink.workspace_check();
+        let refused = std::cell::RefCell::new(None);
+        let check_scan = |bytes: usize| {
+            workspace.map_or(Ok(()), |check| check(counts.saturating_add(bytes))).map_err(|error| {
+                refused.replace(Some(error));
+                "SQLite scan passed its memory budget".to_string()
+            })
+        };
+        let check_scan = workspace.map(|_| &check_scan as &dyn Fn(usize) -> std::result::Result<(), String>);
+        let mut failed = None;
+        crate::progress::begin(self.info.count.and_then(|n| usize::try_from(n).ok()).unwrap_or(0));
+        let scanned = self.db.rows_storage(&self.table, check_scan, |rowid, r, decoder| {
+            if let Err(e) = crate::progress::step(1) {
+                failed = Some(e);
+                return ControlFlow::Break(());
+            }
+            let geometry = match r.get(self.geom_col) {
+                Some(Val::Blob(b)) if !super::gpkg_blob::is_whole_empty_blob(b) => {
+                    let Some((envelope, body)) = super::gpkg_blob::split_blob(b) else {
+                        out.skipped += 1;
+                        return ControlFlow::Continue(());
+                    };
+                    if let (Some(q), Some(e)) = (&native, envelope)
+                        && !e.intersects(q)
+                    {
+                        return ControlFlow::Continue(());
+                    }
+                    if let Some(check) = workspace
+                        && let Err(error) = check(counts.saturating_add(decoder).saturating_add(wkb::decode_workspace(body)))
+                    {
+                        failed = Some(error);
+                        return ControlFlow::Break(());
+                    }
+                    let Some(placed) = wkb::decode(body).and_then(|g| self.reproject.place(g, &req)) else {
+                        out.skipped += 1;
+                        return ControlFlow::Continue(());
+                    };
+                    if !placed.inside {
+                        return ControlFlow::Continue(());
+                    }
+                    Some(placed.geometry)
+                }
+                // Without geometry (NULL, or an empty one): kept unless an extent is asked for.
+                Some(Val::Null | Val::Blob(_)) | None if req.extent.is_none() => None,
+                Some(Val::Null | Val::Blob(_)) | None => return ControlFlow::Continue(()),
+                Some(_) => {
+                    out.skipped += 1;
+                    return ControlFlow::Continue(());
+                }
+            };
+            let live = counts.saturating_add(decoder);
+            if let Some(check) = workspace {
+                let text = self.info.fields.iter().zip(&self.field_cols).filter_map(|(field, &i)| match r.get(i) {
+                    Some(Val::Text(s)) => Some((s.as_bytes(), field.ty == FieldType::Text)),
+                    Some(Val::BadText(bytes)) => Some((bytes.as_slice(), field.ty == FieldType::Text)),
+                    Some(Val::Blob(bytes)) if field.ty == FieldType::Text => Some((bytes.as_slice(), true)),
+                    _ => None,
+                });
+                let attrs = super::gpkg_blob::attrs_workspace(width, text);
+                if let Err(error) = check(live.saturating_add(geometry.heap_bytes(&block)).saturating_add(attrs)) {
+                    failed = Some(error);
+                    return ControlFlow::Break(());
+                }
+            }
+            let mut attrs = Vec::new();
+            if attrs.try_reserve_exact(width).is_err() {
+                failed = Some(DataError::Format("not enough memory for the GeoPackage fields".into()));
+                return ControlFlow::Break(());
+            }
+            self.fill_attrs(r, &mut out.unread_dates, &mut out.rounded_dates, &mut out.not_utf8, &mut attrs);
+            out.matched += 1;
+            let feature = Feature { id: rowid as u64, geometry, attrs };
+            match sink.push(feature, || live) {
+                Ok(()) => ControlFlow::Continue(()),
+                Err(e) => {
+                    failed = Some(e);
+                    ControlFlow::Break(())
+                }
+            }
+        });
+        if let Some(error) = refused.into_inner() {
+            return Err(error);
+        }
+        scanned.map_err(err)?;
+        if let Some(e) = failed {
+            return Err(e);
+        }
+        sink.finish()?;
+        Ok(out)
+    }
+
     /// A row's field values, in `info.fields` order, counting in `unread_dates` the dates that
     /// aren't ones.
-    fn attrs(&self, r: &[Val], unread_dates: &mut Vec<usize>, rounded_dates: &mut Vec<usize>) -> Vec<Value> {
+    fn attrs(&self, r: &[Val], unread_dates: &mut Vec<usize>, rounded_dates: &mut Vec<usize>, not_utf8: &mut Vec<usize>) -> Vec<Value> {
         let mut out = Vec::with_capacity(self.info.fields.len());
+        self.fill_attrs(r, unread_dates, rounded_dates, not_utf8, &mut out);
+        out
+    }
+
+    fn fill_attrs(
+        &self,
+        r: &[Val],
+        unread_dates: &mut Vec<usize>,
+        rounded_dates: &mut Vec<usize>,
+        not_utf8: &mut Vec<usize>,
+        out: &mut Vec<Value>,
+    ) {
         for (k, (f, &c)) in self.info.fields.iter().zip(&self.field_cols).enumerate() {
             out.push(match r.get(c) {
-                Some(v) => value(v, f.ty, unread_dates, rounded_dates, k),
+                Some(v) => value(v, f.ty, unread_dates, rounded_dates, not_utf8, k),
                 None => Value::Null,
             });
         }
-        out
     }
 }

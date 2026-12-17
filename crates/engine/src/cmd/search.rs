@@ -222,9 +222,9 @@ fn search_map(map: &rustgis_map::Map, query: &str, limit: usize) -> Results {
             // The best few: an exact value, then one that starts with the query, then the rest;
             // each feature by its best-matching field.
             let mut best: Vec<(u8, u8, usize, usize)> = Vec::new();
-            for (row, feat) in l.dataset.features.iter().enumerate().take(MAX_ROWS) {
+            for (row, feat) in l.dataset.features.rows().enumerate().take(MAX_ROWS) {
                 let mut mine: Option<(u8, u8, usize, usize)> = None;
-                for (fi, v) in feat.attrs.iter().enumerate() {
+                for (fi, v) in feat.values().enumerate() {
                     let rank = match v {
                         Attr::Text(t) => rank_text(t, &needle),
                         Attr::Int(i) => number.filter(|n| *n == *i as f64).map(|_| 0),
@@ -253,13 +253,13 @@ fn search_map(map: &rustgis_map::Map, query: &str, limit: usize) -> Results {
                 out.partial.push(l.id);
             }
             for (_, _, row, fi) in best {
-                let Some(feat) = l.dataset.features.get(row) else { continue };
-                let Some(v) = feat.attrs.get(fi) else { continue };
+                let Some(feat) = l.dataset.features.row(row) else { continue };
+                let Some(v) = feat.values().nth(fi) else { continue };
                 let field = l.dataset.fields.get(fi).map(|f| f.display().to_string()).unwrap_or_default();
                 let value: String = v.to_string().chars().take(MAX_CHARS).collect();
                 let name = name_fi
                     .filter(|n| *n != fi)
-                    .and_then(|n| feat.attrs.get(n))
+                    .and_then(|n| feat.values().nth(n))
                     .filter(|v| !matches!(v, Attr::Null))
                     .map(|v| v.to_string().chars().take(MAX_CHARS).collect());
                 out.hits.push(Hit::Feature { layer: l.id, layer_name: l.name.clone(), row, field, value, name });
@@ -325,15 +325,23 @@ fn contains_ci(t: &str, needle: &str) -> bool {
 pub fn go_to(s: &mut Session, hit: &Hit) -> CmdResult {
     match hit {
         Hit::Coordinate { lon, lat } => {
-            s.zoom_to(&around(Coord::new(*lon, *lat)));
+            let at = Coord::new(*lon, *lat);
+            s.zoom_to_point(at, &around(at));
             Ok(Value::Null)
         }
         Hit::Layer { id, name } => {
             let e = s.map().layer(*id).map(|l| l.shown_extent()).ok_or_else(|| format!("no layer '{name}'"))?;
             s.active_layer = Some(*id);
             if !e.is_empty() {
-                s.zoom_to(&e);
+                if e.width() == 0.0 && e.height() == 0.0 {
+                    s.zoom_to_point(e.center(), &e);
+                } else {
+                    s.zoom_to(&e);
+                }
             }
+            // Not measured here: a layer read in place with a query is zoomed to what was measured
+            // last, else to whole, and says so (#4301).
+            super::shown::say_whole(s, *id);
             Ok(Value::Null)
         }
         Hit::Tile { index, identity, name, .. } => {
@@ -357,7 +365,11 @@ pub fn go_to(s: &mut Session, hit: &Hit) -> CmdResult {
             let e = s.map().layer(*layer).map(|l| l.rows_extent([*row])).unwrap_or_default();
             // A feature without a shape (a table row) is still selected.
             if !e.is_empty() {
-                s.zoom_to(&if e.width() == 0.0 && e.height() == 0.0 { around(e.center()) } else { e });
+                if e.width() == 0.0 && e.height() == 0.0 {
+                    s.zoom_to_point(e.center(), &around(e.center()));
+                } else {
+                    s.zoom_to(&e);
+                }
             }
             Ok(Value::Null)
         }
@@ -591,73 +603,6 @@ pub fn format_lat_lon(lat: f64, lon: f64) -> String {
     format!("{}, {}", r(lat), r(lon))
 }
 
-#[derive(Clone, Copy, Debug, PartialEq)]
-enum Tok {
-    Num(f64),
-    /// A mark after a number: ° (true), or ' or " (false).
-    Unit(bool),
-    Hemi(char),
-    Comma,
-}
-
-fn tokens(text: &str) -> Option<Vec<Tok>> {
-    let mut out = Vec::new();
-    let mut chars = text.chars().peekable();
-    // A sign starts a number only after a space, a comma or a mark, not straight after a digit.
-    let mut prev = ' ';
-    while let Some(&c) = chars.peek() {
-        if c.is_ascii_digit() || c == '.' || (matches!(c, '-' | '+' | '−') && !prev.is_ascii_digit() && prev != '.') {
-            let mut s = String::new();
-            if matches!(c, '-' | '−') {
-                s.push('-');
-                chars.next();
-            } else if c == '+' {
-                chars.next();
-            }
-            while let Some(&d) = chars.peek() {
-                if d.is_ascii_digit() || d == '.' {
-                    s.push(d);
-                    chars.next();
-                } else {
-                    break;
-                }
-            }
-            out.push(Tok::Num(s.parse::<f64>().ok().filter(|v| v.is_finite())?));
-            prev = '0';
-        } else if c.is_alphabetic() {
-            let mut word = String::new();
-            while let Some(&d) = chars.peek() {
-                if d.is_alphabetic() {
-                    word.push(d);
-                    chars.next();
-                } else {
-                    break;
-                }
-            }
-            let up = word.to_ascii_uppercase();
-            match up.as_str() {
-                "N" | "S" | "E" | "W" => out.push(Tok::Hemi(up.chars().next()?)),
-                _ => return None,
-            }
-            prev = 'a';
-        } else {
-            chars.next();
-            prev = c;
-            match c {
-                '°' | 'º' => out.push(Tok::Unit(true)),
-                '\'' | '′' | '’' | '"' | '″' | '”' => out.push(Tok::Unit(false)),
-                ',' | ';' => out.push(Tok::Comma),
-                c if c.is_whitespace() => {}
-                _ => return None,
-            }
-        }
-        if out.len() > 32 {
-            return None;
-        }
-    }
-    Some(out)
-}
-
 /// One axis: degrees, and maybe minutes and seconds; `None` for anything else.
 pub(crate) fn axis(nums: &[f64]) -> Option<f64> {
     let (d, rest) = nums.split_first()?;
@@ -674,102 +619,13 @@ pub(crate) fn axis(nums: &[f64]) -> Option<f64> {
     Some(if d.is_sign_negative() { -v } else { v })
 }
 
-/// A latitude and longitude typed in decimal degrees (`40.7, -74.0`), degrees and minutes or
-/// degrees, minutes and seconds (`40°42'46"N 74°0'21"W`), with N/S/E/W before or after each
-/// number. Latitude comes first unless the hemispheres say otherwise, or the first number can
-/// only be a longitude.
+/// A latitude and longitude typed in decimal degrees (`40.7, -74.0`), degrees and minutes, or
+/// degrees, minutes and seconds, written with or without marks and with N/S/E/W before or after
+/// each number, bare with a hemisphere (`40 42 46 N`), or named in a URL or JSON
+/// (`lng=113.23&lat=23.3`). Latitude comes first unless the hemispheres say otherwise, or the
+/// first number can only be a longitude.
 pub fn parse_lat_lon(text: &str) -> Option<Coord> {
-    let toks = tokens(text)?;
-    let hemis: Vec<char> = toks.iter().filter_map(|t| if let Tok::Hemi(c) = t { Some(*c) } else { None }).collect();
-    let mut groups: Vec<(Vec<f64>, Option<char>)> = Vec::new();
-    if !hemis.is_empty() {
-        if hemis.len() != 2 {
-            return None;
-        }
-        // A letter before the first number marks each axis where it starts; otherwise where it ends.
-        let prefix = matches!(toks.iter().find(|t| !matches!(t, Tok::Comma)), Some(Tok::Hemi(_)));
-        let mut cur: (Vec<f64>, Option<char>) = (Vec::new(), None);
-        for t in &toks {
-            match *t {
-                Tok::Num(v) => cur.0.push(v),
-                Tok::Hemi(h) if prefix => {
-                    if !cur.0.is_empty() {
-                        groups.push(std::mem::take(&mut cur));
-                    }
-                    cur.1 = Some(h);
-                }
-                Tok::Hemi(h) => {
-                    cur.1 = Some(h);
-                    groups.push(std::mem::take(&mut cur));
-                }
-                Tok::Unit(_) | Tok::Comma => {}
-            }
-        }
-        if !cur.0.is_empty() || cur.1.is_some() {
-            groups.push(cur);
-        }
-    } else if toks.contains(&Tok::Comma) {
-        let mut cur = Vec::new();
-        for t in &toks {
-            match *t {
-                Tok::Num(v) => cur.push(v),
-                Tok::Comma => groups.push((std::mem::take(&mut cur), None)),
-                _ => {}
-            }
-        }
-        groups.push((cur, None));
-    } else if toks.contains(&Tok::Unit(true)) {
-        // Degrees, minutes and seconds with their marks but no comma: an axis starts at each
-        // number marked as degrees.
-        let mut cur: Vec<f64> = Vec::new();
-        for (i, t) in toks.iter().enumerate() {
-            if let Tok::Num(v) = *t {
-                if toks.get(i + 1) == Some(&Tok::Unit(true)) && !cur.is_empty() {
-                    groups.push((std::mem::take(&mut cur), None));
-                }
-                cur.push(v);
-            }
-        }
-        groups.push((cur, None));
-    } else {
-        let nums: Vec<f64> = toks.iter().filter_map(|t| if let Tok::Num(v) = t { Some(*v) } else { None }).collect();
-        if nums.len() != 2 {
-            return None;
-        }
-        groups = nums.into_iter().map(|v| (vec![v], None)).collect();
-    }
-    let [(a, ha), (b, hb)] = <[_; 2]>::try_from(groups).ok()?;
-    // As in By Coordinates, a hemisphere supplies the sign; a minus sign is ambiguous.
-    if (ha.is_some() && a.first().is_some_and(|v| v.is_sign_negative()))
-        || (hb.is_some() && b.first().is_some_and(|v| v.is_sign_negative()))
-    {
-        return None;
-    }
-    let (mut a, mut b) = (axis(&a)?, axis(&b)?);
-    let sign = |v: f64, h: char| if matches!(h, 'S' | 'W') { -v.abs() } else { v };
-    let (lat, lon) = match (ha, hb) {
-        (Some(x), Some(y)) => {
-            a = sign(a, x);
-            b = sign(b, y);
-            match (matches!(x, 'N' | 'S'), matches!(y, 'N' | 'S')) {
-                (true, false) => (a, b),
-                (false, true) => (b, a),
-                _ => return None,
-            }
-        }
-        (None, None) => {
-            if a.abs() > 90.0 && b.abs() <= 90.0 {
-                (b, a)
-            } else {
-                (a, b)
-            }
-        }
-        _ => return None,
-    };
-    if !(-90.0..=90.0).contains(&lat) || !(-180.0..=180.0).contains(&lon) {
-        return None;
-    }
-    Some(Coord::new(lon, lat))
+    super::locate::best(text).map(|c| Coord::new(c.at.lon, c.at.lat))
 }
 
 #[cfg(test)]
@@ -1386,5 +1242,178 @@ mod tests {
         assert!(search_cmd(&mut s, &json!({"query": "Tokyo", "go": 0.0})).is_ok());
         let e = search_cmd(&mut s, &json!({"query": "Tokyo", "go": -1.5})).err().unwrap_or_default();
         assert!(e.starts_with("go is"), "{e}");
+    }
+
+    /// A lone point goes to the Point Scale setting, not to a neighbourhood (#2894); with none set,
+    /// as before.
+    #[test]
+    fn going_to_a_lone_point_takes_the_point_scale() {
+        let run = |scale: Option<f64>| {
+            let mut s = Session::new(crate::sample::world_project());
+            s.view_size = (1000.0, 700.0);
+            s.set_point_scale(scale).unwrap();
+            search_cmd(&mut s, &json!({"query": "Tokyo", "go": true})).unwrap();
+            let at = s.map().layers.iter().find(|l| !l.selection.is_empty()).map(|l| l.rows_extent(l.selection.iter().copied()).center());
+            (s, at.unwrap())
+        };
+        let (automatic, tokyo) = run(None);
+        assert!(automatic.map().scale() > 10_000.0, "a neighbourhood: {}", automatic.map().scale());
+        let (s, _) = run(Some(1000.0));
+        let want = s.map().to_map(tokyo).unwrap();
+        let center = s.map().camera.center;
+        assert!((s.map().scale() - 1000.0).abs() < 0.5, "1:{}", s.map().scale());
+        assert!((center.x - want.x).abs() < 1e-6 && (center.y - want.y).abs() < 1e-6, "{center:?} {want:?}");
+    }
+
+    /// One point layer, one feature, at lon/lat.
+    fn one_point(s: &mut Session, lon: f64, lat: f64) -> u32 {
+        let mut ds = rustgis_data::Dataset::new("Lone", rustgis_data::GeometryType::Point, Vec::new());
+        ds.push(Some(rustgis_data::Geometry::Point(Coord::new(lon, lat))), Vec::new());
+        crate::cmd::layer::add_dataset(s, ds)
+    }
+
+    #[test]
+    fn zoom_to_selection_and_layer_take_a_lone_point_to_the_point_scale() {
+        let mut s = Session::new(crate::sample::world_project());
+        s.view_size = (1000.0, 700.0);
+        s.set_point_scale(Some(2500.0)).unwrap();
+        let id = one_point(&mut s, 10.0, 20.0);
+        s.run("layer.zoomTo", &json!({"layer": id})).unwrap();
+        assert!((s.map().scale() - 2500.0).abs() < 0.5, "layer: 1:{}", s.map().scale());
+        s.run("map.zoomFull", &json!({})).unwrap();
+        s.run("select.all", &json!({"layer": id})).unwrap();
+        s.run("select.zoomTo", &json!({})).unwrap();
+        assert!((s.map().scale() - 2500.0).abs() < 0.5, "selection: 1:{}", s.map().scale());
+        // More than one place is fitted, not taken to the setting.
+        s.run("map.zoomFull", &json!({})).unwrap();
+        s.run("layer.zoomTo", &json!({"layer": ["Cities", "Lone"]})).unwrap();
+        assert!(s.map().scale() > 100_000.0, "1:{}", s.map().scale());
+    }
+
+    #[test]
+    fn the_point_scale_refuses_what_is_not_a_scale() {
+        let mut s = Session::new(crate::sample::world_project());
+        s.set_point_scale(Some(1000.0)).unwrap();
+        for bad in [0.0, -5.0, 0.5, f64::NAN, f64::INFINITY, f64::NEG_INFINITY, f64::MAX, 2e9] {
+            assert!(s.set_point_scale(Some(bad)).is_err(), "{bad}");
+            assert_eq!(s.point_scale(), Some(1000.0), "{bad}");
+        }
+        s.set_point_scale(Some(1.0)).unwrap();
+        s.set_point_scale(Some(1e9)).unwrap();
+        s.set_point_scale(None).unwrap();
+        assert_eq!(s.point_scale(), None);
+    }
+
+    #[test]
+    fn a_point_the_map_cannot_show_leaves_the_view_and_says_so() {
+        let mut s = Session::new(crate::sample::world_project());
+        s.view_size = (1000.0, 700.0);
+        s.set_point_scale(Some(1000.0)).unwrap();
+        let before = s.map().camera;
+        s.zoom_to_point(Coord::new(10.0, 89.0), &Extent::new(9.99, 88.99, 10.01, 89.01));
+        assert_eq!(s.map().camera, before);
+        assert!(s.notices.iter().any(|n| n.text.contains("beyond what the map's projection shows")), "{:?}", s.notices);
+    }
+
+    #[test]
+    fn a_globe_keeps_the_neighbourhood() {
+        let mut s = Session::new(crate::sample::world_project());
+        s.view_size = (1000.0, 700.0);
+        s.run("map.projection", &json!({"type": "globe"})).unwrap();
+        s.set_point_scale(Some(1000.0)).unwrap();
+        assert!(s.zoom_to_point(Coord::new(10.0, 20.0), &Extent::new(9.9, 19.9, 10.1, 20.1)));
+        let mut automatic = Session::new(crate::sample::world_project());
+        automatic.view_size = (1000.0, 700.0);
+        automatic.run("map.projection", &json!({"type": "globe"})).unwrap();
+        automatic.zoom_to(&Extent::new(9.9, 19.9, 10.1, 20.1));
+        assert_eq!(s.map().camera, automatic.map().camera);
+    }
+
+    #[test]
+    fn a_scale_the_camera_cannot_reach_is_said() {
+        let mut s = Session::new(crate::sample::world_project());
+        s.view_size = (1000.0, 700.0);
+        s.set_point_scale(Some(1000.0)).unwrap();
+        s.zoom_to_point(Coord::new(10.0, 20.0), &Extent::new(9.9, 19.9, 10.1, 20.1));
+        assert!(!s.notices.iter().any(|n| n.text.contains("can't zoom")), "{:?}", s.notices);
+        s.set_point_scale(Some(1e9)).unwrap();
+        s.zoom_to_point(Coord::new(10.0, 20.0), &Extent::new(9.9, 19.9, 10.1, 20.1));
+        assert!(s.notices.iter().any(|n| n.text.starts_with("The map can't zoom to 1:1000000000; it zoomed to 1:")), "{:?}", s.notices);
+    }
+
+    #[test]
+    fn a_place_without_an_extent_goes_to_the_point_scale() {
+        use crate::render::rustgis_tiles::geocode::Place;
+        let place = |bbox| Place { name: "Here".into(), lon: 10.0, lat: 20.0, bbox };
+        let mut s = Session::new(crate::sample::world_project());
+        s.view_size = (1000.0, 700.0);
+        s.set_point_scale(Some(1000.0)).unwrap();
+        crate::cmd::geocode::go_to_place(&mut s, &place(None));
+        assert!((s.map().scale() - 1000.0).abs() < 0.5, "1:{}", s.map().scale());
+        crate::cmd::geocode::go_to_place(&mut s, &place(Some([9.0, 19.0, 11.0, 21.0])));
+        assert!(s.map().scale() > 10_000.0, "1:{}", s.map().scale());
+        // An extent too wide to fit is not a point: around it, as with Automatic.
+        let wide = place(Some([-125.0, 25.0, -65.0, 50.0]));
+        crate::cmd::geocode::go_to_place(&mut s, &wide);
+        let mut automatic = Session::new(crate::sample::world_project());
+        automatic.view_size = (1000.0, 700.0);
+        crate::cmd::geocode::go_to_place(&mut automatic, &wide);
+        assert_eq!(s.map().camera, automatic.map().camera);
+    }
+
+    /// Only Zoom To Selection, Zoom To Layer and a search take one point to the setting: Full
+    /// Extent and the framing of a layer just added keep the neighbourhood, as before.
+    #[test]
+    fn full_extent_and_adding_a_layer_keep_the_neighbourhood_of_a_lone_point() {
+        let frame = |scale: Option<f64>| {
+            let mut s = Session::new(crate::Project::default());
+            s.view_size = (1000.0, 700.0);
+            s.set_point_scale(scale).unwrap();
+            let id = one_point(&mut s, 10.0, 20.0);
+            let added = s.map().camera;
+            s.run("map.zoomFull", &json!({})).unwrap();
+            let full = s.map().camera;
+            (id, added, full)
+        };
+        let (_, added, full) = frame(None);
+        let (_, set_added, set_full) = frame(Some(1000.0));
+        assert_eq!(added, set_added, "adding the layer");
+        assert_eq!(full, set_full, "Full Extent");
+    }
+
+    #[test]
+    fn a_search_hit_that_is_a_one_point_layer_takes_the_point_scale() {
+        let mut s = Session::new(crate::sample::world_project());
+        s.view_size = (1000.0, 700.0);
+        s.set_point_scale(Some(1000.0)).unwrap();
+        one_point(&mut s, 10.0, 20.0);
+        s.run("map.zoomFull", &json!({})).unwrap();
+        let v = search_cmd(&mut s, &json!({"query": "Lone", "go": 0})).unwrap();
+        assert_eq!(v["hits"][0]["kind"], "layer", "{v}");
+        assert!((s.map().scale() - 1000.0).abs() < 0.5, "1:{}", s.map().scale());
+    }
+
+    #[test]
+    fn a_projected_map_goes_to_the_point_scale_too() {
+        for system in ["EPSG:2056", "EPSG:3857"] {
+            let mut s = Session::new(crate::sample::world_project());
+            s.view_size = (1000.0, 700.0);
+            s.run("map.projection", &json!({"type": system})).unwrap();
+            s.set_point_scale(Some(2000.0)).unwrap();
+            let id = one_point(&mut s, 8.0, 47.0);
+            s.run("map.zoomFull", &json!({})).unwrap();
+            s.run("layer.zoomTo", &json!({"layer": id})).unwrap();
+            assert!((s.map().scale() - 2000.0).abs() < 1.0, "{system}: 1:{}", s.map().scale());
+        }
+    }
+
+    #[test]
+    fn a_view_without_size_is_not_moved() {
+        let mut s = Session::new(crate::sample::world_project());
+        s.view_size = (0.0, 0.0);
+        s.set_point_scale(Some(1000.0)).unwrap();
+        let before = s.map().camera;
+        assert!(!s.zoom_to_point(Coord::new(10.0, 20.0), &Extent::new(9.9, 19.9, 10.1, 20.1)));
+        assert_eq!(s.map().camera, before);
     }
 }

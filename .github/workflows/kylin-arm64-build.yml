@@ -1,0 +1,327 @@
+name: Kylin V10 SP1 aarch64 build
+
+# 银河麒麟 V10 SP1 (glibc 2.31) aarch64 离线 deb 构建流水线（可复用 + 可手动验证）。
+# 参照 himaps/ZCode 的 .github/workflows/kylin-v10-sp1-arm64.yml 设置：
+# - 闭包收集与 deb 组装都在 x64 上做（focal 容器 + dpkg 跨架构），与 ARM runner 解耦；
+# - 只有 Rust 的 aarch64 编译需要 GitHub 提供的 ARM64 runner（公开仓库免费），
+#   可用仓库变量 RUSTGIS_ARM64_RUNNER 覆盖；
+# - 验证在 ARM runner 上原生跑（硬门禁），或 x64 + QEMU 模拟跑（冒烟失败仅告警）。
+#
+# 手动验证（不发布）：gh workflow run kylin-arm64-build.yml -R <repo> --ref main
+#   可选输入 version（默认用 Cargo.toml 的 workspace 版本）。
+#
+# 排障约定（参照 ZCode 流水线并修正）：本机的 logs API 匿名不可读（401），所以每个
+# 可能失败的步骤都把日志写到工作区文件，失败时 ① 把关键行重发成裸 ::error:: 注解
+# （Linux runner 不支持 ::error 的 title 参数——带 title 的注解不会出现在 check-runs），
+# ② if: failure() 上传日志工件（工件 API 匿名可读，是确定性的兜底通道）。
+
+on:
+  workflow_call:
+    inputs:
+      version:
+        description: Version to package (without the leading v), e.g. 0.8.0
+        required: true
+        type: string
+    outputs:
+      version:
+        description: Version of the built packages
+        value: ${{ jobs.assemble.outputs.version }}
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Version to build (defaults to the workspace version in Cargo.toml)
+        required: false
+        type: string
+        default: ''
+
+permissions:
+  contents: read
+
+concurrency:
+  group: kylin-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  # aarch64 的原生编译：ARM runner 上跑 GHA 提供的 focal (glibc 2.31) 容器（container
+  # job，不依赖宿主 docker），二进制的 glibc 需求被固化到 2.31，正好满足目标机。
+  # 注意：container job 的默认 shell 是 sh（dash）而非 bash——`set -o pipefail` 在
+  # dash 下是 "Illegal option"（exit 2），所以每个 run 步骤都显式 shell: bash。
+  build:
+    name: Build Rust for aarch64 (ARM runner, focal container)
+    runs-on: ${{ vars.RUSTGIS_ARM64_RUNNER || 'ubuntu-24.04-arm' }}
+    container: ubuntu:20.04
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+
+      - name: Version
+        id: version
+        shell: bash
+        run: |
+          set -euo pipefail
+          version="${{ inputs.version }}"
+          if [ -z "$version" ]; then
+            # 手动运行：回落到 Cargo.toml 的 [workspace.package] 版本
+            version="$(awk '/^\[/ { s = ($0 == "[workspace.package]") } s && /^version *=/ { gsub(/.*= *"|".*/, ""); print; exit }' Cargo.toml)"
+          fi
+          version="${version#v}"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+
+      - name: Build in a focal arm64 container
+        shell: bash
+        run: |
+          set -euo pipefail
+          if bash packaging/kylin/v10-sp1/build-focal.sh > build.log 2>&1; then
+            echo "== tail of build.log =="
+            tail -5 build.log
+          else
+            # Linux runner 不支持 ::error 的 title 参数，用裸 ::error::（% 转义为 %%）；日志另存工件兜底
+            grep -aE '^E: |error\[|error:|FAILED|cannot|fatal' build.log | sed -n '1,8p' | while IFS= read -r l; do
+              e="${l//\%/%%}"
+              printf '::error ::%s\n' "${e:0:400}"
+            done || true
+            exit 1
+          fi
+
+      - name: Upload build log
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: rustgis-kylin-build-log
+          path: build.log
+          if-no-files-found: warn
+
+      # 二进制的 GLIBC 符号版本在链接期固化；目标机 2.31 是上限，先在这里快速失败。
+      - name: The binary fits glibc 2.31
+        shell: bash
+        run: |
+          set -euo pipefail
+          for b in rustgis rustgis-cli; do
+            f="target/release/$b"
+            [ -x "$f" ] || { echo "::error::$f is missing (the container build did not produce it)"; exit 1; }
+            max="$(objdump -T "$f" | grep -oE 'GLIBC_[0-9]+\.[0-9]+' | sort -uV | tail -n1 || true)"
+            if [ -n "$max" ] && [ "$(printf '%s\nGLIBC_2.31\n' "$max" | sort -uV | tail -n1)" != "GLIBC_2.31" ]; then
+              echo "::error::$f requires $max, which Kylin V10 SP1's glibc 2.31 cannot provide"
+              exit 1
+            fi
+            echo "$b: $( [ -n "$max" ] && echo "max $max" || echo "no dynamic glibc symbols" )"
+          done
+
+      # 图标与二进制一起走（图标由 aarch64 的 rustgis-cli 生成，内容跨架构通用）。
+      - name: Prepare the payload
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p payload
+          cp target/release/rustgis target/release/rustgis-cli payload/
+          # 16/48 供 MIME 类型图标（文件管理器里 .rgis 的小图）与 hicolor 应用图标共用一套。
+          for s in 16 32 48 64 128 256 512; do
+            target/release/rustgis-cli logo "payload/rustgis-$s.png" --size "$s"
+          done
+
+      - name: Upload workflow artifact
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: rustgis-kylin-payload
+          path: payload/*
+          if-no-files-found: error
+
+  # 离线依赖闭包：x64 的 focal 容器 + dpkg 跨架构（add-architecture arm64 +
+  # ports.ubuntu.com 的 [arch=arm64] 源），不需要 ARM 环境。
+  # ZCode 验证过的形态：从裸宿主 docker run focal 容器（不用 GHA 的 container job 形态——
+  # 它把 apt/dpkg 的失败原因藏进十几秒的 job 里，注解只有裸退出码），失败时注解诊断。
+  closure:
+    name: Collect the aarch64 offline closure (x64, focal container)
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+
+      - name: Collect the closure
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p dist/closure
+          log=dist/closure/closure.log
+          : > "$log"
+          if docker run --rm \
+            -v "$PWD:/repo" -w /repo \
+            ubuntu:20.04 \
+            bash packaging/kylin/v10-sp1/collect-offline-closure.sh \
+              dist/closure packaging/kylin/v10-sp1/depends-seeds.txt >> "$log" 2>&1; then
+            echo "== tail of closure.log =="
+            tail -5 "$log"
+          else
+            {
+              echo "== tail of closure.log =="
+              tail -15 "$log" | tr -d '\r'
+              echo "== apt/dpkg error lines =="
+              grep -aE '^E: |^W: |dpkg:|apt:|No such file|No package|Unable' "$log" | sed -n '1,8p' || true
+            } > /tmp/closure-diag.txt
+            # Linux runner 不支持 ::error 的 title 参数；日志另存工件兜底
+            grep -av '^$' /tmp/closure-diag.txt | sed -n '1,8p' | while IFS= read -r l; do
+              e="${l//\%/%%}"
+              printf '::error ::%s\n' "${e:0:400}"
+            done || true
+            exit 1
+          fi
+
+      - name: Upload closure log
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: rustgis-kylin-closure-log
+          path: dist/closure/closure.log
+          if-no-files-found: warn
+
+      - name: Upload workflow artifact
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: rustgis-kylin-closure
+          path: |
+            dist/closure/*.deb
+            dist/closure/closure-manifest.txt
+            dist/closure/closure-packages.txt
+          if-no-files-found: error
+
+  # 组装：x64 上把 aarch64 载荷与闭包装进 deb，跑 GLIBC 全量门禁与载荷自检。
+  assemble:
+    name: Assemble the offline deb (x64)
+    needs: [build, closure]
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+
+      - name: Version
+        id: version
+        run: |
+          set -euo pipefail
+          version="${{ inputs.version }}"
+          if [ -z "$version" ]; then
+            version="$(awk '/^\[/ { s = ($0 == "[workspace.package]") } s && /^version *=/ { gsub(/.*= *"|".*/, ""); print; exit }' Cargo.toml)"
+          fi
+          version="${version#v}"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: rustgis-kylin-payload
+          path: payload
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: rustgis-kylin-closure
+          path: closure
+
+      - name: Build the deb
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p dist/kylin
+          if bash packaging/kylin/v10-sp1/build-offline-deb.sh \
+              payload closure "${{ steps.version.outputs.version }}" dist/kylin \
+            > assemble.log 2>&1; then
+            tail -3 assemble.log
+          else
+            # The full log first (dpkg-deb's errors run to a second line the grep below swallows).
+            sed -n '1,40p' assemble.log | while IFS= read -r l; do
+              e="${l//\%/%%}"
+              printf '::error ::%s\n' "${e:0:400}"
+            done || true
+            grep -aE '^E: |error|失败|缺少' assemble.log | sed -n '1,8p' | while IFS= read -r l; do
+              e="${l//\%/%%}"
+              printf '::error ::%s\n' "${e:0:400}"
+            done || true
+            exit 1
+          fi
+
+      - name: Upload assemble log
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: rustgis-kylin-assemble-log
+          path: assemble.log
+          if-no-files-found: warn
+
+      - name: Upload workflow artifact
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: rustgis-kylin-aarch64
+          path: |
+            dist/kylin/*.deb
+            dist/kylin/*.sha256
+            dist/kylin/glibc-scan-report.txt
+            dist/kylin/closure-manifest.txt
+          if-no-files-found: error
+
+  # 验证：裸的同源系统（无 GUI 库、无 systemd）里安装 deb 并断言零升级。
+  # GitHub 提供的 ARM runner（公开仓库免费）上原生跑；x64 宿主走 QEMU 模拟，
+  # 模拟器的冒烟失败只告警——模拟器崩溃不构成对真机的判负。
+  verify:
+    name: Verify the offline install (ARM runner, or x64 + QEMU)
+    needs: [assemble]
+    runs-on: ${{ vars.RUSTGIS_ARM64_RUNNER || 'ubuntu-latest' }}
+    timeout-minutes: 120
+    steps:
+      - name: Detect host architecture
+        id: host
+        run: echo "arch=$(uname -m)" >> "$GITHUB_OUTPUT"
+
+      # x64 宿主需要 QEMU binfmt 才能运行 arm64 容器；原生 arm64 跳过模拟直接运行。
+      - if: steps.host.outputs.arch != 'aarch64'
+        uses: docker/setup-qemu-action@v3
+        with:
+          platforms: arm64
+
+      # checkout 必须在 download-artifact 之前：checkout 默认 clean 会把先下载的文件清掉。
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: rustgis-kylin-aarch64
+          path: dist/kylin
+
+      - name: Verify in a bare same-origin system
+        env:
+          # 原生 arm64：运行时冒烟是硬门禁；QEMU：冒烟失败仅告警（模拟器不判真机死刑）
+          RUSTGIS_VERIFY_NATIVE: ${{ steps.host.outputs.arch == 'aarch64' && '1' || '0' }}
+        run: |
+          set -euo pipefail
+          log=dist/kylin/verify.log
+          : > "$log"
+          if docker run --rm \
+            --platform linux/arm64 \
+            -v "$PWD:/repo" -w /repo \
+            -e RUSTGIS_VERIFY_NATIVE \
+            ubuntu:20.04 \
+            bash packaging/kylin/v10-sp1/verify-offline-deb.sh \
+              dist/kylin/RustGIS-*-kylin-v10-sp1-aarch64-glibc2.31-offline.deb >> "$log" 2>&1; then
+            echo "== tail of verify.log =="
+            tail -5 "$log"
+          else
+            {
+              echo "== tail of verify.log =="
+              tail -15 "$log" | tr -d '\r'
+              echo "== error lines =="
+              grep -aE '^E: |dpkg:|not found|ERROR' "$log" | sed -n '1,8p' || true
+            } > /tmp/verify-diag.txt
+            # Linux runner 不支持 ::error 的 title 参数；日志另存工件兜底
+            grep -av '^$' /tmp/verify-diag.txt | sed -n '1,8p' | while IFS= read -r l; do
+              e="${l//\%/%%}"
+              printf '::error ::%s\n' "${e:0:400}"
+            done || true
+            exit 1
+          fi
+
+      - name: Upload verify log
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: rustgis-kylin-verify-log
+          path: dist/kylin/verify.log
+          if-no-files-found: warn

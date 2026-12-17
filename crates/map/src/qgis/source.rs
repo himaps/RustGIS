@@ -580,9 +580,13 @@ fn is_pmtiles(url: &str) -> bool {
 
 /// The path of a `file:` address: `file:///abs/x` (`file:///C:/x` on Windows) or `file:./x`.
 /// `None` for any other address, and for a `file://` one with a host (`file://server/share/x`, a
-/// network share), which isn't a path here.
+/// network share), which isn't a path here; the host `localhost` is this computer (RFC 8089).
 fn file_url_path(url: &str) -> Option<&str> {
     let path = match url.strip_prefix("file://") {
+        // `file://localhost/x`: this computer, its path as `file:///x`.
+        Some(p) if p.get(..9).is_some_and(|h| h.eq_ignore_ascii_case("localhost")) && matches!(p.as_bytes().get(9), Some(b'/') | None) => {
+            p.get(9..).filter(|rest| !rest.is_empty()).unwrap_or("/")
+        }
         // `file://C:/x`: a drive, written with two slashes.
         Some(p) if p.as_bytes().first().is_some_and(u8::is_ascii_alphabetic) && p.as_bytes().get(1) == Some(&b':') => p,
         Some(p) if !p.starts_with('/') => return None,
@@ -791,7 +795,7 @@ fn virtual_layer(datasource: &str, dir: &str) -> Source {
                 None => Some(VirtualFrom::Missing(format!("the layer `{}` it selects from isn't in the project", cut_said(&table, 100)))),
             };
             // (One longer than RustGIS reads is left as it is, for the project to note.)
-            (from, filter.map(|f| if f.len() > rustgis_data::query::MAX_LEN { f } else { unqualified(&f, &table) }))
+            (from, filter.map(|f| if f.chars().count() > rustgis_data::query::MAX_LEN { f } else { unqualified(&f, &table) }))
         }
         None => (None, None),
     };
@@ -1023,6 +1027,145 @@ pub(super) fn absolute(path: &str, dir: &str) -> String {
 pub fn is_drive_relative(path: &str) -> bool {
     let b = path.trim().as_bytes();
     b.get(1) == Some(&b':') && b.first().is_some_and(u8::is_ascii_alphabetic) && !matches!(b.get(2), Some(b'/' | b'\\'))
+}
+
+/// Where a QGIS image (a raster image marker or a picture annotation) comes from.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ImageSource {
+    /// Embedded inline (`base64:…`).
+    Base64,
+    /// A local file path, resolved from the project's folder when relative.
+    File(String),
+}
+
+/// Whether `path` starts with two path separators (`\\`, `//`, `/\`, `\/`), i.e. a UNC/network share.
+fn is_unc_path(path: &str) -> bool {
+    path.len() > 1 && path.chars().take(2).all(|c| c == '\\' || c == '/')
+}
+
+/// Strips the user-opened project folder `dir` and its following separator from `file`, returning
+/// the remainder. For UNC project folders, `/` and `\` are treated as equivalent in the prefix so
+/// Qt's forward-slash UNC spelling matches a Windows backslash folder, and letters match in either
+/// case, as Windows matches server, share and folder names.
+fn strip_project_dir<'a>(file: &'a str, dir: &str) -> Option<&'a str> {
+    let base = dir.trim_end_matches(['/', '\\']);
+    if base.is_empty() {
+        return None;
+    }
+    if let Some(rest) = file.strip_prefix(base).and_then(|r| r.strip_prefix(['/', '\\'])) {
+        return Some(rest);
+    }
+    if is_unc_path(base) {
+        let mut f = file.char_indices();
+        for bc in base.chars() {
+            let (_, fc) = f.next()?;
+            let both_sep = matches!(bc, '/' | '\\') && matches!(fc, '/' | '\\');
+            if !fc.eq_ignore_ascii_case(&bc) && !both_sep {
+                return None;
+            }
+        }
+        let (_, sep) = f.next()?;
+        if matches!(sep, '/' | '\\') {
+            return f.next().and_then(|(i, _)| file.get(i..));
+        }
+    }
+    None
+}
+
+/// Whether `file` already names a file inside `dir` (not empty, not starting with a separator,
+/// and never climbing above `dir` through `..` segments).
+fn is_under_project_dir(file: &str, dir: &str) -> bool {
+    let Some(rest) = strip_project_dir(file, dir) else {
+        return false;
+    };
+    if rest.is_empty() || rest.starts_with(['/', '\\']) {
+        return false;
+    }
+    let mut depth = 0usize;
+    for seg in rest.split(['/', '\\']) {
+        match seg {
+            "" | "." => {}
+            ".." => {
+                let Some(next) = depth.checked_sub(1) else {
+                    return false;
+                };
+                depth = next;
+            }
+            _ => depth += 1,
+        }
+    }
+    depth > 0
+}
+
+/// Why an image path that starts in a project folder on a network share but leaves it (`..`, an
+/// empty segment) isn't read: only the folder the user opened is, not the rest of the share.
+const LEAVES_SHARED_FOLDER: &str =
+    "whose image file leaves the project's folder on a network share, which RustGIS doesn't open outside that folder";
+
+/// Why an image at `path` (already joined to `dir` when relative) on a network share isn't read,
+/// or `None` when it isn't on one or is inside the project's folder `dir`: the rule a raster image
+/// or SVG marker's file and a picture annotation share.
+pub(super) fn share_refusal(path: &str, dir: &str) -> Option<&'static str> {
+    if !is_unc_path(path) || is_under_project_dir(path, dir) {
+        None
+    } else if strip_project_dir(path, dir).is_some() {
+        Some(LEAVES_SHARED_FOLDER)
+    } else {
+        Some("whose image is on a network share, which RustGIS doesn't open")
+    }
+}
+
+/// Shared validation for [`local_image_source`] (`resolve = true`, for raw XML paths) and
+/// [`check_resolved_image_source`] (`resolve = false`, for paths already resolved against `dir`).
+fn check_image_source(file: &str, dir: &str, resolve: bool) -> Result<ImageSource, &'static str> {
+    let file = file.trim();
+    if file.starts_with("base64:") {
+        Ok(ImageSource::Base64)
+    } else if file.get(..11).is_some_and(|p| p.eq_ignore_ascii_case("attachment:")) {
+        Err("whose image is kept inside the .qgz project, which RustGIS doesn't read it from")
+    } else if file.get(..5).is_some_and(|p| p.eq_ignore_ascii_case("file:")) {
+        // A local file, not one on the web: said as such, with what to do.
+        Err("whose image is given as a file: address, which picture annotations don't read; give its path")
+    } else if file.contains("://") {
+        Err("whose image is at a web address, which RustGIS doesn't fetch")
+    } else if !is_relative(file) && is_under_project_dir(file, dir) {
+        Ok(ImageSource::File(file.to_string()))
+    } else if is_unc_path(file) && strip_project_dir(file, dir).is_some() {
+        Err(LEAVES_SHARED_FOLDER)
+    } else if is_unc_path(file) {
+        // Looking a share up can sign in to the host the file names, which a style or
+        // project chose (as an archive on one isn't opened either).
+        Err("whose image is on a network share, which RustGIS doesn't open")
+    } else if is_drive_relative(file) {
+        Err("whose image file is relative to a drive's working folder, which no project folder tells")
+    } else if is_relative(file) && dir.is_empty() {
+        Err("whose image file is relative to a folder the import wasn't given")
+    } else if resolve {
+        let resolved = absolute(file, dir);
+        if is_unc_path(&resolved) && !is_under_project_dir(&resolved, dir) {
+            Err(LEAVES_SHARED_FOLDER)
+        } else {
+            Ok(ImageSource::File(resolved))
+        }
+    } else {
+        Ok(ImageSource::File(file.to_string()))
+    }
+}
+
+/// Checks a QGIS picture annotation's `path` against `dir` (empty when the import has no project
+/// folder). A raster image or SVG marker's file goes through `symbol::read_images`, which also
+/// reads `file:` addresses but refuses shares through the same [`share_refusal`] and attachments
+/// in either case, as here. Rejects `.qgz` attachments, web addresses, network shares
+/// (`\\host\share`, `//host/share`, `/\host\share`, `\/host/share`) outside the user-opened
+/// project folder `dir`, drive-relative paths (`C:foo.png`), and relative paths without a folder.
+pub fn local_image_source(file: &str, dir: &str) -> Result<ImageSource, &'static str> {
+    check_image_source(file, dir, true)
+}
+
+/// Validates a picture path already resolved against `dir` without joining `dir` a second time.
+/// Applies the same safety checks as [`local_image_source`].
+pub fn check_resolved_image_source(file: &str, dir: &str) -> Result<ImageSource, &'static str> {
+    check_image_source(file, dir, false)
 }
 
 /// Whether `path` is relative to the project's folder: not absolute (`/…`, `\…`, `C:\…`), not
@@ -1837,6 +1980,24 @@ mod tests {
             ("file:///maps/t.mbtiles", "/maps/t.mbtiles"),
         ] {
             assert_eq!(archive_path(url, "/p"), path, "{url}");
+        }
+    }
+
+    /// `file://localhost/…` is this computer's file (RFC 8089), as `file:///…` is; another host is
+    /// a network share, not a path here.
+    #[test]
+    fn a_file_address_on_localhost_is_this_computers_path() {
+        for (url, path) in [
+            ("file://localhost/maps/t.mbtiles", "/maps/t.mbtiles"),
+            ("file://LocalHost/C:/maps/t.mbtiles", "C:/maps/t.mbtiles"),
+            ("file://localhost/maps/my%20tiles.mbtiles", "/maps/my tiles.mbtiles"),
+        ] {
+            assert_eq!(archive_path(url, "/p"), path, "{url}");
+            assert_eq!(file_address_path(url).as_deref(), Some(path), "{url}");
+        }
+        assert_eq!(file_url_path("file://localhost"), Some("/"));
+        for url in ["file://host/share/t.mbtiles", "file://localhostess/t.mbtiles"] {
+            assert_eq!(file_url_path(url), None, "{url}");
         }
     }
 }

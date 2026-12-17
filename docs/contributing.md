@@ -9,17 +9,15 @@ for the conventions.
 3. Run `cargo xtask ci` and `pre-commit run --all-files`.
 4. Open a pull request. Rust CI runs on Linux by default. A maintainer can label it `ci:windows`,
    `ci:macos` or `ci:full` to test those platforms before merging (`ci:windows` tests Windows x64
-   and ARM64); pushes to `main` test them all. `ci:full` also builds the release apps. The nightly
-   workflow tests and release-builds them all when there are new commits, and opens an issue on
-   failure.
-5. The docs workflow builds a site and web-app preview. A fork's preview needs a maintainer to
+   and ARM64); pushes to `main` test them all. `ci:full` also builds the release apps.
+5. The docs workflow builds a site preview when a pull request changes the docs, and the web app
+   in it too when a maintainer adds the `preview` label. A fork's preview needs a maintainer to
    add `preview` or re-run the workflow, for each new commit. Previews share one origin, so the
    preview app keeps its settings, including AI provider keys, only until the page closes.
 
 Pull requests merge through a merge queue: the queue tests each one merged with `main` and the
 pull requests ahead of it, and squash-merges it only if that passes, so two changes that pass apart
-but break together never reach `main`. The queue runs CI's Linux jobs; the Python package, Docker
-images and the phone apps are tested by the push to `main` after the merge. A maintainer's `automerge` label approves a pull request and
+but break together never reach `main`. A maintainer's `automerge` label approves a pull request and
 adds it to the queue after its required checks pass. Pushing again removes the label and disables auto-merge; removing the label also
 disables it.
 
@@ -40,7 +38,7 @@ defect too large for the pull request gets an issue, filed and linked from the r
 the marker.
 
 The Claude review ends each inline comment with its category (`Category: bug`, security,
-performance, quality or agents-md). CI's **Review deferrals** check, which runs on each push and again in the
+performance, quality or agents-md). CI's **Preflight** job (`No defect left for the release quality pass`), which runs on each push and again in the
 merge queue, fails when a reply leaves a bug, security or AGENTS.md finding for the release quality
 pass. A maintainer can override it for one finding by ending a reply in its thread with
 `<!-- deferral-approved -->` and running the check again. The override isn't a reason: it records
@@ -49,8 +47,8 @@ collaborator, and the pull request's author may be that maintainer. Comments fro
 other reviewers carry no category, so the check lets them through: those reviewers answer the
 reply themselves.
 
-The limits in `xtask/row-uses.txt` and `xtask/memory-limits.txt` only go down. CI's **Limits only go
-down** check, which runs on each push and again in the merge queue, fails when a pull request raises
+The limits in `xtask/row-uses.txt` and `xtask/memory-limits.txt` only go down. CI's **Preflight**
+job (`No limit raised`), which runs on each push and again in the merge queue, fails when a pull request raises
 or removes one against the base commit; a new memory scenario is fine. A maintainer
 approves a deliberate raise (or a removed scenario) by commenting on the pull request, or reviewing
 it, with the line the failure prints for it on a line of its own, such as
@@ -69,8 +67,9 @@ destroy user data.
 ## Developer checks
 
 `cargo xtask ci` runs `cargo fmt --all --check`,
-`cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace -q` and
-`cargo xtask layers`. The pre-commit hooks also check TOML, YAML, JSON, whitespace and large files.
+`cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace -q`,
+`cargo xtask layers`, `cargo xtask test-hygiene`, `cargo xtask attribution`, `cargo xtask rows`
+and `cargo xtask schema --check`. The pre-commit hooks also check TOML, YAML, JSON, whitespace and large files.
 CI separately builds `rustgis-web` for `wasm32-unknown-unknown` and runs
 `cargo deny --locked check licenses sources` against `deny.toml`, including development
 dependencies. The fuzz workflow applies the same source policy using `fuzz/deny.toml`, which
@@ -94,8 +93,9 @@ bug to fix, not a retry to rely on; the retries are a stopgap for tests that wai
 A pull request's CI runs the tests of the packages it changes and those that depend on them, as
 `cargo xtask changed --list` finds them. The whole workspace is tested for a push to `main`, a
 `ci:` label, a manual run on every platform, a change to `Cargo.lock`, `rust-toolchain*`, `.github/`
-or `.config/`, and a file outside every package that nothing includes. Lint, the wasm build, the
-licence check and the schema check always run whole. The `Tests pass` job fails when any other job
+or `.config/`, and a file outside every package that nothing includes. Lint and the wasm build
+always run whole; the licence and schema checks run on pull requests and merge groups only when
+their watched files change. The `Tests pass` job fails when any other job
 does; it is the check to require before merging.
 
 Workflow actions are pinned to full commit SHAs with the previous version or branch in a comment.
@@ -108,7 +108,12 @@ Other workspace tasks:
 | --- | --- |
 | `cargo xtask changed [--list] [base]` | Run the `cargo xtask ci` checks on only the packages your branch changes and those that depend on them: a quicker check while you work. A file outside every package that no package includes, such as `Cargo.lock`, checks the whole workspace. `--list` prints the packages without checking them |
 | `cargo xtask layers` | Check crate dependency direction (target-specific dependencies included) and keep UI dependencies out of lower layers; a new crate under `crates/` needs a layer in `LAYERS` |
+| `cargo xtask test-hygiene` | Check tests for documented timer waits (`// test-wait:`), `#[ignore = "..."]` reasons and tautological assertions |
 | `cargo xtask attribution` | Check that every image and font file has a row in `ATTRIBUTION.md` (its path, a directory above it or a pattern in backticks; a bare name covers a file at the repository root) |
+| `cargo xtask rows [--update]` | Check that direct `Feature` row accesses outside `rustgis-data` stay within `xtask/row-uses.txt`; `--update` writes a lower count |
+| `cargo xtask memory` | Measure peak memory of representative CLI workflows against `xtask/memory-limits.txt` (Linux) |
+| `cargo xtask commands` | Refresh `crates/engine/command-surface.txt` after adding, removing or renaming a registered command or parameter |
+| `cargo xtask schema [--check]` | Regenerate `schema/project.schema.json` from the saved project types, or verify it is up to date (`--check`) |
 | `cargo xtask notices` | Regenerate the shipped `THIRD-PARTY-LICENSES.txt` files after changing dependencies, or after adding code or data from another project to `INCLUDED` in `xtask/src/notices.rs` (with its licence text in `third-party/`); requires `cargo-about` |
 | `cargo xtask notices --check` | Check the notices without writing them; stale notices warn in CI but block releases |
 | `cargo xtask web-pwa <dir>` | Generate the service worker in a Trunk build output directory, such as `dist/web` |
@@ -123,8 +128,9 @@ to English until the catalogs are updated; see [Languages](i18n.md).
 RustGIS writes, separate from the application release version; `READ_FORMAT` is the newest it
 reads. Project, map, layer and style imports check a top-level `format`, and a top-level
 `requires` (the capabilities a document needs, `CAPABILITIES` listing those this RustGIS knows),
-before interpreting their payloads. Missing metadata remains supported legacy content;
-style files currently remain arrays. Current companion writers keep their existing output.
+before interpreting their payloads. Missing metadata remains supported legacy content. A style
+file is the bare array of styles unless a style uses a capability; then it is an object holding
+`format`, `requires` and the array as `styles`. Current companion writers keep their existing output.
 Every project serialization, including templates and packages, writes the current `FORMAT`,
 even when the project was loaded from an older supported file.
 These reader checks prepare for future writers; they do not protect already released readers
@@ -136,9 +142,8 @@ where it is read; a format beyond `READ_FORMAT` is for a change a capability can
 includes additive fields that parse successfully but disappear when an older writer saves. Task,
 presentation and notebook documents, and models inside a task's steps, don't check `requires` yet:
 a change to them that an older reader would lose needs that check first (see
-[maintaining](maintaining.md#saved-files-and-settings)). For a style file that needs metadata,
-the future writer must use an object rather than the legacy array; readers with this guard refuse
-its newer format before interpreting it.
+[maintaining](maintaining.md#saved-files-and-settings)). A style file needing
+metadata is written as that object, never as the legacy array, which can't hold it.
 A payload or wrapper for such a new format belongs in that future change. Keep existing legacy
 readers and test that unsupported versions fail before typed deserialization, normalization or
 source reopening, including alternate import and package paths.
@@ -341,10 +346,11 @@ the checksums beside them, and run
 
 A test that runs GDAL or DuckDB is skipped where the program isn't installed. It starts with
 `if !gdal::test_runs().unwrap() { return; }` (or `duckdb::test_runs()`, or `raster::gdal::test_runs()`
-for GDAL's raster programs), not with `available()` or `usable()`. CI's `GDAL and DuckDB` job
-installs both and sets `RUSTGIS_REQUIRE_GDAL` and `RUSTGIS_REQUIRE_DUCKDB`, so there a missing
-program fails the test instead of skipping it. The usual test jobs install neither, so they keep
-covering what a user without them sees. To run them the same way locally:
+for GDAL's raster programs), not with `available()` or `usable()`. CI's `GDAL and DuckDB` step (in
+`Test (ubuntu-latest)` or its shards) installs both and sets `RUSTGIS_REQUIRE_GDAL` and `RUSTGIS_REQUIRE_DUCKDB`,
+so there a missing program fails the test instead of skipping it. The earlier test step runs before
+they are installed, so it keeps covering what a user without them sees. To run them the same way
+locally:
 `RUSTGIS_REQUIRE_GDAL=1 RUSTGIS_REQUIRE_DUCKDB=1 cargo test -p rustgis-data -p rustgis-engine`.
 
 ### Performance regressions
@@ -405,15 +411,30 @@ pane (see [AI Assistant](user-guide/assistant.md#choosing-a-model)).
    requests.
 2. Bump `version` in the workspace `Cargo.toml` and merge it.
 3. Refresh third-party notices if dependencies changed (`cargo xtask notices`).
-4. Run the **Release dry run** workflow, which checks the version and builds the desktop/CLI
-   packages without publishing anything:
-   `gh workflow run release-dry-run.yml -R opengeos/RustGIS --ref main -f version=<version>`
-5. When it passes, publish a GitHub release tagged `v<version>` (the tag must match `Cargo.toml`).
+4. Push a tag `v<version>` (the tag must match `Cargo.toml`). The **Release** workflow builds
+   when the tag is pushed and attaches to that tag's release page:
+   - `RustGIS-<version>-windows-x86_64-setup.exe` - the NSIS installer for Windows x64;
+   - `RustGIS-<version>-kylin-v10-sp1-aarch64-glibc2.31-offline.deb` - the self-contained
+     offline package for 银河麒麟桌面 V10 SP1 (glibc 2.31) aarch64; its runtime dependency
+     closure ships inside and fills a fully offline system without ever upgrading one of the
+     system's own packages ([packaging/kylin/README.md](../packaging/kylin/README.md));
+   - `SHA256SUMS` - the digests of the two installers.
 
-The **Release** workflow then builds and attaches the Windows installers, zip and MSIX, the
-macOS DMGs, the Linux tarballs, `.deb` and `.rpm` packages and AppImages, and `SHA256SUMS`. To try the packaging locally:
+To try the Windows packaging locally:
 
 ```sh
 cargo build --release --locked -p rustgis -p rustgis-cli
-packaging/package.sh <version>  # writes dist/ for the host platform
+PKG_ONLY=setup packaging/package.sh <version>  # writes dist/ for the host platform
 ```
+
+The Kylin package is built by the reusable workflow
+[`.github/workflows/kylin-arm64-build.yml`](../.github/workflows/kylin-arm64-build.yml)
+(参照 himaps/ZCode 的 aarch64 流水线设置：x64 上收闭包与组装，GitHub 的 ARM64 runner 上
+编译，ARM runner 或 QEMU 上验证). To dry-run that whole aarch64 pipeline without
+publishing a release:
+
+```sh
+gh workflow run kylin-arm64-build.yml -R opengeos/RustGIS --ref main
+```
+
+See [packaging/kylin/README.md](../packaging/kylin/README.md).

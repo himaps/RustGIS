@@ -183,6 +183,33 @@ fn web_shell(dir: &std::path::Path, template: &str) -> Result<(Vec<String>, Stri
     Ok((files, format!("{h:016x}")))
 }
 
+/// The files `text` loads by its own address: an `<img>`'s `src`, the `href` of an icon's
+/// `<link>`, and — in the web app manifest, `manifest` — every icon's `"src"`. Links to other
+/// pages and sites are not files the page loads, and are left out.
+fn loaded_files(text: &str, manifest: bool) -> Vec<String> {
+    let attribute = |tag: &str, name: &str| -> Option<String> {
+        let open = format!("{name}=\"");
+        let at = tag.find(&open)? + open.len();
+        tag[at..].split('"').next().map(str::to_string)
+    };
+    let mut out: Vec<String> = text
+        .split('<')
+        .filter(|tag| {
+            tag.starts_with("img ")
+                || (tag.starts_with("link ") && attribute(tag, "rel").is_some_and(|rel| rel == "icon" || rel == "apple-touch-icon"))
+        })
+        .filter_map(|tag| attribute(tag, "src").or_else(|| attribute(tag, "href")))
+        .collect();
+    if manifest {
+        let mut rest = text;
+        while let Some(at) = rest.find("\"src\"") {
+            rest = &rest[at + 5..];
+            out.extend(rest.split('"').nth(1).map(str::to_string));
+        }
+    }
+    out
+}
+
 /// A JavaScript string literal holding `s`.
 fn js_string(s: &str) -> String {
     let mut q = String::from("\"");
@@ -213,6 +240,22 @@ fn web_pwa(dir: Option<String>) -> Result<(), String> {
     let dir = std::path::PathBuf::from(dir.ok_or("usage: cargo xtask web-pwa <trunk build output, e.g. dist/web>")?);
     let template = std::fs::read_to_string(root().join("apps/rustgis-web/sw.js")).map_err(|e| format!("apps/rustgis-web/sw.js: {e}"))?;
     let (files, version) = web_shell(&dir, &template)?;
+    // Every file the page and its manifest load is in the build: one that isn't (an icon left out
+    // of the copy, or one named on another host) is a broken image or a missing icon on a closed
+    // network, and shows only once the site is deployed there.
+    for name in ["index.html", "manifest.webmanifest"] {
+        let text = std::fs::read_to_string(dir.join(name)).map_err(|e| format!("{}: {e}", dir.join(name).display()))?;
+        for file in loaded_files(&text, name.ends_with(".webmanifest")) {
+            let local = file.strip_prefix("./").unwrap_or(&file);
+            if local.starts_with("http://") || local.starts_with("https://") || local.starts_with("//") || !files.iter().any(|f| f == local)
+            {
+                return Err(format!(
+                    "{name} loads {file}, which the build at {} doesn't hold: a machine on a closed network would miss it",
+                    dir.display()
+                ));
+            }
+        }
+    }
     let sw = web_sw(&template, &files, &version)?;
     std::fs::write(dir.join("sw.js"), sw).map_err(|e| format!("{}: {e}", dir.display()))?;
     println!("web-pwa: {} caches {} files (version {version})", dir.join("sw.js").display(), files.len());
@@ -357,6 +400,34 @@ mod tests {
         std::fs::remove_file(dir.join("index.html")).unwrap();
         assert!(web_shell(&dir, "sw").is_err());
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    // The page and its manifest load only files the app ships (its icons, copied into the
+    // build): a closed network reaches no asset host, and a file named on one is a broken image.
+    #[test]
+    fn web_page_and_manifest_load_only_files_the_app_ships() {
+        let app = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("..").join("apps").join("rustgis-web");
+        let page = std::fs::read_to_string(app.join("index.html")).unwrap();
+        let manifest = std::fs::read_to_string(app.join("manifest.webmanifest")).unwrap();
+        let named: Vec<String> = loaded_files(&page, false).into_iter().chain(loaded_files(&manifest, true)).collect();
+        // A page's link to another site is not a file it loads.
+        assert!(page.contains("href=\"https://web.rustgis.app\"") && !named.iter().any(|f| f.contains("web.rustgis.app")));
+        for icon in [
+            "icons/favicon.png",
+            "icons/logo.png",
+            "icons/icon-192.png",
+            "icons/icon-512.png",
+            "icons/icon-maskable-512.png",
+            "icons/apple-touch-icon.png",
+        ] {
+            assert!(named.iter().any(|f| f == icon), "{icon} is named by the page or its manifest: {named:?}");
+        }
+        for file in &named {
+            assert!(!file.contains("://") && !file.starts_with("//"), "{file} is on another host");
+            assert!(app.join(file).is_file(), "{file} is not a file the web app ships");
+        }
+        // Only an icon's own address counts: the manifest link and Trunk's copies are not loaded files.
+        assert_eq!(named.len(), 6, "the page's two icons and its logo, and the manifest's three icons, not {named:?}");
     }
 
     /// A dependency as (name, kind, target), as `cargo metadata` gives them.

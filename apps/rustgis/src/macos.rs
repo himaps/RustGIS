@@ -42,6 +42,7 @@ pub fn titlebar() -> Option<TitlebarMetrics> {
     let pref = NSUserDefaults::standardUserDefaults().stringForKey(ns_string!("AppleActionOnDoubleClick"));
     Some(TitlebarMetrics {
         left_inset: left_inset.unwrap_or(fallback.left_inset),
+        right_inset: 0.0,
         height: if height > 0.0 { height } else { fallback.height },
         double_click: double_click_from(pref.map(|s| s.to_string()).as_deref()),
     })

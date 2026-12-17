@@ -8,10 +8,12 @@ use serde_json::Value;
 /// undo cannot reverse the external write, so its committed sync record follows the file.
 pub fn commands() -> Vec<C> {
     vec![
-        C::new("source.syncState", "Source File State", "Data › Data Source", sync_state).roles(&[]).effects(crate::policy::Effects::NONE.with(crate::policy::Effect::Files)).view().params(
+        C::new("source.syncState", "Source File State", "Data › Data Source", sync_state).roles(&[]).effects(crate::policy::Effects::NONE.with(crate::policy::Effect::Files)).view()
+            .read_ahead("Source File State", false, |s, p, _| Ok(sync_ahead(s, p).into()))
+            .params(
             r#"{"layer"?: "name|id (default: the active layer): one read whole from a Shapefile or .geojson file"} — whether it has edits its file lacks ("edited"), the file changed since it was read ("sourceChanged"), both ("both") or neither ("inSync"), and which of the file's parts changed"#,
         ),
-        C::new("source.publish", "Publish to Source", "Data › Data Source", |s, p| super::exports::write_here(s, p, "source.publish")).roles(&[]).effects(crate::policy::Effects::NONE.with(crate::policy::Effect::Files).with(crate::policy::Effect::Edits)).view().params(
+        C::new("source.publish", "Publish to Source", "Data › Data Source", |s, p| super::exports::write_here(s, p, "source.publish")).roles(&[]).effects(crate::policy::Effects::NONE.with(crate::policy::Effect::Files).with(crate::policy::Effect::Edits)).export("Publish to Source", publish_work).view().params(
             r#"{"layer"?: "name|id (default: the active layer): one read whole from a Shapefile or .geojson file"} — writes the layer's edits back over its source; refused, with nothing written, when the source changed or a rewrite would lose data, metadata or number text. Shapefiles keep their code page, column layout and .prj; GeoJSON keeps its document kind, collection name and feature ids"#,
         ),
     ]
@@ -48,13 +50,18 @@ fn record(l: &rustgis_map::Layer) -> Result<(&rustgis_data::sync::Synced, &str),
 /// and its record is of the files written and those rows, so it reads `inSync`; the project then
 /// has a change to save.
 pub(crate) fn publish_work(s: &Session, p: &Value) -> Result<super::exports::Work, String> {
+    const WEB: &str = "the web app can't write files on this computer; publish from the desktop app";
     let id = s.layer_id(p)?;
     let l = s.map().layer(id).ok_or("the layer no longer exists")?;
+    // The layer's own source is written, not a path a download could be named after.
+    if s.downloads_files() {
+        return Err(WEB.into());
+    }
     let (synced, path) = record(l)?;
     #[cfg(target_arch = "wasm32")]
     {
         let _ = (synced, path);
-        Err("the web app can't write files on this computer".into())
+        Err(WEB.into())
     }
     #[cfg(not(target_arch = "wasm32"))]
     {
@@ -92,42 +99,36 @@ pub(crate) fn publish_work(s: &Session, p: &Value) -> Result<super::exports::Wor
                     refused_notes: Vec::new(),
                     notes: [format!("{name} has no edits its file lacks, so {path} wasn't written")].into_iter().collect(),
                     written_path: None,
+                    download: None,
                     then: None,
                     owner: None,
                     crs_used: Vec::new(),
+                    crs_converted: Vec::new(),
                 });
             }
             let publish =
                 if path.to_ascii_lowercase().ends_with(".shp") { rustgis_data::publish::shapefile } else { rustgis_data::publish::geojson };
             let published = publish(&dataset, std::path::Path::new(&path), &synced).map_err(|e| e.to_string())?;
-            // The layer as the file now reads it, its features keeping their ids: what the layer
-            // holds once published, and its record (the file reads so next time too).
-            let mut held = dataset.clone();
-            let ids: Vec<u64> = dataset.features.iter().map(|f| f.id).collect();
-            held.features = published
-                .read
-                .features
-                .iter()
-                .zip(&ids)
-                .map(|(f, id)| rustgis_data::Feature { id: *id, ..f.clone() })
-                .collect::<Vec<_>>()
-                .into();
-            held.fields = published.read.fields.clone();
-            for field in &mut held.fields {
-                if let Some(was) = dataset.fields.iter().find(|was| was.name == field.name) {
-                    field.alias = was.alias.clone();
-                }
-            }
-            held.crs = published.read.crs;
-            // In the system the file is read in, which a layer a project saved before RustGIS
-            // kept a file's own coordinates (held in longitude/latitude) takes with them.
-            held.held_in = published.read.coord_crs();
             // Already hashed before the files were placed: Cancel must not leave a successful
             // write without its sync record. Feature ids do not contribute to the digest.
             let new = rustgis_data::sync::Synced { files: published.files, rows: published.rows, native: published.native };
             // Unchanged when the file reads as the layer is: compared by the digest of the kind
             // the new record keeps, hashed above.
-            let held = (of_kind(new.native.is_some()) != Some(new.digest())).then_some(held);
+            let held = (of_kind(new.native.is_some()) != Some(new.digest())).then(|| {
+                // The layer as the file now reads it, its features keeping their ids: move the
+                // freshly read dataset in place rather than cloning every feature.
+                let mut read = published.read;
+                read.features.copy_ids_from(&dataset.features);
+                for field in &mut read.fields {
+                    if let Some(was) = dataset.fields.iter().find(|was| was.name == field.name) {
+                        field.alias = was.alias.clone();
+                    }
+                }
+                // In the system the file is read in, which a layer a project saved before RustGIS
+                // kept a file's own coordinates (held in longitude/latitude) takes with them.
+                read.held_in = read.coord_crs();
+                read
+            });
             let (said, written_path) = (path.clone(), Some(path.clone()));
             let then: Then = Box::new(move |s: &mut Session, _: &mut Value| {
                 let mark = s.notice_mark();
@@ -166,11 +167,13 @@ pub(crate) fn publish_work(s: &Session, p: &Value) -> Result<super::exports::Wor
                 answer: serde_json::json!({"layer": id, "path": path, "published": true, "features": published.features}),
                 diagnostics: Vec::new(),
                 refused_notes: Vec::new(),
-                notes: published.notes.into(),
+                notes: published.notes,
                 written_path,
+                download: None,
                 then: Some(then),
                 owner: None,
                 crs_used: Vec::new(),
+                crs_converted: Vec::new(),
             })
         }))
     }
@@ -191,6 +194,8 @@ struct Checked {
     dataset: rustgis_data::Dataset,
     rows: Result<u64, String>,
     changed: Result<Vec<String>, String>,
+    /// Keeps the rows hashed in Undo's memory budget while the check holds them (#4191).
+    _retained: crate::undo_memory::ReadRows,
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -214,10 +219,11 @@ pub(crate) fn sync_ahead(s: &Session, p: &Value) -> Option<super::reads::ReadWor
     let id = s.layer_id(p).ok()?;
     let l = s.map().layer(id)?;
     let (synced, path, dataset) = (l.synced.clone()?, l.dataset.source.clone().filter(|p| local_file(p))?, l.dataset.clone());
+    let retained = s.undo_memory.readers().retain(dataset.features.pieces().collect());
     Some(super::reads::ahead("Source File State", ahead_key(id), move || {
         let changed = synced.files.changed(std::path::Path::new(&path)).map_err(|e| e.to_string());
         let rows = synced.digest_of(&dataset).map_err(|e| e.to_string());
-        Checked { synced, path, dataset, rows, changed }
+        Checked { synced, path, dataset, rows, changed, _retained: retained }
     }))
 }
 

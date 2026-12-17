@@ -3,7 +3,7 @@
 ## Exporting
 
 **Publish › Output › Export Map** writes the map view as a PNG with labels, the scale bar and
-tile credits. The ribbon exports at 192 DPI; `share.exportMap` accepts `width` and `height`
+the map's credits. The ribbon exports at 192 DPI; `share.exportMap` accepts `width` and `height`
 in points, with the whole view fitted in them, and a `dpi` value (96 by default). A point is a
 pixel at 96 DPI, so `"width": 400` at 192 DPI is an image 800 pixels wide.
 
@@ -23,10 +23,19 @@ said. An export holds
 at most 8000 points a side, PNG or GeoTIFF: with no `width` or `height`, a larger view is cut to
 its middle; a `width` or `height` past 8000 is drawn at 8000, holding less ground than asked (the whole
 view still fits). Either way the
-export says so. In a GeoTIFF,
-tiles still on their way when the export stops waiting, streamed layers still reading the view,
-and tile layers that can't be drawn leave gaps that would pass for data, so its export warns
-about them. The web app's Export Map downloads a PNG. A projection
+export says so.
+
+Every export (a PNG, a GeoTIFF, a map PDF or a layout) warns about a layer it couldn't draw in full,
+such as a raster tile layer whose server has none of the tiles in view. Vector tiles and elevation
+(hillshade and color relief) don't say yet that their server has none; 3D terrain says how many
+elevation tiles it couldn't read and had no coarser tile for (ground with no known height is drawn at 0 m; a lake
+with a level keeps it). A PNG, a
+GeoTIFF, and a map PDF too large to be kept as vectors aren't written at all with a raster read in
+place that couldn't be drawn in full.
+
+In a GeoTIFF, tiles still on their way when the export stops waiting and streamed layers still
+reading the view leave gaps that would pass for data too, so its export warns about them. The web
+app's Export Map downloads a PNG. A projection
 whose parameters GeoTIFF's keys can't hold (Mollweide, for example) is refused too:
 switch the map to an EPSG projection first.
 
@@ -74,7 +83,7 @@ A feature with a place that can't be given in the system written (one far past w
 layer's own system reaches, exported in WGS 84) is written without its geometry, and the export
 says how many; a format that holds only features with geometry leaves it out. Copy, Data
 Interop, the shared web map, web layer, geodata service and locator, 3D files and the mobile
-map package do the same. The web app downloads every format but GeoPackage and FlatGeobuf. **Data › Export** also writes
+map package do the same. The web app downloads every format except GeoPackage. **Data › Export** also writes
 rasters to GeoTIFF, and **Data Interop** converts layers to KML, GPX or CSV with WKT. Layouts, reports and
 presentations export from their own tabs and panes (see [Layouts and Reports](layouts.md)).
 
@@ -83,6 +92,54 @@ choose **Export Table…**, or run **Export Table** from Command Search and pick
 the formats above that can hold it: for a table without geometry, CSV, GeoJSON, GeoPackage and GeoParquet
 (no GeoPackage in the web app, which downloads the file). Scripts and the command line use
 `share.exportTable`.
+
+The browser can't write to a folder, so in the web app a command given a `path` (from the Script
+pane, the Assistant or a plugin) downloads the file under the name the path ends in, once the
+commands finish:
+
+- exports: `share.exportLayer`, `share.exportTable`, `share.exportMap`, `share.exportRaster` (a
+  raster layer), `share.export3d`, `layout.export`, `report.export`, `presentation.export`,
+  `data.convert`, `model.export`, `project.exportLog`, `imagery.mesh` and
+  `imagery.hostedImagery`;
+- saves and packages: `project.save`, `project.saveAs`, `project.saveTemplate`,
+  `project.newTemplate`, `project.package`, `map.save`, `map.package`, `layer.save`,
+  `style.save`, `ramp.save`, `task.save`, `bookmark.save`, `layout.save`, `report.save`,
+  `report.saveTemplate`, `presentation.save`, `notebook.save`, `gp.package` and `dl.package`;
+- shares: `share.webMap` and the other **Share As** commands.
+
+A folder in the path isn't used, and a `.shp` path downloads a `.zip` of the Shapefile's files; a
+notice says each. What a command says of its file, losses included, is said once the download is
+taken. At most 8 files, 256 MiB in all, can wait to be downloaded (a geoprocessing tool's file
+output waits the same way), and those of a script that then fails, or of a project replaced before
+they are offered, are dropped with a notice. A tool output dropped this way leaves its run out of
+the geoprocessing history. A command is refused once its file passes what is left of the 256 MiB,
+as it is made where the format allows, and for a zipped format (a package, a zipped Shapefile, a
+KMZ) counting its files before they are zipped: choose fewer features or layers, a smaller size or
+fewer pages, or use the desktop app. The web app's buttons that save, share and export hold
+what they download to the same 256 MiB, except Export Model, the session log, the history script and
+keyboard shortcuts.
+
+`share.exportLayer`, `data.convert`, `share.webMap`, `share.webLayer`, `share.geodataService`
+and `share.webScene` read a layer read in place whole for such a download, up to 256 MiB of
+features (a share's layers together); past that, select the features you need and make a layer
+from them with **Make Layer From Selected Features**, or use the desktop app. They don't read a
+layer added by its web address this way: download the file and add it, or use the desktop app.
+
+A downloaded file can't be written again, so:
+
+- `project.save` and `project.saveAs` don't mark the project saved, as the browser doesn't say
+  whether it saved the file; `project.saveAs` names the project after the file once the download
+  is taken, and a project it renames is unsaved.
+- A download isn't listed under **Jobs**, and the **Manage** commands that update a shared file
+  (`share.saveWebMap`, `share.replaceWebLayer`, `share.saveWebScene`,
+  `share.saveWebLinkChart`) are refused: share it again instead. A share needs a `path`, as there
+  are no data stores (`share.dataStore`) or uploads (`share.upload`).
+- `raster.project`, `raster.rasterize`, `raster.mosaic` and `raster.georeference` refuse a
+  `path`, which the new layer would read: leave it out, then export the layer.
+
+GeoPackage, a tile layer as a raster, an orbit, a block, animations, the time
+slider's steps, `layout.publication`'s `coverage` image and publishing to a source need the
+desktop app; for a field package, use **Package for the Field** on the ribbon.
 
 To export the largest rows of a Summary Statistics result, give `share.exportTable` an optional
 `sort` list and `limit`. Each sort key names a stored field; `descending` defaults to `false`.
@@ -115,6 +172,12 @@ command line still wait for the file. Printing a layout, and the exports of repo
 and animations, still run before the window goes on. So does Export Map while a style added with
 its own view is still loading: it waits for the map to move there, without progress or **Cancel**.
 
+On the desktop, Export Features reads a linked layer in chunks when its source supports it.
+This works for GeoJSON, CSV, FlatGeobuf, GeoPackage, GeoParquet, Shapefile (`.shp`), KML,
+KMZ and GPX. Shapefile reads the source twice to size its dBase columns before writing.
+KMZ stages its KML on disk, and GPX stages its tracks so waypoints appear first.
+Zipped Shapefiles (`.zip`) and browser downloads are prepared in memory.
+
 A GeoPackage export writes a new file by default, and refuses an existing `.gpkg` to protect its
 tables, even if the save dialog offers to replace the file. To put the layer into an existing
 GeoPackage instead, choose GeoPackage in **Export Features** (or **Export Table**), then under **Into** either
@@ -129,7 +192,12 @@ are never replaced, nor is a table in a related-tables relation. A replaced tabl
 triggers and column descriptions go with it, and the export names any views or triggers elsewhere
 that use it. The GeoPackage's own triggers don't run while the export writes. A layer read in
 place from the GeoPackage it is exported into is read whole first, rather than a chunk at a
-time, as SQLite can't read and write one file in the same export.
+time, as SQLite can't read and write one file in the same export. Writing into a GeoPackage, as an
+export or as saving a table's edits, is refused while its `-journal` names a super-journal (the
+journal of a transaction over several databases, which RustGIS never writes): SQLite would roll it
+back, reading the file it names and possibly deleting it. If no program that writes several
+databases at once left the journal there, move it away and write again; if one did, let that
+program recover the GeoPackage first.
 From the command line, `share.exportLayer` and `share.exportTable` take `"mode": "addTable"` or
 `"replaceTable"` and an optional `"tableName"` (default: the layer's or table's name). The name is
 written as a GeoPackage allows: control characters are removed, surrounding spaces trimmed, an
@@ -147,8 +215,10 @@ Packages and project item files are described under [Project items](data.md#proj
 ## Sharing as open formats
 
 **Publish › Share As** writes open-format files to a chosen file on desktop, or downloads them
-in the browser. The Share As commands accept a `path`; without one they use the first
-**data store** (a folder added with **Add Data Store…** in the Shared Items pane).
+in the browser. The Share As commands accept a `path`. On the desktop, one run without a `path`
+writes to the first **data store** (a folder added with **Add Data Store…** in the Shared Items
+pane), or the one `store` names. The browser has no data stores: a Share As command needs a
+`path` there and is refused without one.
 
 - **Web Map** (`share.webMap`): an HTML page of visible layers (rasters as embedded images),
   pan and zoom, a layer list and pop-ups. It uses a flat Mercator view, not the project's
@@ -192,3 +262,83 @@ After opening a project, register its data stores again before writing to them, 
 **Share As** to choose each item's destination again before updating it. Saved share records do
 not grant permission to overwrite their paths. Undo changes the project record, not files
 already written.
+
+## Publishing to GeoLens
+
+**Publish › Share As › To GeoLens** publishes a feature layer to a [GeoLens](https://getgeolens.com)
+server (publish contract 2, GeoLens 1.36 or later) as a dataset, and publishes it again to the
+same dataset after edits. It runs in the desktop app, the command line and Python; the browser
+can't write the file it uploads. The app's pane and ribbon button are still to come, so for now
+it runs as commands.
+
+It needs a saved OGC API connection to the server's `/api` address (`https://gis.example.org/api`),
+its login an API key with the `publish` scope in the `X-Api-Key` header:
+
+```json
+{"kind":"ogcapi","name":"GeoLens","address":"https://gis.example.org/api","auth":"header","keyName":"X-Api-Key"}
+```
+
+1. **Analyze** (`share.analyzeGeoLens {"layer":"parcels","connection":"GeoLens"}`) reads the
+   server's capabilities and exports the layer to a temporary FlatGeobuf (a GeoPackage when the
+   server takes no FlatGeobuf) to say what would go: its features, those the definition query
+   leaves out, its fields, the coordinate system and the file's size against the server's limit.
+   Nothing of the layer is sent. It records the layer's shared item with a dataset key
+   (`rustgis-` and a random UUID) that every later publish of the layer sends. A definition query
+   that can't be read stops Analyze and Publish (`publish.query`), since every feature would go.
+2. **Publish** (`share.publishGeoLens {"layer":"parcels","connection":"GeoLens"}`) needs the
+   layer's item and its key in the saved project file, since the key is kept there: save it after
+   Analyze, as a project closed without saving the key loses it, and the next publish would make a
+   second dataset. Other changes not saved yet don't stop it. It exports and uploads the layer, sends the
+   publish manifest as a dry run, then publishes it and follows the server's import. A new dataset
+   is private; publishing again updates it and keeps its sharing. The shared item keeps the
+   dataset's id and page.
+
+Every publish also sets the dataset's status in GeoLens, as GeoLens's publish manifest requires
+one each time: the last of the server's statuses (such as `published`), or the first (`draft`)
+when the server asks for metadata before publishing. A status changed in GeoLens since the last
+publish is set back by the next one.
+
+The dry run stops the publish at any warning, with nothing published, and says each warning's
+code. RustGIS asks the server to cancel the upload; one the server doesn't cancel stays until
+GeoLens removes it as unclaimed. Publish again with those codes accepted to go ahead:
+`{"layer":"parcels","connection":"GeoLens","accept":["A053"]}`. A key that belongs to someone
+else's dataset (`A050`) is refused: **Analyze** with `"asNew": true` records a new item with a new
+key, and a publish naming that item (`"item"`) makes a new dataset. While the earlier item is
+still in the project, every publish of the layer names the item. A layer last published from another project file
+needs `"update": true` to update that dataset from this one. A layer read from the same GeoLens
+server is already there, so nothing is uploaded; when its address names the dataset, Analyze
+links to it.
+
+A shared item names its layer. When two layers in the project share a name (the same layer in two
+maps, say), or two GeoLens items on the server share it (one may be a removed layer's, or one
+published as new), which item is whose is unclear, so the commands ask for the item by its id
+(`"item"`) instead of guessing. Publish the second layer as new to give it a dataset of its own,
+then name its item each time. Analyze also records which layer the item is for (its map and the
+layer's id there), so a different layer given the name of one renamed or removed since doesn't
+publish to that layer's dataset unasked: the commands ask for Analyze with the item named, or for
+Publish as new. After the map is renamed, the layer's next publish asks the same once.
+
+Renaming a layer doesn't rename its item, so the renamed layer's next Analyze would make a new
+dataset. Analyze says so and lists the items whose layer name no layer has now; name the old item
+(`"item"`) in Analyze once and it takes the layer's new name. Both commands refuse an item recorded
+for another layer still in the project, and Publish refuses an item that names another layer, so
+moving an item to a layer is always that Analyze step.
+
+A project keeps up to 1,000 shared items. When it is full, the oldest file share goes off the list
+to make room (its file stays, and RustGIS says which went), but GeoLens items stay, so a project of
+only GeoLens items refuses new shares. `share.removeItem`
+(`{"item": 3}`) takes an item out of the project's list, and Undo brings it back. It doesn't delete
+the dataset on the server. With no other item for the layer on that server, the layer's next
+Analyze records a new item and key, and its publish makes a new dataset; with another (one
+published as new), publishes go to that item's dataset.
+
+Errors RustGIS finds itself carry a code of its own, such as `publish.scope` or `publish.size`;
+codes such as `A053` come from GeoLens.
+
+Cancel stops a publish before the server is told to publish it, and asks the server to cancel the
+upload; pressed just as RustGIS sends the request to publish, it can come too late, and the publish
+goes on. Once the server is told, Cancel stops following the import, which goes on on the server. Undo doesn't take back
+a shared item that points to a dataset on a server. A project that lists GeoLens items requires
+`shared-item-remote`, which an older RustGIS refuses rather than dropping the keys. The temporary
+file is removed when the run ends, unless the app is killed first or the system refuses to remove
+it.

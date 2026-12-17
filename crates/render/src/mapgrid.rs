@@ -15,7 +15,7 @@ use rustgis_map::graticule::GraticuleType;
 use rustgis_map::layout::{Grid, GridKind};
 
 use crate::View;
-use crate::layout::{measured_crs, measured_lines, nice_step};
+use crate::layout::{measured_crs, measured_lines_saying, nice_step};
 
 /// The latitude bands, south to north (C to X, without I and O).
 const BANDS: &str = "CDEFGHJKLMNPQRSTUVWX";
@@ -98,6 +98,26 @@ fn in_view(map: &Map, view: &View, globe: Option<&Globe>, margin: f64) -> Vec<Co
     out
 }
 
+/// The longitude and latitude reach the view covers, for the degrees graticule's interval and its
+/// edge labels. A view whose corners miss the globe still has one — the samples `in_view` keeps
+/// are all there are — and one across the antimeridian reads a turn too wide, which only errs the
+/// interval coarser.
+pub(crate) fn view_extent(map: &Map, view: &View) -> Extent {
+    let globe = map.projection.is_globe().then(|| Globe::new(&view.camera, view.width, view.height));
+    let mut e = Extent::EMPTY;
+    for c in in_view(map, view, globe.as_ref(), 0.0) {
+        e.expand(c);
+    }
+    e
+}
+
+/// The greater of the longitude and latitude reach the view covers (degrees): the reach rule a
+/// layout's grid applies.
+pub(crate) fn view_span(map: &Map, view: &View) -> f64 {
+    let e = view_extent(map, view);
+    if e.is_empty() { 1.0 } else { e.width().max(e.height()) }
+}
+
 /// How far the places `shown` reach across or down, the more of the two, in `tr`'s system.
 fn span_over(tr: &rustgis_data::raster::Transformer, shown: &[Coord]) -> Option<f64> {
     let mut m = Extent::EMPTY;
@@ -134,7 +154,7 @@ fn measured(map: &Map, center: Coord, shown: &[Coord], around: &[Coord]) -> Vec<
     let Some(tr) = measured_crs(&g, map, center).and_then(|c| c.transformer().ok()) else { return Vec::new() };
     let Some(step) = step_over(&tr, shown) else { return Vec::new() };
     let mut lines = Vec::new();
-    measured_lines(&Grid { step, ..g }, &tr, around, false, &mut lines);
+    measured_lines_saying(&Grid { step, ..g }, &tr, around, false, &mut lines, false);
     lines.into_iter().map(|(pts, _, _)| pts).filter(|l| l.len() >= 2).collect()
 }
 
@@ -241,7 +261,7 @@ fn zones(center: Coord, shown: &[Coord], around: &[Coord], mgrs: bool) -> GridLi
         let frame = frame_of(&part);
         let g = Grid { kind: GridKind::Measured, step, labels: false, ..Grid::default() };
         let mut zone_lines = Vec::new();
-        measured_lines(&g, &tr, &frame, false, &mut zone_lines);
+        measured_lines_saying(&g, &tr, &frame, false, &mut zone_lines, false);
         for (pts, _, easting) in zone_lines {
             // An MGRS line at a whole 100 km (its first point's easting or northing) bounds squares.
             let value = pts.first().and_then(|c| tr.from_lonlat(*c)).map(|p| if easting { p.x } else { p.y });

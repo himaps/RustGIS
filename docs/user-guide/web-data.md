@@ -60,8 +60,15 @@ beside it, and other APIs with GET item search work. **Collections** lists what 
 and **Find Items** shows up to 50 items as cards
 (with "Showing 50 of 1234 items" when the API says how many match) and draws their footprints as
 a layer. Each card has the item's preview picture when it has one, its id, a collection · date ·
-cloud cover line, and **Zoom** (to the item), the asset to add, **Add** and **Details** (the item's
-properties). The asset chosen at first is `visual` (true colour) when there is one, else the first
+cloud cover line, and **Zoom** (to the item), the asset to add, **Add** and **Details**. Details
+reads the item's own document from its address and shows it in two tabs: **Formatted** (what it is,
+its properties, its assets and its links, up to 200 rows a section with
+the rest counted; each asset has **Add to map**, **Download** (a link to its web address, offered only for an
+http or https address the item may read from and that needs no signing; Planetary Computer's assets need signing, so they get no link, but an asset can still be added or copied without one) and **Copy link**, and **JSON** (the document, pretty-printed with its keys sorted, a repeated key keeping its last value, with **Copy JSON**; the first
+200,000 bytes are drawn and Copy takes all of it). When the document can't be shown (the item has no address of its own, the
+network reach it was found with doesn't allow reading, the read fails, the answer isn't JSON or isn't
+this item, or it is over 4 MB, or over 16 MB once laid out), the pane shows what RustGIS read of the item instead (the first 100
+plain properties, long text cut), with a line above the text giving the reason. The asset chosen at first is `visual` (true colour) when there is one, else the first
 GeoTIFF, else the first point cloud, else the first data asset, preferring HTTP(S) assets.
 Cloud-optimised GeoTIFF, GeoParquet and FlatGeobuf assets are read in place, and PMTiles a tile
 at a time; other assets download whole (see [Files on the web](data-formats.md#files-on-the-web)).
@@ -69,7 +76,7 @@ at a time; other assets download whole (see [Files on the web](data-formats.md#f
 Sentinel-2 and Landsat publish a file a band, so a card also has two menus (desktop) for what
 several files make. **Bands** offers the colour combinations the item's bands allow (true colour,
 colour infrared, shortwave infrared, false colour urban, agriculture, geology and bathymetric), and
-**Index** the spectral indices (NDVI, NDWI, SAVI, NBR, NDBI and EVI, the formulas of the Indices
+**Index** the spectral indices (NDVI, NDWI, SAVI, NBR, NDBI, EVI, CIgreen and GEMI, the formulas of the Indices
 section). Each reads the part of each band's file that is in view, on a thread of its own with
 progress and Cancel in the Workflows pane, with the catalog's scale and offset applied, and adds one
 layer: three bands drawn as red, green and blue, or one band of index values. A band is found by
@@ -77,8 +84,20 @@ its common name (`red`, `nir`, `swir16`…), from a file of its own before a col
 `visual` or `preview` whose bands carry the same names; bands read on a coarser grid are put on the
 finest one by nearest cell, and a cell with no value in one band is no data in all, which is said.
 Where no cell has a value in every band (the item's data doesn't reach this part of the map), it is
-an error and no layer is added. `stac.addBands` (`"item"`, `"combination"` or `"red"`, `"green"`
-and `"blue"`, `"bbox"`, `"cellSize"`, `"name"`) and `stac.addIndex` (`"item"`, `"index"`, `"bbox"`,
+an error and no layer is added. CIgreen (near infrared and green) and GEMI (near infrared and red) leave a cell
+with green 0 or below, or red 1 or above (or near infrared plus red at -0.5), without a value and say how many; GEMI needs the reflectance
+from 0 to 1 that the scale and offset give.
+
+**Index › Custom formula…** takes a name and your own formula over band names, such as
+`(nir - red) / (nir + red)`: numbers (`1e-4` too), the band names the dialog lists (a common name
+or an asset's key, such as `B8A`), `+ - * /` and brackets, up to 16 bands. It says what is wrong
+as you type (a character it can't use, a bracket left open, a band the item lacks) and adds the
+index as the built-in ones are, drawn red to blue over -1 to 1. A formula added is remembered and
+offered in the Index menu of every item that has its bands; the dialog's **Saved** list loads one,
+and **Delete** forgets it.
+
+`stac.addBands` (`"item"`, `"combination"` or `"red"`, `"green"` and `"blue"`, `"bbox"`,
+`"cellSize"`, `"name"`) and `stac.addIndex` (`"item"`, `"index"` or `"formula"`, `"bbox"`,
 `"cellSize"`, `"name"`) do the same; the web app makes neither yet.
 
 The commands do the same: `stac.collections` (`"url"`), `stac.search` (`"collections"`,
@@ -147,11 +166,15 @@ link can't be told from one with no more.
 
 Assets can use HTTP(S) or `s3://` addresses. S3 assets use the saved connection serving their
 bucket, or anonymous AWS access when none matches; see [S3 buckets](data.md#s3-buckets).
-An item on the web can't point into the local network. A Planetary
-Computer asset (in Azure Blob Storage) is signed first: RustGIS asks the Planetary Computer's
-token service for its storage container's token and reuses it for half an hour. The token is part
-of the layer's address, so a project saved with one reads it again only while the token lasts
-(about an hour): add the asset again after that. A `?stac=` link opens the web app on an item or a
+An item on the web can't point into the local network. A Planetary Computer asset (an item read from
+its STAC API, with its files in Azure Blob Storage) is signed first: RustGIS asks the Planetary
+Computer's token service for its storage container's token and reuses it for half an hour. The token
+is part of the layer's address, so a project saved with one reads it again only while the token
+lasts (about an hour): add the asset again after that. RustGIS asks the token service for no token
+for the Azure Blob Storage assets of any other STAC API or catalog: they are read as they are, and
+an address that already carries a token keeps it. An item given whole, with no address it was read
+from, is judged by its `self` or `root` link, so one that names the Planetary Computer's API there
+is signed for it whatever catalog it came from. A `?stac=` link opens the web app on an item or a
 collection ([web app links](../installation.md)). Searches reach the network, so the [AI
 Assistant](assistant.md) asks before it runs them, and plugins need the network permission.
 
@@ -427,7 +450,9 @@ latest release (or one named with `"release"`). Two ways:
   Some themes' tiles hold their features only when zoomed in (places from zoom 14).
 
 `overture.add` does the same (`"theme"`, `"type"`, `"bbox"` or the view, `"tiles": true` for the
-tiles):
+tiles). Read in place, an address's `address_levels` (its region and town, as JSON text), a road
+segment's and a place's `names.primary` are fields too; `"columns"` names other nested columns to
+read instead (as [`layer.addData`](data-formats.md) takes them), `[]` none:
 
 ```sh
 rustgis-cli run --cmd 'map.zoomToExtent={"extent":[7.40,46.93,7.47,46.97]}' --cmd 'overture.add={"theme":"buildings"}' --cmd 'overture.add={"theme":"transportation"}' --cmd 'share.exportMap={"path":"bern.png"}'
@@ -494,8 +519,11 @@ a larger area is better read from an extract (`.osm.pbf`). `"url"` names another
 when the public one is busy.
 
 **Home › Add › Web Data › Boundaries…** (`boundaries.add`) adds a country's administrative boundaries from
-[geoBoundaries](https://www.geoboundaries.org) (CC BY 4.0): the country itself (`ADM0`), its states
-or provinces (`ADM1`) and finer divisions down to `ADM5` where they exist, simplified for the map.
+[geoBoundaries](https://www.geoboundaries.org) (CC BY 4.0): the country itself (`ADM0`), its first-level
+divisions (`ADM1`) and finer divisions down to `ADM5` where they exist, simplified for the map.
+Filter the country list by name or ISO code. Once a level's catalogue arrives, its unit count is
+shown and levels unavailable for the country are disabled with a reason. If a catalogue cannot be
+read, its levels remain offered and the selected level shows why its availability is unknown.
 `boundaries.countries` lists the countries.
 
 ```sh
@@ -558,9 +586,18 @@ the remembered one and empties the download cache, so files and documents read w
 are read again when next needed. The command line (`--use-saved-secrets`) and Python (`use_saved_secrets=True`)
 use the remembered token too; without them, and in the web app, a token lasts for the session.
 
-In the web app, searching and footprints work, but NASA's data servers don't let web pages read
-their files (they send no CORS headers), so GeoTIFFs are added in the desktop app; **Download**
-still opens a file in a new tab, where Earthdata Login asks you to sign in.
+In the web app, searching and footprints work, and the pane takes a token too (there is no
+**Remember** box: it is kept until the page closes, never in the page's storage). The browser
+sends it to the same servers as the desktop (but, unlike the desktop, not again on a redirect to
+another server, and never with a connection's login), and only
+[Harmony](https://harmony.earthdata.nasa.gov/docs) accepts it from web pages: its subsets, such as
+a NISAR GeoTIFF of an area, are read there. Harmony answers such a request with a redirect to the
+file it made, which the browser follows without the token (it drops `Authorization` on a hop to
+another server); the address it lands on is checked like any other before the file is used. The
+DAACs' file servers (LP DAAC, ASF, ORNL and the others) don't let web pages read their files, with
+the token or without it (they refuse the browser's preflight and send no CORS headers), so a file
+there says to read it in the desktop app or the command line; **Download** still opens it in a new
+tab, where Earthdata Login asks you to sign in.
 
 ```sh
 rustgis-cli run --cmd 'earthdata.collections={"keyword":"GEDI biomass","cloudHosted":true}'
@@ -764,7 +801,7 @@ words: **Add** draws the whole map or one layer such as Flood Hazard Zones alone
 **Features** downloads a layer's features in the view (up to the server's limit). Its flood layers are drawn only from zoom 15 (closer than about 1:36,000),
 and FEMA's server can be slow to answer.
 
-**The National Map…** lists 31 map services of the USGS
+**The National Map…** lists 30 map services of the USGS
 [The National Map](https://www.usgs.gov/programs/national-geospatial-program/national-map) and
 partners by category (basemaps, hydrography, elevation, imagery, cartography, hazards, other data,
 indexes), searched by words; **Add** adds one as a tile layer (the basemaps from their tile caches,

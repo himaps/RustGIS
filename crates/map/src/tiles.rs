@@ -74,6 +74,10 @@ impl TileKind {
     /// The kind an address most likely is, from how it looks.
     pub fn guess(url: &str) -> TileKind {
         let url = rustgis_data::login_address::inner(url);
+        // A file's name is the whole path: `#` and `?` are characters of it, not a fragment or query.
+        if is_local_style(url) && style_file_path(url).is_ok_and(|p| p.to_ascii_lowercase().ends_with(".json")) {
+            return TileKind::Style;
+        }
         let path = url.split(['?', '#']).next().unwrap_or(url).to_ascii_lowercase();
         if path.ends_with(".pmtiles") {
             TileKind::PmTiles
@@ -117,6 +121,13 @@ pub struct TileLayer {
     /// The credit the provider asks for, shown in the corner of the map.
     #[serde(default)]
     pub attribution: String,
+    /// The open guard of the run that added it, which its archive's later reads (its tiles and
+    /// metadata, as the map is drawn) run under: an agent's admitted run's, none for the user's
+    /// own (#4005). Never saved: a project opened is the user's. Compared as the same run's
+    /// ([`Kept`](rustgis_data::open_guard::Kept)): a copy of the layer is equal, one another run
+    /// put in its place isn't, so the map drawn for the one isn't kept for the other.
+    #[serde(skip)]
+    pub open_guard: rustgis_data::open_guard::Kept,
     #[serde(default = "yes")]
     pub visible: bool,
     /// 0 = invisible, 1 = opaque.
@@ -396,10 +407,26 @@ pub struct TileRepairs {
 }
 
 impl TileLayer {
+    /// A tile layer whose source document or archive stays in a local file.
+    pub fn local_file(&self) -> Option<&str> {
+        self.archive_file().or_else(|| (self.kind == TileKind::Style && is_local_archive(&self.url)).then_some(self.url.as_str()))
+    }
+
     /// The local archive that Repair Data Source replaces.
     pub fn archive_file(&self) -> Option<&str> {
         (matches!(self.kind, TileKind::PmTiles | TileKind::MbTiles) && is_local_archive(&self.url) && !self.url.starts_with(UPLOAD))
             .then_some(self.url.as_str())
+    }
+
+    /// A planetary basemap saved while USGS layers went through the opengeos tile service, whose
+    /// retired warp (`tiles.geolibre.app/wms/<id>/`) now answers nothing, takes that basemap's
+    /// address today, so it draws again rather than blank (#4010).
+    fn renew_retired_planet_address(&mut self) {
+        const RETIRED: &str = "https://tiles.geolibre.app/wms/";
+        let Some(id) = self.url.strip_prefix(RETIRED).and_then(|rest| rest.split('/').next()) else { return };
+        if let Some(b) = crate::planets::basemap(id) {
+            (self.url, self.tms, self.max_zoom) = (b.url.to_string(), b.tms, b.max_zoom);
+        }
     }
 
     pub fn new(name: impl Into<String>, kind: TileKind, url: impl Into<String>) -> TileLayer {
@@ -414,6 +441,7 @@ impl TileLayer {
             tile_size: tile_size(),
             tms: false,
             attribution: String::new(),
+            open_guard: rustgis_data::open_guard::Kept::now(),
             visible: true,
             opacity: 1.0,
             overlay: false,
@@ -543,6 +571,7 @@ impl TileLayer {
         // is counted.
         let dated = self.time_urls.len() + usize::from(self.time_url.is_some());
         self.url = self.url.trim().to_string();
+        self.renew_retired_planet_address();
         // A dated address is a web address whose date is filled in after the scheme and host.
         if self.time_url.as_ref().is_some_and(|u| !is_web(u) || rustgis_data::login_address::inner(u).len() > 4096) {
             self.time_url = None;
@@ -554,10 +583,17 @@ impl TileLayer {
         self.time_urls.dedup_by(|a, b| a.0 == b.0);
         self.time_urls.truncate(MAX_TIME_URLS);
         repairs.addresses = dated - self.time_urls.len() - usize::from(self.time_url.is_some());
-        let local = matches!(self.kind, TileKind::PmTiles | TileKind::MbTiles) && is_local_archive(&self.url);
+        let style_file = self.kind == TileKind::Style && is_local_archive(&self.url);
+        let local = style_file || (matches!(self.kind, TileKind::PmTiles | TileKind::MbTiles) && is_local_archive(&self.url));
         if let Some(name) = self.url.strip_prefix(UPLOAD).filter(|_| self.kind == TileKind::MbTiles) {
             if name.is_empty() || name.len() > 512 || name.chars().any(char::is_control) {
                 return Err("an uploaded MBTiles file needs a name".into());
+            }
+        } else if style_file {
+            if self.error.is_none() {
+                let decoded = style_file_path(&self.url).map_err(str::to_string)?;
+                check_path(&decoded, "json")?;
+                self.url = decoded;
             }
         } else if local {
             if self.error.is_none() {
@@ -570,10 +606,14 @@ impl TileLayer {
         self.name = self.name.trim().chars().take(120).collect();
         if self.name.is_empty() {
             let file = || {
-                std::path::Path::new(self.url.trim_start_matches(UPLOAD).trim_start_matches("file://"))
-                    .file_stem()
-                    .and_then(|s| s.to_str())
-                    .map(str::to_string)
+                std::path::Path::new(&if style_file {
+                    style_file_path(&self.url).ok()?
+                } else {
+                    self.url.trim_start_matches(UPLOAD).trim_start_matches("file://").to_string()
+                })
+                .file_stem()
+                .and_then(|s| s.to_str())
+                .map(str::to_string)
             };
             self.name = if local { file() } else { host_of(&self.url).map(str::to_string) }.unwrap_or_else(|| "Tiles".into());
         }
@@ -633,18 +673,46 @@ pub fn is_local_archive(url: &str) -> bool {
     !(lower.starts_with("https://") || lower.starts_with("http://") || lower.starts_with("s3://"))
 }
 
-/// Whether an archive's file path may be read: absolute, a `.<ext>` file (`pmtiles`,
-/// `mbtiles`), no longer than 4096 bytes.
+/// Whether a MapLibre style's address is a file on this computer (#2388): a path from the root
+/// or a drive, or a `file://` address, rather than a web address. Anything else is judged as a web
+/// address, and refused as one.
+pub fn is_local_style(url: &str) -> bool {
+    if !is_local_archive(url) {
+        return false;
+    }
+    let p = url.strip_prefix("file://").unwrap_or(url);
+    let drive = p.as_bytes().get(1) == Some(&b':') && p.as_bytes().first().is_some_and(u8::is_ascii_alphabetic);
+    url.starts_with("file://") || p.starts_with('/') || p.starts_with('\\') || drive
+}
+
+/// The path a style file's address names for its checks: a `file://` address is percent-decoded
+/// as its reader opens it (RFC 8089), so `file:///maps/topo%2Ejson` checks as `topo.json`; any
+/// other address is its own text.
+fn style_file_path(url: &str) -> Result<String, &'static str> {
+    rustgis_data::address::local_file_path(url)
+}
+
+/// Whether an archive's or style's file path may be read: absolute, a `.<ext>` file (`pmtiles`,
+/// `mbtiles`, `json`), no longer than 4096 bytes.
 pub fn check_path(path: &str, ext: &str) -> Result<(), String> {
-    let p = path.strip_prefix("file://").unwrap_or(path);
+    let (file_url, p) = match path.strip_prefix("file://") {
+        Some(p) => (true, p),
+        None => (false, path),
+    };
     if p.len() > 4096 || p.chars().any(char::is_control) {
         return Err("the path is too long or has control characters".into());
     }
-    let windows_drive = p.as_bytes().get(1) == Some(&b':') && p.as_bytes().first().is_some_and(u8::is_ascii_alphabetic);
-    // Not a network share (\\server\share, or file://server/…), which a project could use to
-    // make Windows connect to another machine.
-    let share = p.starts_with("\\\\") || p.starts_with("//") || (path.starts_with("file://") && !p.starts_with('/'));
-    if share || !(p.starts_with('/') || windows_drive) {
+    let sep = |b: Option<&u8>| matches!(b, Some(b'/' | b'\\'));
+    let double_sep = |q: &str| sep(q.as_bytes().first()) && sep(q.as_bytes().get(1));
+    let drive = |q: &str| q.as_bytes().first().is_some_and(u8::is_ascii_alphabetic) && q.as_bytes().get(1) == Some(&b':');
+    let drive_abs = drive(p) && sep(p.as_bytes().get(2));
+    // Not a network share (`\\server\share`, `//server/share`, `/\server\share`, `\/server/share`,
+    // or `file://server/…`), which a project could use to make Windows connect to another machine,
+    // nor a drive's working folder (`C:map.pmtiles`, `file:///C:map.pmtiles`).
+    let share = double_sep(p)
+        || (file_url
+            && (!p.starts_with('/') || p.strip_prefix('/').is_some_and(|r| double_sep(r) || (drive(r) && !sep(r.as_bytes().get(2))))));
+    if share || !(p.starts_with('/') || drive_abs) {
         return Err(format!("'{p}': give the full path of the archive on this computer"));
     }
     if !p.to_ascii_lowercase().ends_with(&format!(".{ext}")) {
@@ -710,6 +778,7 @@ impl TileLayer {
             tile_size: _,
             tms: _,
             attribution: _,
+            open_guard: _,
             visible: _,
             opacity: _,
             overlay: _,
@@ -737,7 +806,7 @@ impl TileLayer {
             headers_shown: _,
         } = self;
         use crate::TileRole as R;
-        let mut out = vec![(R::Url, url.as_str(), self.archive_file().is_some())];
+        let mut out = vec![(R::Url, url.as_str(), self.local_file().is_some())];
         if let Some(v) = time_url {
             out.push((R::TimeUrl, v.as_str(), false));
         }
@@ -764,6 +833,48 @@ impl TileLayer {
 mod tests {
     use super::*;
 
+    /// A planetary basemap saved with the tile service's retired USGS warp takes the basemap's
+    /// address today; other addresses on that host are left as they are.
+    #[test]
+    fn a_retired_planet_wms_address_takes_the_basemap_s_address() {
+        let mut t = TileLayer::new("Mercury", TileKind::Raster, "https://tiles.geolibre.app/wms/mercury-messenger/{z}/{x}/{y}.png");
+        t.tms = true;
+        t.repair_counted().unwrap();
+        let b = crate::planets::basemap("planet-mercury-messenger").unwrap();
+        assert_eq!((t.url.as_str(), t.tms, t.max_zoom), (b.url, b.tms, b.max_zoom));
+        for kept in [
+            "https://tiles.geolibre.app/opm/moon-hillshaded-albedo/{z}/{x}/{y}.png",
+            "https://tiles.geolibre.app/wms/unknown/{z}/{x}/{y}.png",
+        ] {
+            let mut t = TileLayer::new("Other", TileKind::Raster, kept);
+            t.repair_counted().unwrap();
+            assert_eq!(t.url, kept);
+        }
+    }
+
+    #[test]
+    fn archive_paths_refuse_shares_and_drive_relative_paths() {
+        for refused in [
+            "C:map.pmtiles",
+            r"/\server\share\a.pmtiles",
+            r"\/server/share/a.pmtiles",
+            r"\\server\share\a.pmtiles",
+            "//server/share/a.pmtiles",
+            r"file:///\\server\share\a.pmtiles",
+            "file:////server/share/a.pmtiles",
+            "file://server/share/a.pmtiles",
+            "file:///C:map.pmtiles",
+            "relative/a.pmtiles",
+        ] {
+            assert!(check_path(refused, "pmtiles").is_err(), "{refused} was accepted");
+        }
+        for accepted in
+            ["/data/a.pmtiles", r"C:\data\a.pmtiles", "C:/data/a.pmtiles", "file:///data/a.pmtiles", "file:///C:/data/a.pmtiles"]
+        {
+            assert_eq!(check_path(accepted, "pmtiles"), Ok(()), "{accepted}");
+        }
+    }
+
     #[test]
     fn invalid_secret_tile_addresses_keep_the_validation_reason() {
         for (url, reason) in [
@@ -777,6 +888,43 @@ mod tests {
             assert!(error.contains(reason), "{error}");
             assert!(!error.contains("secret") && !error.contains("value"), "{error}");
         }
+    }
+
+    /// A MapLibre style may be a `.json` file on this computer (#2388), given by its full path:
+    /// it is kept as a style, named after the file; a relative path, a network share or another
+    /// kind of file is refused.
+    #[test]
+    fn a_style_file_on_this_computer_is_kept_by_its_path() {
+        // A `#` or `?` in a file's name is part of it, not a web address's fragment or query.
+        assert_eq!(TileKind::guess("/home/me/maps/day#night.json"), TileKind::Style);
+        assert_eq!(TileKind::guess("C:\\Maps\\what?.json"), TileKind::Style);
+        for path in ["/home/me/maps/topo.json", "C:\\Maps\\topo.json", "file:///home/me/maps/topo.json"] {
+            assert!(is_local_style(path), "{path}");
+            assert_eq!(TileKind::guess(path), TileKind::Style, "{path}");
+            let mut t = TileLayer::new("", TileKind::Style, path);
+            t.repair().unwrap();
+            assert_eq!(t.url, style_file_path(path).unwrap());
+            // (A path's separators are this system's: a Windows path is named on Windows.)
+            if !path.starts_with("C:") || cfg!(windows) {
+                assert_eq!(t.name, "topo", "{path}");
+            }
+        }
+        for path in ["https://maps.test/style.json", "maps/topo.json", "rustgis-login:broken"] {
+            assert!(!is_local_style(path), "{path}");
+        }
+        // Windows reads mixed separators as a share too, and `C:topo.json` from the drive's current folder.
+        for path in [
+            "\\\\server\\share\\topo.json",
+            "//server/share/topo.json",
+            "/\\server\\share\\topo.json",
+            "\\/server/share/topo.json",
+            "file:///\\server\\share\\topo.json",
+            "C:topo.json",
+            "/home/me/maps/topo.txt",
+        ] {
+            assert!(TileLayer::new("", TileKind::Style, path).repair().is_err(), "{path}");
+        }
+        assert!(TileLayer::new("", TileKind::Style, "maps/topo.json").repair().unwrap_err().contains("full path"));
     }
 
     #[test]
@@ -881,6 +1029,23 @@ mod tests {
         assert_eq!((t.min_zoom, t.max_zoom, t.tile_size, t.opacity), (MAX_ZOOM, MAX_ZOOM, 256, 1.0));
         for bad in ["file:///etc/passwd", "ftp://x/{z}", "https://", "https:// x.com/{z}", "javascript:alert(1)"] {
             assert!(TileLayer::new("x", TileKind::Raster, bad).repair().is_err(), "{bad}");
+        }
+    }
+
+    /// A style file's encoded `file://` address is checked as the file it names, so it is added
+    /// and guessed as a style like its decoded form, while a share or a non-`.json` name written
+    /// encoded is still refused.
+    #[test]
+    fn an_encoded_style_file_address_is_checked_as_decoded() {
+        assert!(style_file_path("file:///maps/%FF.json").is_err());
+        assert!(style_file_path("file:///C:topo.json").is_err());
+        assert!(style_file_path("file://server/share/topo.json").is_err());
+
+        assert_eq!(TileKind::guess("file:///maps/topo%2Ejson"), TileKind::Style);
+        let mut t = TileLayer::new("Topo", TileKind::Style, "file:///maps/topo%2Ejson");
+        assert!(t.repair().is_ok(), "{:?}", t.url);
+        for bad in ["file:///%2F%2Fserver%2Fshare%2Ftopo.json", "file:///maps/topo%2Etxt"] {
+            assert!(TileLayer::new("Topo", TileKind::Style, bad).repair().is_err(), "{bad}");
         }
     }
 

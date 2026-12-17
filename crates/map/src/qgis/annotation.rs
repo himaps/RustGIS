@@ -298,7 +298,7 @@ fn item_graphics(item: Node, dir: &str, layer: &str, read: &mut Reading, report:
         item.children()
             .find(|c| c.has_tag_name("symbol"))
             .filter(|s| s.attribute("type") == Some(want))
-            .map(|s| symbol::read(s, None, false, layer, report))
+            .map(|s| symbol::read_alone(s, layer, report))
     };
     match kind {
         "marker" | "linestring" | "polygon" => {
@@ -413,7 +413,7 @@ fn boxed(item: Node, kind: &str, dir: &str, layer: &str, read: &mut Reading, rep
     let symbol_named = |name: &str, report: &mut Report| {
         item.descendants()
             .find(|d| d.has_tag_name("symbol") && d.attribute("name") == Some(name))
-            .map(|s| symbol::read(s, None, false, layer, report))
+            .map(|s| symbol::read_alone(s, layer, report))
     };
     let none = Rgba::new(0, 0, 0, 0);
     let named = |name: &str| item.descendants().any(|d| d.has_tag_name("symbol") && d.attribute("name") == Some(name));
@@ -487,13 +487,23 @@ fn boxed(item: Node, kind: &str, dir: &str, layer: &str, read: &mut Reading, rep
         read.no_picture += 1;
         return Vec::new();
     }
-    if fixed {
-        read.pictures_fixed += 1;
-    }
-    let picture = if path.starts_with("base64:") { path.to_string() } else { super::source::absolute(path, dir) };
     out.extend(background.map(wrap));
-    let g = Graphic::new("picture", rect());
-    out.push(Annotation { graphic: g, picture: Some(picture), keep_aspect: item.attribute("lockAspect") != Some("0") });
+    match super::source::local_image_source(path, dir) {
+        Ok(source) => {
+            if fixed {
+                read.pictures_fixed += 1;
+            }
+            let picture = match source {
+                super::source::ImageSource::Base64 => path.to_string(),
+                super::source::ImageSource::File(p) => p,
+            };
+            let g = Graphic::new("picture", rect());
+            out.push(Annotation { graphic: g, picture: Some(picture), keep_aspect: item.attribute("lockAspect") != Some("0") });
+        }
+        Err(why) => {
+            report.skipped(layer, format!("picture annotations {why}"));
+        }
+    }
     out.extend(frame.map(wrap));
     out
 }
@@ -554,13 +564,13 @@ fn text_graphic(item: Node, geometry: Geometry, align: TextAlign, layer: &str, r
 
 /// A font family that only names a kind of font (QGIS's default "Sans Serif"): RustGIS's is one
 /// too.
-fn generic(family: &str) -> bool {
+pub(super) fn generic(family: &str) -> bool {
     matches!(family.to_ascii_lowercase().as_str(), "sans serif" | "sans-serif" | "sans" | "ms shell dlg 2")
 }
 
 /// HTML's text without its tags, `<br>` and the ends of paragraphs as line breaks, and the common
 /// entities read.
-fn plain(html: &str) -> String {
+pub(super) fn plain(html: &str) -> String {
     // What HTML draws of `html`, as lines: tags dropped (and what's in a head, style, script or
     // title), a `<` that opens no tag kept, runs of white space one space as HTML draws them,
     // a line broken at `<br>` and between blocks, entities read.

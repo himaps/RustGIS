@@ -11,7 +11,7 @@
 
 use std::sync::Weak;
 
-use rustgis_data::{Dataset, Feature};
+use rustgis_data::Dataset;
 
 use crate::raster::RasterLook;
 use crate::{Layer, Map};
@@ -33,7 +33,7 @@ pub enum Change {
 pub struct LayerLook {
     /// The layer, its rows, raster and caches taken out.
     layer: Layer,
-    rows: Weak<Vec<Feature>>,
+    rows: Weak<rustgis_data::Table>,
     raster: Option<RasterLook>,
 }
 
@@ -59,6 +59,9 @@ fn bare(layer: &Layer) -> Layer {
         graphics,
         blend,
         mask,
+        raster_mask,
+        shadow,
+        glow,
         display_filters,
         aggregation,
         extrusion,
@@ -67,6 +70,7 @@ fn bare(layer: &Layer) -> Layer {
         no_fill,
         hidden_fills,
         stroke_levels,
+        fill_outline_level,
         marker_rotation,
         diagram,
         symbol_by,
@@ -83,6 +87,7 @@ fn bare(layer: &Layer) -> Layer {
         synced: _,
         connection,
         anonymous,
+        credit,
         instance_id,
         replacement_rev,
         // Caches, emptied below.
@@ -90,22 +95,26 @@ fn bare(layer: &Layer) -> Layer {
         projected_own,
         display,
         display_rejected: _,
+        display_shapes: _,
         display_levels,
         projected_extents,
         projected_vertices,
         thinned,
         projected_rev,
+        projected_shapes: _,
         projected_for,
         projected_crs,
         lonlat,
         unplaced: _,
         flat_unplaced: _,
         extent_cache: _,
+        areas_cache: _,
         row_boxes: _,
         drawn: _,
         view_memory: _,
         geometry_kinds: _,
         geometry_rev,
+        levels_unread: _,
     } = layer;
     let crate::design::Design { domains, subtypes, rules, contingent, archive, templates } = design;
     let mut kept = Layer {
@@ -132,14 +141,18 @@ fn bare(layer: &Layer) -> Layer {
         graphics: *graphics,
         blend: *blend,
         mask: mask.clone(),
+        raster_mask: raster_mask.clone(),
+        shadow: *shadow,
+        glow: *glow,
         display_filters: display_filters.clone(),
-        aggregation: *aggregation,
+        aggregation: aggregation.clone(),
         extrusion: extrusion.clone(),
         line_strokes: line_strokes.clone(),
         fill_layers: fill_layers.clone(),
         no_fill: *no_fill,
         hidden_fills: hidden_fills.clone(),
         stroke_levels: *stroke_levels,
+        fill_outline_level: *fill_outline_level,
         marker_rotation: marker_rotation.clone(),
         diagram: diagram.clone(),
         symbol_by: symbol_by.clone(),
@@ -162,28 +175,33 @@ fn bare(layer: &Layer) -> Layer {
         synced: None,
         connection: connection.clone(),
         anonymous: *anonymous,
+        credit: credit.clone(),
         instance_id: *instance_id,
         replacement_rev: *replacement_rev,
         projected: projected.clone(),
         projected_own: *projected_own,
         display: display.clone(),
         display_rejected: Vec::new(),
+        display_shapes: None,
         display_levels: display_levels.clone(),
         projected_extents: projected_extents.clone(),
         projected_vertices: *projected_vertices,
         thinned: thinned.clone(),
         projected_rev: *projected_rev,
+        projected_shapes: Default::default(),
         projected_for: projected_for.clone(),
         projected_crs: *projected_crs,
         lonlat: lonlat.clone(),
         unplaced: Default::default(),
         flat_unplaced: Default::default(),
         extent_cache: Default::default(),
+        areas_cache: Default::default(),
         row_boxes: Default::default(),
         drawn: Default::default(),
         view_memory: Default::default(),
         geometry_kinds: Default::default(),
         geometry_rev: *geometry_rev,
+        levels_unread: crate::LevelsUnread::default(),
     };
     kept.dataset.features = Default::default();
     kept.clear_cache();
@@ -236,6 +254,9 @@ impl LayerLook {
             graphics,
             blend,
             mask,
+            raster_mask,
+            shadow,
+            glow,
             display_filters,
             aggregation,
             extrusion,
@@ -244,6 +265,7 @@ impl LayerLook {
             no_fill,
             hidden_fills,
             stroke_levels,
+            fill_outline_level,
             marker_rotation,
             diagram,
             symbol_by,
@@ -260,6 +282,8 @@ impl LayerLook {
             synced: _,
             connection: _,
             anonymous: _,
+            // Shown in the map's credit line, drawn over the layers, not in the layer's picture.
+            credit: _,
             instance_id,
             replacement_rev,
             // Caches worked out from the rows, which are compared themselves.
@@ -267,11 +291,13 @@ impl LayerLook {
             projected_own: _,
             display: _,
             display_rejected: _,
+            display_shapes: _,
             display_levels: _,
             projected_extents: _,
             projected_vertices: _,
             thinned: _,
             projected_rev: _,
+            projected_shapes: _,
             projected_for: _,
             projected_crs: _,
             lonlat: _,
@@ -279,11 +305,13 @@ impl LayerLook {
             unplaced: _,
             flat_unplaced: _,
             extent_cache: _,
+            areas_cache: _,
             row_boxes: _,
             drawn: _,
             view_memory: _,
             geometry_kinds: _,
             geometry_rev,
+            levels_unread: _,
         } = &self.layer;
         let drawn = *id == layer.id
             && *name == layer.name
@@ -300,6 +328,9 @@ impl LayerLook {
             && *graphics == layer.graphics
             && *blend == layer.blend
             && *mask == layer.mask
+            && *raster_mask == layer.raster_mask
+            && *shadow == layer.shadow
+            && *glow == layer.glow
             && *display_filters == layer.display_filters
             && *aggregation == layer.aggregation
             && *extrusion == layer.extrusion
@@ -308,6 +339,7 @@ impl LayerLook {
             && *no_fill == layer.no_fill
             && *hidden_fills == layer.hidden_fills
             && *stroke_levels == layer.stroke_levels
+            && *fill_outline_level == layer.fill_outline_level
             && *marker_rotation == layer.marker_rotation
             && *diagram == layer.diagram
             && *symbol_by == layer.symbol_by
@@ -318,7 +350,9 @@ impl LayerLook {
             && *instance_id == layer.instance_id
             && *replacement_rev == layer.replacement_rev
             && *geometry_rev == layer.geometry_rev;
-        if !drawn {
+        // A layer at no opacity casts no drop shadow (#3734): its picture, without one, can't be
+        // placed at another opacity.
+        if !drawn || (self.layer.opacity() > 0.0) != (layer.opacity() > 0.0) {
             Change::Drawn
         } else if transparency.to_bits() != layer.transparency.to_bits() {
             Change::Transparency
@@ -347,7 +381,20 @@ fn same_time(a: Option<&crate::time::TimeBinding>, b: Option<&crate::time::TimeB
 
 /// Whether two datasets hold what a frame draws alike, their rows aside (compared by allocation).
 fn same_dataset(a: &Dataset, b: &Dataset) -> bool {
-    let Dataset { name, geometry_type, fields, features: _, source, crs, crs_incomplete, zm_dropped, windowed, held_in, shown_in } = a;
+    let Dataset {
+        name,
+        geometry_type,
+        fields,
+        features: _,
+        source,
+        dbf_encoding: _,
+        crs,
+        crs_incomplete,
+        zm_dropped,
+        windowed,
+        held_in,
+        shown_in,
+    } = a;
     *name == b.name
         && *geometry_type == b.geometry_type
         && *fields == b.fields
@@ -364,7 +411,7 @@ fn same_dataset(a: &Dataset, b: &Dataset) -> bool {
 /// Whether two layer groups apply alike to their layers: whether the Layers pane shows a group
 /// open doesn't change the map.
 fn same_group(a: &crate::LayerGroup, b: &crate::LayerGroup) -> bool {
-    let crate::LayerGroup { id, name, visible, expanded: _, transparency, min_scale, max_scale, children, parent } = a;
+    let crate::LayerGroup { id, name, visible, expanded: _, transparency, min_scale, max_scale, children, parent, credit } = a;
     *id == b.id
         && *name == b.name
         && *visible == b.visible
@@ -373,6 +420,7 @@ fn same_group(a: &crate::LayerGroup, b: &crate::LayerGroup) -> bool {
         && *max_scale == b.max_scale
         && *children == b.children
         && *parent == b.parent
+        && *credit == b.credit
 }
 
 /// What a frame draws from a map apart from its layers: its basemap, tile layers, groups,
@@ -403,6 +451,7 @@ impl MapLook {
             graticule_crs,
             graticule_on_top,
             graticule_color,
+            graticule_style,
             projection,
             popup_mode,
             label_display,
@@ -435,6 +484,7 @@ impl MapLook {
                 graticule_crs: graticule_crs.clone(),
                 graticule_on_top: *graticule_on_top,
                 graticule_color: *graticule_color,
+                graticule_style: *graticule_style,
                 projection: projection.clone(),
                 popup_mode: *popup_mode,
                 label_display: *label_display,
@@ -475,6 +525,7 @@ impl MapLook {
             graticule_crs,
             graticule_on_top,
             graticule_color,
+            graticule_style,
             projection,
             popup_mode: _,
             label_display,
@@ -503,6 +554,7 @@ impl MapLook {
             && *graticule_crs == map.graticule_crs
             && *graticule_on_top == map.graticule_on_top
             && *graticule_color == map.graticule_color
+            && *graticule_style == map.graticule_style
             && *projection == map.projection
             && *label_display == map.label_display
             && *label_lock == map.label_lock
@@ -547,12 +599,7 @@ mod tests {
         assert_eq!(change(|l| l.min_scale = Some(1000.0)), Change::Drawn);
         assert_eq!(change(|l| l.renderer = Renderer::Single(crate::Symbol { fill: Rgba::rgb(1, 2, 3), ..l.symbol(0) })), Change::Drawn);
         // A row's value or geometry, however small the edit.
-        assert_eq!(
-            change(|l| if let Some(f) = l.dataset.features.get_mut(0) {
-                f.attrs = vec![Value::Int(7)]
-            }),
-            Change::Drawn
-        );
+        assert_eq!(change(|l| drop(l.dataset.features.set_value(0, 0, Value::Int(7)))), Change::Drawn);
         assert_eq!(change(|l| l.dataset.push(None, vec![Value::Int(8)])), Change::Drawn);
         assert_eq!(change(|l| l.touch_geometry()), Change::Drawn);
     }
@@ -568,6 +615,18 @@ mod tests {
             }),
             Change::Drawn
         );
+    }
+
+    /// To or from no opacity, where a layer casts no drop shadow, the layer is drawn again.
+    #[test]
+    fn opacity_to_or_from_none_is_drawn_again() {
+        assert_eq!(change(|l| l.transparency = 100.0), Change::Drawn);
+        let mut l = layer();
+        l.transparency = 100.0;
+        let before = LayerLook::of(&l).expect("a look");
+        l.transparency = 50.0;
+        assert_eq!(LayerLook::of(&l).map(|now| before.change(&now)), Some(Change::Drawn));
+        assert_eq!(change(|l| l.transparency = 99.0), Change::Transparency);
     }
 
     #[test]
@@ -638,6 +697,28 @@ mod tests {
         assert!(LayerLook::of(&l).is_none());
     }
 
+    /// A tile layer another run put in the place of one alike reads under that run's open guard:
+    /// the map drawn for the one isn't kept for the other, either way. A copy of it is the same
+    /// (#4005).
+    #[test]
+    fn a_tile_layer_another_run_put_in_place_of_one_alike_draws_anew() {
+        use rustgis_data::open_guard::{Guard, Kept, with_guard};
+        let run =
+            || with_guard(Some(Guard::new(Vec::new(), &[std::path::PathBuf::from("/archive.mbtiles")], "run it yourself")), Kept::now);
+        let mut map = Map::new("m");
+        map.tiles.push(crate::TileLayer::new("Archive", crate::TileKind::MbTiles, "/archive.mbtiles"));
+        let users = MapLook::of(&map);
+        map.tiles[0].open_guard = run();
+        assert!(!users.same(&MapLook::of(&map)), "the user's layer replaced by an agent's");
+        let agents = MapLook::of(&map);
+        map.tiles[0] = map.tiles[0].clone();
+        assert!(agents.same(&MapLook::of(&map)), "a copy of the layer draws the same");
+        map.tiles[0].open_guard = run();
+        assert!(!agents.same(&MapLook::of(&map)), "another run's, alike in the files it bound");
+        map.tiles[0].open_guard = Kept::default();
+        assert!(!agents.same(&MapLook::of(&map)), "the agent's layer replaced by the user's");
+    }
+
     #[test]
     fn the_map_look_follows_what_is_drawn() {
         let mut map = Map::new("m");
@@ -655,6 +736,7 @@ mod tests {
             max_scale: None,
             children: Vec::new(),
             parent: None,
+            credit: None,
         });
         let grouped = MapLook::of(&map);
         if let Some(g) = map.groups.first_mut() {

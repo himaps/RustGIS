@@ -1,7 +1,7 @@
 //! Symbols, renderers (single symbol, unique values, graduated colours, graduated symbols) and
 //! labeling. A renderer maps each feature to a [`Symbol`] and describes its legend.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use rustgis_data::value::PastClasses;
 use rustgis_data::{Dataset, FieldType, GeometryType};
@@ -586,6 +586,10 @@ impl Default for LineStroke {
     }
 }
 
+/// The smallest and largest point marker (`layer.marker`'s `size`), in points. A size outside is
+/// drawn at the nearer end; the command says so, as the ArcGIS style importer does.
+pub const MIN_MARKER_SIZE: f32 = 1.0;
+pub const MAX_MARKER_SIZE: f32 = 80.0;
 /// The largest marker or hash mark along a line, in points.
 pub const MAX_LINE_MARKER_SIZE: f32 = 100.0;
 /// The shortest and longest interval between markers along a line, in points.
@@ -943,6 +947,21 @@ pub enum Renderer {
         /// ([`Renderer::classer`]); where it doesn't read, or gives null, a feature is `other`.
         #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "de_expression")]
         expression: Option<String>,
+        /// The legend and the class list keep `classes` in the order they are listed in, in place
+        /// of the sort by number or name of [`Renderer::class_order`] (#3319): for classes that
+        /// are ordinal words (High, Medium, Low).
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        keep_order: bool,
+        /// The class values switched off (QGIS's unticked categories, read from a style): drawn
+        /// with their own symbol (one that draws nothing, as read), and left out of a point
+        /// layer's clusters and displacement, as QGIS groups only what its renderer draws. An older
+        /// RustGIS reads it as unset, grouping them.
+        #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+        off: BTreeSet<String>,
+        /// Whether `other` is switched off (a style with no class for the rest, whose features
+        /// QGIS doesn't draw), as `off`.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        other_off: bool,
     },
     /// Upper bounds of each class (ascending) and one symbol per class.
     Graduated {
@@ -969,6 +988,9 @@ pub enum Renderer {
         /// A polygon layer's stacked fills for one class, by class index, as Unique Values'.
         #[serde(default, skip_serializing_if = "BTreeMap::is_empty", deserialize_with = "crate::fills::de_class_fills")]
         class_fills: BTreeMap<usize, Vec<FillLayer>>,
+        /// The classes switched off, by index, as Unique Values' `off` (QGIS's unticked ranges).
+        #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+        off: BTreeSet<usize>,
     },
     /// Marker size grows with the value.
     Proportional {
@@ -990,6 +1012,13 @@ pub const OTHER_VALUES: &str = "<all other values>";
 /// shows the number in full.
 pub const OPEN_BELOW: f64 = f64::MIN;
 
+/// The low end of a Graduated Colors renderer's first class: [`OPEN_BELOW`] when its first bound
+/// lies below `min`, so the class stays open ("up to") and its range never reads backwards. A
+/// project saved before such a class was kept open stored the smallest value instead.
+pub fn graduated_low(breaks: &[f64], min: f64) -> f64 {
+    if breaks.first().is_some_and(|b| *b < min) { OPEN_BELOW } else { min }
+}
+
 /// A Graduated Colors last bound for a class that takes every value past the bound before it:
 /// every number is at most it, so classing needs nothing more.
 pub const OPEN_ABOVE: f64 = f64::MAX;
@@ -1010,6 +1039,10 @@ pub struct LegendEntry {
     /// The Unique Values fallback row (`<all other values>`), told apart from a class whatever
     /// its label: a legend can leave it out without touching a class that bears the same name.
     pub fallback: bool,
+    /// The features its row stands for, in a legend that counts them (#3237).
+    pub count: Option<u64>,
+    /// Its row shows a marker size, not a class: a layout legend can draw such rows nested (#3347).
+    pub sized: bool,
 }
 
 impl LegendEntry {
@@ -1021,17 +1054,71 @@ impl LegendEntry {
             strokes: strokes.cloned().unwrap_or_default(),
             fills: fills.cloned().unwrap_or_default(),
             fallback: false,
+            count: None,
+            sized: false,
         }
     }
 
     /// A row with no stacked strokes or fills of its own.
     pub fn plain(label: String, symbol: Symbol) -> Self {
-        LegendEntry { label, symbol, strokes: Vec::new(), fills: Vec::new(), fallback: false }
+        LegendEntry { label, symbol, strokes: Vec::new(), fills: Vec::new(), fallback: false, count: None, sized: false }
     }
 }
 
-/// Most unique-value classes created automatically.
+/// `entries` with the classes that share their label, symbol, strokes and fills put in one row, in
+/// the first one's place, with the features of all of them counted (#3298): nothing in a legend
+/// tells them apart. `<all other values>` keeps its own row.
+fn merge_alike(entries: Vec<LegendEntry>) -> Vec<LegendEntry> {
+    let mut merged: Vec<LegendEntry> = Vec::with_capacity(entries.len());
+    // The rows kept so far under each label and symbol: an imported style can bring thousands of
+    // classes, and only rows that share these are compared (their stacked strokes and fills then).
+    let mut by_look = std::collections::HashMap::<_, Vec<usize>>::new();
+    // A float's bits, with one zero: 0.0 and -0.0 compare equal, so they must share a bucket.
+    let bits = |x: f32| if x == 0.0 { 0 } else { x.to_bits() };
+    for e in entries {
+        if !e.fallback {
+            let s = e.symbol;
+            let look = (e.label.clone(), s.fill, s.stroke, bits(s.stroke_width), bits(s.size), s.marker);
+            let kept = by_look.entry(look).or_default();
+            let alike = kept
+                .iter()
+                .copied()
+                .find(|&i| merged.get(i).is_some_and(|m| m.symbol == e.symbol && m.strokes == e.strokes && m.fills == e.fills));
+            if let Some(m) = alike.and_then(|i| merged.get_mut(i)) {
+                m.count = m.count.zip(e.count).map(|(a, b)| a.saturating_add(b));
+                continue;
+            }
+            kept.push(merged.len());
+        }
+        merged.push(e);
+    }
+    merged
+}
+
+/// Most unique-value classes created automatically when no other number is asked for.
 pub const MAX_UNIQUE: usize = 64;
+
+/// The most Unique Values classes a command may ask for (`layer.symbology`'s `maxClasses`), as
+/// many as a layout legend lists (`MAX_LEGEND_LABELS`).
+pub const MAX_UNIQUE_CLASSES: usize = 1000;
+
+/// Validate a new class key shared by the attribute and its automatic colour rule.
+pub fn validate_class_name(name: &str) -> Result<(), &'static str> {
+    if name.trim().is_empty() {
+        return Err("Choose a non-empty class name.");
+    }
+    if name.trim() != name {
+        return Err("Remove leading or trailing whitespace from the class name.");
+    }
+    if name.chars().take(257).count() > 256 {
+        return Err("Class names may contain at most 256 characters.");
+    }
+    if rustgis_data::Value::is_null_marker(name) {
+        return Err("The bracketed form of Null is reserved for missing values. Choose another class name.");
+    }
+    Ok(())
+}
+
 /// The most classes by an expression: a QGIS rule-based style's rules (one class each), kept when
 /// its classes are made again from the expression.
 pub const MAX_EXPRESSION_CLASSES: usize = 200;
@@ -1092,6 +1179,25 @@ fn class_mismatch(r: &Renderer) -> String {
     }
 }
 
+/// What [`Renderer::group_classes`] made.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ClassGroup {
+    /// The label every class of the group has now.
+    pub label: String,
+    /// Their values, each once, in the order given.
+    pub values: Vec<String>,
+    /// The value whose look the others took: the first of them in [`Renderer::class_order`].
+    pub first: String,
+    /// The values whose own strokes or fills differed from the first one's, now replaced.
+    pub replaced: std::collections::HashSet<String>,
+    /// How many of them had a legend label of their own, other than the group's, now replaced.
+    pub relabelled: usize,
+    /// The values, other than the first, whose symbol differed from the one they took.
+    pub restyled: std::collections::HashSet<String>,
+    /// How many characters the label, given or made from the values, lost past [`MAX_LABEL`].
+    pub cut: usize,
+}
+
 /// What [`Renderer::set_class_style`] changes in a class; `None` leaves that part as it is.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct ClassStyle {
@@ -1142,6 +1248,21 @@ impl Renderer {
         Classer { expr: rustgis_data::query::parse_fields(text, ds).ok(), env }
     }
 
+    /// The widest stroke any feature of a layer of `g` it styles is drawn with (points): every
+    /// symbol it holds, the one for no class among them. A layer's stacked strokes
+    /// ([`Renderer::strokes_for`]) and expressions ([`crate::Layer::symbol_by`]) aren't counted.
+    pub fn widest_stroke(&self, g: GeometryType) -> f32 {
+        let widest = |symbols: &mut dyn Iterator<Item = &Symbol>| symbols.map(|s| s.stroke_width).fold(0f32, f32::max);
+        match self {
+            Renderer::Single(s) | Renderer::Proportional { base: s, .. } => s.stroke_width,
+            Renderer::Unique { classes, other, .. } => widest(&mut classes.iter().map(|c| &c.1).chain(std::iter::once(other))),
+            // A feature in no class takes the first symbol's stroke, or the default's without one
+            // (`symbol_in`).
+            Renderer::Graduated { symbols, .. } if symbols.is_empty() => Symbol::default_for(g, 0).stroke_width,
+            Renderer::Graduated { symbols, .. } => widest(&mut symbols.iter()),
+        }
+    }
+
     /// The first symbol (the single symbol, or a representative).
     pub fn base_symbol(&self) -> Symbol {
         match self {
@@ -1162,8 +1283,22 @@ impl Renderer {
     /// first [`MAX_UNIQUE`] (by number when every value reads as one, else by text), drawn as
     /// `<all other values>`.
     pub fn unique_counted(ds: &Dataset, rows: &[bool], field: &str, ramp: Ramp, base: Symbol) -> Result<(Renderer, PastClasses), String> {
+        Self::unique_up_to(ds, rows, field, ramp, base, MAX_UNIQUE)
+    }
+
+    /// [`Renderer::unique_counted`] keeping up to `max` values (1 to [`MAX_UNIQUE_CLASSES`]; a
+    /// command refuses others), and how many features have a value past them.
+    pub fn unique_up_to(
+        ds: &Dataset,
+        rows: &[bool],
+        field: &str,
+        ramp: Ramp,
+        base: Symbol,
+        max: usize,
+    ) -> Result<(Renderer, PastClasses), String> {
+        let max = max.clamp(1, MAX_UNIQUE_CLASSES);
         let fi = ds.field_index(field).ok_or_else(|| format!("no field named '{field}'"))?;
-        let (vals, rest) = ds.unique_values_counted(fi, rows, MAX_UNIQUE);
+        let (vals, rest) = ds.unique_values_counted(fi, rows, max);
         let n = vals.len();
         let classes = vals.into_iter().enumerate().map(|(k, v)| (v, base.with_ramp_fill(ramp.pick(k, n), ds.geometry_type))).collect();
         let other = base.with_ramp_fill(OTHER_FILL, ds.geometry_type);
@@ -1179,6 +1314,9 @@ impl Renderer {
             class_fills: Default::default(),
             other_fills: Vec::new(),
             expression: None,
+            keep_order: false,
+            off: Default::default(),
+            other_off: false,
         };
         Ok((renderer, rest))
     }
@@ -1205,8 +1343,8 @@ impl Renderer {
         Self::unique_by_up_to(ds, rows, expression, ramp, base, MAX_UNIQUE)
     }
 
-    /// [`Renderer::unique_by_counted`] keeping up to `max` values (at most
-    /// [`MAX_EXPRESSION_CLASSES`]), and how many features have a value past them.
+    /// [`Renderer::unique_by_counted`] keeping up to `max` values (1 to [`MAX_UNIQUE_CLASSES`]; a
+    /// command refuses others), and how many features have a value past them.
     pub fn unique_by_up_to(
         ds: &Dataset,
         rows: &[bool],
@@ -1215,7 +1353,7 @@ impl Renderer {
         base: Symbol,
         max: usize,
     ) -> Result<(Renderer, PastClasses), String> {
-        let max = max.clamp(1, MAX_EXPRESSION_CLASSES);
+        let max = max.clamp(1, MAX_UNIQUE_CLASSES);
         let text = expression.trim();
         if text.chars().count() > rustgis_data::query::MAX_LEN {
             return Err(format!("the expression is longer than {} characters", rustgis_data::query::MAX_LEN));
@@ -1224,10 +1362,10 @@ impl Renderer {
         if rustgis_data::query::uses_area(&e)
             && let Some(message) = ds.ambiguous_area_message(
                 ds.features
-                    .iter()
+                    .rows()
                     .enumerate()
                     .filter(|(row, _)| rows.get(*row).copied().unwrap_or(true))
-                    .filter_map(|(_, feature)| feature.geometry.as_ref()),
+                    .filter_map(|(_, feature)| feature.geometry()),
             )
         {
             return Err(message);
@@ -1245,7 +1383,7 @@ impl Renderer {
                 v => v.to_string(),
             };
             // (A feature without a geometry draws nothing, so it isn't counted.)
-            let drawn = usize::from(ds.features.get(r).is_some_and(|f| f.geometry.is_some()));
+            let drawn = usize::from(ds.features.geometry(r).is_some());
             // Read as a number once.
             let read = rustgis_data::value::ClassText::new(v);
             text_seen = text_seen || read.orders_as_text();
@@ -1277,6 +1415,9 @@ impl Renderer {
                 class_fills: Default::default(),
                 other_fills: Vec::new(),
                 expression: Some(text.to_string()),
+                keep_order: false,
+                off: Default::default(),
+                other_off: false,
             },
             rest,
         ))
@@ -1366,7 +1507,7 @@ impl Renderer {
         } else {
             manual_bounds(breaks, |v| v.is_finite() && v < OPEN_ABOVE, Some(hi))?
         };
-        let min = if breaks.first().is_some_and(|b| *b < lo) { OPEN_BELOW } else { lo };
+        let min = graduated_low(&breaks, lo);
         Ok(Self::graduated_on(ds, fi, ClassMethod::Manual, ramp, base, breaks, min))
     }
 
@@ -1421,13 +1562,22 @@ impl Renderer {
         breaks: impl FnOnce(&[f64]) -> Result<Vec<f64>, String>,
     ) -> Result<Renderer, String> {
         let fi = numeric_field(ds, field)?;
-        let mut vals: Vec<f64> = ds.kept_features(rows).filter_map(|f| f.attrs.get(fi).and_then(|v| v.as_f64())).collect();
+        let mut vals: Vec<f64> = ds
+            .features
+            .column(fi)
+            .enumerate()
+            .filter(|(r, _)| rows.get(*r).copied().unwrap_or(true))
+            .filter_map(|(_, value)| value.as_f64())
+            .collect();
         if vals.is_empty() {
             return Err(format!("'{field}' has no numeric values"));
         }
         vals.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
         let breaks = breaks(&vals)?;
         let min = vals.first().copied().unwrap_or(0.0);
+        // A first bound below the smallest value leaves the first class empty: it stays open
+        // ("up to"), so its range never reads backwards (as `graduated_manual_within`).
+        let min = graduated_low(&breaks, min);
         Ok(Self::graduated_on(ds, fi, method, ramp, base, breaks, min))
     }
 
@@ -1446,6 +1596,7 @@ impl Renderer {
             class_labels: BTreeMap::new(),
             class_strokes: BTreeMap::new(),
             class_fills: Default::default(),
+            off: Default::default(),
         }
     }
 
@@ -1471,7 +1622,17 @@ impl Renderer {
         if !ds.fields.get(fi).is_some_and(|f| f.ty.is_numeric()) {
             return Err(format!("'{field}' is not a numeric field"));
         }
-        let (min, max) = ds.numeric_range(fi, rows).ok_or_else(|| format!("'{field}' has no numeric values"))?;
+        let range = ds.numeric_range(fi, rows).ok_or_else(|| format!("'{field}' has no numeric values"))?;
+        Renderer::proportional_over(ds, field, base, range)
+    }
+
+    /// A proportional-symbols renderer on a numeric `field`, sized over the values `min` to `max`
+    /// as given, whatever the rows hold (#3387).
+    pub fn proportional_over(ds: &Dataset, field: &str, base: Symbol, (min, max): (f64, f64)) -> Result<Renderer, String> {
+        let fi = ds.field_index(field).ok_or_else(|| format!("no field named '{field}'"))?;
+        if !ds.fields.get(fi).is_some_and(|f| f.ty.is_numeric()) {
+            return Err(format!("'{field}' is not a numeric field"));
+        }
         let mut base = base;
         if base.size == 0.0 {
             base.size = 6.0;
@@ -1567,6 +1728,48 @@ impl Renderer {
     pub fn style_fills_for(&self, ds: &Dataset, row: usize) -> (Symbol, Option<&[LineStroke]>, Option<&[FillLayer]>) {
         let slot = self.class_of(ds, row);
         (self.symbol_in(ds, row, slot), self.strokes_in(slot), self.fills_in(slot))
+    }
+
+    /// Whether a feature row's class is switched off (`off`, `other_off`): left out of a point
+    /// layer's clusters and displacement.
+    pub fn switched_off(&self, ds: &Dataset, row: usize) -> bool {
+        self.has_off() && self.off_in(self.class_of(ds, row))
+    }
+
+    /// [`Renderer::switched_off`] with its class expression compiled (`c`, from
+    /// [`Renderer::classer`]).
+    pub fn switched_off_with(&self, ds: &Dataset, row: usize, c: &Classer) -> bool {
+        self.has_off() && self.off_in(self.class_in(ds, row, c))
+    }
+
+    /// Whether any class is switched off (none to look up otherwise).
+    pub fn has_off(&self) -> bool {
+        match self {
+            Renderer::Unique { off, other_off, .. } => !off.is_empty() || *other_off,
+            Renderer::Graduated { off, .. } => !off.is_empty(),
+            Renderer::Single(_) | Renderer::Proportional { .. } => false,
+        }
+    }
+
+    /// Switches every class on again.
+    pub fn clear_off(&mut self) {
+        match self {
+            Renderer::Unique { off, other_off, .. } => {
+                off.clear();
+                *other_off = false;
+            }
+            Renderer::Graduated { off, .. } => off.clear(),
+            Renderer::Single(_) | Renderer::Proportional { .. } => {}
+        }
+    }
+
+    fn off_in(&self, slot: Option<Slot>) -> bool {
+        match (self, slot) {
+            (Renderer::Unique { classes, off, .. }, Some(Slot::Class(i))) => classes.get(i).is_some_and(|(v, _)| off.contains(v)),
+            (Renderer::Unique { other_off, .. }, Some(Slot::Other)) => *other_off,
+            (Renderer::Graduated { off, .. }, Some(Slot::Class(i))) => off.contains(&i),
+            _ => false,
+        }
     }
 
     /// The place in `classes` of the Unique Values class a feature row falls in (`c` from
@@ -1771,48 +1974,78 @@ impl Renderer {
 
     /// Classes present among the kept rows at the drawing scale and page.
     pub fn legend_with(&self, ds: &Dataset, rows: &[bool], env: rustgis_data::query::Env) -> Vec<LegendEntry> {
-        let Renderer::Unique {
-            field,
-            classes,
-            other,
-            class_labels,
-            other_label,
-            expression,
-            other_fills,
-            other_strokes,
-            class_strokes,
-            class_fills,
-            ..
-        } = self
+        let Renderer::Unique { classes, other, class_labels, other_label, other_fills, other_strokes, class_strokes, class_fills, .. } =
+            self
         else {
             return self.legend();
         };
-        // A fallback that draws nothing has nothing to stand for in a legend: its own symbol as
-        // `Symbol::draws` has it (as a web style does), else its stacked strokes (on lines and
-        // points) or stacked fills (on areas); a point of size 0 draws none of them.
+        let visible = self.fallback_draws(ds);
+        if self.too_many_to_class(ds.features.len()) {
+            let mut all = self.legend();
+            all.retain(|e| visible || !e.fallback);
+            return all;
+        }
+        let mut used = vec![false; classes.len()];
+        let mut other_used = false;
+        // Distinct classes still unseen: once every class and "other" are in, the rest can't add any.
+        let mut unseen = classes.iter().map(|(k, _)| k.as_str()).collect::<std::collections::HashSet<_>>().len() + 1;
+        self.visit_unique(ds, rows, env, |class| {
+            let seen = match class.and_then(|i| used.get_mut(i)) {
+                Some(u) => std::mem::replace(u, true),
+                None => std::mem::replace(&mut other_used, true),
+            };
+            if !seen {
+                unseen -= 1;
+            }
+            unseen > 0
+        });
+        let mut v: Vec<LegendEntry> = self
+            .class_order()
+            .into_iter()
+            .filter(|i| used.get(*i).copied().unwrap_or(false))
+            .filter_map(|i| classes.get(i))
+            .map(|(k, s)| LegendEntry::class(unique_label(class_labels, k), *s, class_strokes.get(k), class_fills.get(k)))
+            .collect();
+        if other_used && visible {
+            v.push(LegendEntry {
+                label: other_label.clone().unwrap_or_else(|| OTHER_VALUES.into()),
+                symbol: *other,
+                strokes: other_strokes.clone(),
+                fills: other_fills.clone(),
+                fallback: true,
+                count: None,
+                sized: false,
+            });
+        }
+        merge_alike(v)
+    }
+
+    /// Whether Unique Values' fallback draws something on `ds`; false for the other renderers.
+    /// One that draws nothing has nothing to stand for in a legend: its own symbol as
+    /// `Symbol::draws` has it (as a web style does), else its stacked strokes (on lines and
+    /// points) or stacked fills (on areas); a point of size 0 draws none of them.
+    fn fallback_draws(&self, ds: &Dataset) -> bool {
+        let Renderer::Unique { other, other_strokes, other_fills, .. } = self else { return false };
         let polygon = ds.geometry_type == GeometryType::Polygon;
         let strokes = !polygon
             && other_strokes.iter().any(|s| s.color.unwrap_or(other.stroke).a() > 0 && s.width.unwrap_or(other.stroke_width) > 0.0);
         let fills = polygon && other_fills.iter().any(|f| f.draws(other.fill));
         let sized = ds.geometry_type != GeometryType::Point || other.size > 0.0;
-        let visible = other.draws(ds.geometry_type) || (sized && (strokes || fills));
-        if expression.is_some() && ds.features.len().saturating_mul(classes.len().max(1)) > MAX_LEGEND_STEPS {
-            let mut all = self.legend();
-            all.retain(|e| visible || !e.fallback);
-            return all;
-        }
-        // A value matches its first class, as in `symbol_for`.
+        other.draws(ds.geometry_type) || (sized && (strokes || fills))
+    }
+
+    /// Gives `visit` the class of each kept row of Unique Values, as an index into `classes`
+    /// (`None` for `<all other values>`), until it returns false. A value matches its first class,
+    /// as in `symbol_for`; by expression, each feature is classed as it is drawn. Nothing for the
+    /// other renderers.
+    fn visit_unique(&self, ds: &Dataset, rows: &[bool], env: rustgis_data::query::Env, mut visit: impl FnMut(Option<usize>) -> bool) {
+        let Renderer::Unique { field, classes, expression, .. } = self else { return };
         let mut index: std::collections::HashMap<&str, usize> = std::collections::HashMap::new();
         for (i, (k, _)) in classes.iter().enumerate() {
             index.entry(k.as_str()).or_insert(i);
         }
         let fi = ds.field_index(field);
-        // By expression: each feature classed as it is drawn.
         let classer = expression.as_ref().map(|_| self.classer_with(ds, env));
-        let mut used = vec![false; classes.len()];
-        let mut other_used = false;
-        // Distinct classes still unseen: once every class and "other" are in, the rest can't add any.
-        let mut unseen = index.len() + 1;
         // One buffer for every value's text, rather than a string per feature.
         let mut text = String::new();
         for r in (0..ds.features.len()).filter(|r| rows.get(*r).copied().unwrap_or(true)) {
@@ -1829,44 +2062,96 @@ impl Renderer {
                     index.get(text.as_str()).copied()
                 })
             };
-            let seen = match class.and_then(|i| used.get_mut(i)) {
-                Some(u) => std::mem::replace(u, true),
-                None => std::mem::replace(&mut other_used, true),
-            };
-            if !seen {
-                unseen -= 1;
-                if unseen == 0 {
-                    break;
-                }
+            if !visit(class) {
+                break;
             }
         }
-        let mut v: Vec<LegendEntry> = self
-            .class_order()
-            .into_iter()
-            .filter(|i| used.get(*i).copied().unwrap_or(false))
-            .filter_map(|i| classes.get(i))
-            .map(|(k, s)| LegendEntry::class(unique_label(class_labels, k), *s, class_strokes.get(k), class_fills.get(k)))
-            .collect();
-        if other_used && visible {
-            v.push(LegendEntry {
-                label: other_label.clone().unwrap_or_else(|| OTHER_VALUES.into()),
-                symbol: *other,
-                strokes: other_strokes.clone(),
-                fills: other_fills.clone(),
-                fallback: true,
-            });
+    }
+
+    /// Whether classing `features` features by expression takes more than [`MAX_LEGEND_STEPS`].
+    pub(crate) fn too_many_to_class(&self, features: usize) -> bool {
+        let Renderer::Unique { classes, expression, .. } = self else { return false };
+        expression.is_some() && features.saturating_mul(classes.len().max(1)) > MAX_LEGEND_STEPS
+    }
+
+    /// Adds to `counts` the kept `rows` of each class (#3237): Unique Values' in `classes` order,
+    /// then `<all other values>`; Graduated Colors' in the order of its breaks. Nothing for the
+    /// other renderers.
+    pub(crate) fn count_classes(&self, ds: &Dataset, rows: &[bool], env: rustgis_data::query::Env, counts: &mut Vec<u64>) {
+        match self {
+            Renderer::Unique { classes, .. } => {
+                counts.resize(classes.len().saturating_add(1), 0);
+                self.visit_unique(ds, rows, env, |class| {
+                    let slot = class.unwrap_or(classes.len()).min(classes.len());
+                    if let Some(n) = counts.get_mut(slot) {
+                        *n += 1;
+                    }
+                    true
+                });
+            }
+            Renderer::Graduated { breaks, .. } => {
+                counts.resize(breaks.len(), 0);
+                let classer = self.classer_with(ds, env);
+                for r in (0..ds.features.len()).filter(|r| rows.get(*r).copied().unwrap_or(true)) {
+                    if let Some(Slot::Class(i)) = self.class_in(ds, r, &classer)
+                        && let Some(n) = counts.get_mut(i)
+                    {
+                        *n += 1;
+                    }
+                }
+            }
+            Renderer::Single(_) | Renderer::Proportional { .. } => {}
         }
-        v
+    }
+
+    /// [`Renderer::legend`] with each entry's number of features, from [`Renderer::count_classes`];
+    /// without `all`, only the rows [`Renderer::legend_with`] would list. No `counts`, no numbers:
+    /// Unique Values by expression too large to class ([`Renderer::too_many_to_class`]). `ds` gives
+    /// the geometry family alone.
+    pub(crate) fn counted_entries(&self, ds: &Dataset, counts: Option<&[u64]>, all: bool) -> Vec<LegendEntry> {
+        let mut entries = self.class_entries();
+        match self {
+            Renderer::Unique { classes, .. } => {
+                if let Some(counts) = counts {
+                    // `class_entries()` lists the classes in `class_order`, then the fallback: so do these.
+                    let slots = self.class_order().into_iter().chain([classes.len()]);
+                    for (e, slot) in entries.iter_mut().zip(slots) {
+                        e.count = Some(counts.get(slot).copied().unwrap_or(0));
+                    }
+                }
+                if !all {
+                    // As `legend_with` lists them: the classes with a feature, and the fallback
+                    // when it has one and draws something.
+                    let visible = self.fallback_draws(ds);
+                    entries.retain(|e| e.count != Some(0) && (!e.fallback || visible));
+                }
+                // After the rows with no feature are out: a merged row stands where the first
+                // listed one does.
+                entries = merge_alike(entries);
+            }
+            Renderer::Graduated { .. } => {
+                if let Some(counts) = counts {
+                    for (slot, e) in entries.iter_mut().enumerate() {
+                        e.count = Some(counts.get(slot).copied().unwrap_or(0));
+                    }
+                }
+            }
+            Renderer::Single(_) | Renderer::Proportional { .. } => {}
+        }
+        entries
     }
 
     /// The order `legend()` lists the Unique Values classes in: their indices in `classes`, by
     /// value when [`Renderer::classes_by_number`] (9 before 10, a class renamed by hand in its
     /// value's place), else by label without regard to case. The sort is stable, so a repeated
-    /// value keeps its first class first. Empty for the other renderers, whose legend follows
-    /// their classes.
+    /// value keeps its first class first. With `keep_order`, the order of `classes` (#3319).
+    /// Empty for the other renderers, whose legend follows their classes.
     pub fn class_order(&self) -> Vec<usize> {
-        let Renderer::Unique { classes, class_labels, .. } = self else { return Vec::new() };
+        let Renderer::Unique { classes, class_labels, keep_order, .. } = self else { return Vec::new() };
         let mut order: Vec<usize> = (0..classes.len()).collect();
+        if *keep_order {
+            return order;
+        }
         if self.classes_by_number() {
             // (Each value read as a number once; the sort is stable.)
             order.sort_by_cached_key(|i| rustgis_data::value::ClassText::new(classes.get(*i).map(|(k, _)| k.clone()).unwrap_or_default()));
@@ -1897,8 +2182,18 @@ impl Renderer {
     }
 
     /// Every row of its legend, whatever the features: the classes, then a Unique Values'
-    /// `<all other values>`; none for a single symbol.
+    /// `<all other values>`; none for a single symbol. Unique Values classes that look alike and
+    /// share a label are one row ([`merge_alike`]).
     pub fn legend(&self) -> Vec<LegendEntry> {
+        match self {
+            Renderer::Unique { .. } => merge_alike(self.class_entries()),
+            _ => self.class_entries(),
+        }
+    }
+
+    /// [`Renderer::legend`] with a row for each class, as an editor of the classes lists them:
+    /// Unique Values' in [`Renderer::class_order`].
+    pub fn class_entries(&self) -> Vec<LegendEntry> {
         match self {
             Renderer::Single(_) => Vec::new(),
             Renderer::Unique {
@@ -1917,11 +2212,13 @@ impl Renderer {
                     strokes: other_strokes.clone(),
                     fills: other_fills.clone(),
                     fallback: true,
+                    count: None,
+                    sized: false,
                 });
                 v
             }
             Renderer::Graduated { breaks, symbols, min, class_labels, class_strokes, class_fills, .. } => {
-                let mut lo = *min;
+                let mut lo = graduated_low(breaks, *min);
                 breaks
                     .iter()
                     .zip(symbols)
@@ -1933,11 +2230,11 @@ impl Renderer {
                     })
                     .collect()
             }
-            Renderer::Proportional { base, min_size, max_size, min, max, .. } => vec![
-                LegendEntry::plain(fmt_num(*min), Symbol { size: *min_size, ..*base }),
-                LegendEntry::plain(fmt_num((min + max) / 2.0), Symbol { size: min_size + (max_size - min_size) * 0.707, ..*base }),
-                LegendEntry::plain(fmt_num(*max), Symbol { size: *max_size, ..*base }),
-            ],
+            Renderer::Proportional { base, min_size, max_size, min, max, .. } => {
+                [(*min, *min_size), ((min + max) / 2.0, min_size + (max_size - min_size) * 0.707), (*max, *max_size)]
+                    .map(|(v, size)| LegendEntry { sized: true, ..LegendEntry::plain(fmt_num(v), Symbol { size, ..*base }) })
+                    .into()
+            }
         }
     }
 
@@ -2027,10 +2324,17 @@ impl Renderer {
     /// Recolours every class from a ramp, preserving each polygon fill's opacity.
     pub fn apply_ramp(&mut self, ramp: Ramp, g: GeometryType) {
         match self {
-            Renderer::Unique { classes, ramp: r, .. } => {
+            Renderer::Unique { classes, ramp: r, keep_order, .. } => {
                 let n = classes.len();
+                // Classes kept in an order of their own take the colour of their place by value,
+                // as Classify gave it and as `carry_edits_from` reads it (#3319).
+                let mut by_value: Vec<String> = classes.iter().map(|(k, _)| k.clone()).collect();
+                if *keep_order {
+                    rustgis_data::value::sort_class_values(&mut by_value);
+                }
                 for (k, c) in classes.iter_mut().enumerate() {
-                    c.1 = c.1.with_ramp_fill(ramp.pick(k, n), g);
+                    let place = if *keep_order { by_value.iter().position(|v| *v == c.0).unwrap_or(k) } else { k };
+                    c.1 = c.1.with_ramp_fill(ramp.pick(place, n), g);
                 }
                 *r = ramp;
             }
@@ -2048,7 +2352,8 @@ impl Renderer {
     /// Sets one class's colour, outline colour and legend label (#314). A line class takes the
     /// colour as its line colour; a polygon class gets a matching outline unless `outline` names
     /// one. Colours include their alpha unless `preserve_fill_alpha` requests the polygon's
-    /// legacy translucency for RGB-only input. Returns the class's legend row as it now is.
+    /// legacy translucency for RGB-only input. Returns the class's row as it now is
+    /// ([`Renderer::class_entries`]: its own, whatever a legend lists it with).
     pub fn set_class_style(&mut self, class: &ClassRef, style: &ClassStyle, g: GeometryType) -> Result<LegendEntry, String> {
         let label = style.label.as_deref().map(normalize_label);
         let restyle = |s: &mut Symbol| {
@@ -2094,7 +2399,7 @@ impl Renderer {
             }
             (Renderer::Graduated { symbols, class_labels, breaks, min, .. }, ClassRef::Index(i)) => {
                 // The range the class shows when it has no label of its own.
-                let lo = if *i == 0 { Some(*min) } else { breaks.get(*i - 1).copied() };
+                let lo = if *i == 0 { Some(graduated_low(breaks, *min)) } else { breaks.get(*i - 1).copied() };
                 let range = lo.zip(breaks.get(*i).copied()).map(|(lo, hi)| range_label(lo, hi));
                 let n = symbols.len();
                 let s = symbols.get_mut(*i).ok_or_else(|| format!("no class {i}: this renderer has {n} (0 to {})", n.saturating_sub(1)))?;
@@ -2116,7 +2421,129 @@ impl Renderer {
             (Renderer::Graduated { .. }, _) => return Err("Graduated Colors classes are numbered from 0, the lowest".into()),
             _ => return Err("only Unique Values and Graduated Colors have classes to style".into()),
         };
-        self.legend().into_iter().nth(row).ok_or_else(|| "the class has no legend row".into())
+        self.class_entries().into_iter().nth(row).ok_or_else(|| "the class has no legend row".into())
+    }
+
+    /// Lists the Unique Values classes in the order given and keeps it (`keep_order`, #3319): the
+    /// values named first, then the others in [`Renderer::class_order`]'s order. Gives back the
+    /// values named that have no class, once each, which are skipped; refused with nothing changed
+    /// when none of the values is a class. With no `values`, the classes go back
+    /// to the sort by number or name, and are stored in that order. Also gives back where
+    /// each class was: `moved[new] == old`, as an index into `classes`.
+    pub fn order_classes(&mut self, values: Option<&[String]>) -> Result<(Vec<String>, Vec<usize>), String> {
+        let order = self.class_order();
+        let Renderer::Unique { classes, keep_order, .. } = self else {
+            return Err("only Unique Values classes can be ordered".into());
+        };
+        let Some(values) = values else {
+            *keep_order = false;
+            // Stored in the order shown, so what reads `classes` in turn (Classify again, an
+            // export) sees that order too.
+            let sorted = self.class_order();
+            let Renderer::Unique { classes, .. } = self else { return Err("only Unique Values classes can be ordered".into()) };
+            let listed = sorted.iter().map(|&i| classes[i].clone()).collect();
+            *classes = listed;
+            return Ok((Vec::new(), sorted));
+        };
+        let mut missing = Vec::new();
+        let mut rank = std::collections::HashMap::new();
+        for v in values {
+            if !classes.iter().any(|(k, _)| k == v) {
+                if !missing.contains(v) {
+                    missing.push(v.clone());
+                }
+            } else if !rank.contains_key(v.as_str()) {
+                rank.insert(v.as_str(), rank.len());
+            }
+        }
+        if rank.is_empty() {
+            let named = missing.iter().map(|v| format!("'{v}'")).collect::<Vec<_>>().join(", ");
+            return Err(format!("no class with the value(s) {named}"));
+        }
+        // Each class's place now, after the ones named: the sort is stable, so a repeated value
+        // keeps its first class first.
+        let mut place = vec![0; classes.len()];
+        for (at, &i) in order.iter().enumerate() {
+            place[i] = at;
+        }
+        let mut sorted: Vec<usize> = (0..classes.len()).collect();
+        sorted.sort_by_key(|&i| rank.get(classes[i].0.as_str()).map_or((1, place[i]), |&r| (0, r)));
+        let listed = sorted.iter().map(|&i| classes[i].clone()).collect();
+        *classes = listed;
+        *keep_order = true;
+        Ok((missing, sorted))
+    }
+
+    /// Gives the Unique Values classes named one look (the symbol, stacked strokes and fills of
+    /// the first of them in [`Renderer::class_order`]) and one label, so a legend lists them as
+    /// one entry (#3308). With no `label`, or an empty one, it is their values joined with ", ".
+    /// Each stays its own class. Refused with nothing changed unless two or more different values
+    /// are named and each is a class.
+    pub fn group_classes(&mut self, values: &[String], label: Option<&str>) -> Result<ClassGroup, String> {
+        let order = self.class_order();
+        let Renderer::Unique { classes, class_labels, class_strokes, class_fills, off, .. } = self else {
+            return Err("only Unique Values classes can be grouped".into());
+        };
+        let keys: std::collections::HashSet<&str> = classes.iter().map(|(k, _)| k.as_str()).collect();
+        let mut named = std::collections::HashSet::new();
+        let mut list = Vec::new();
+        for v in values {
+            if !keys.contains(v.as_str()) {
+                return Err(format!("no class with the value '{v}'"));
+            }
+            if named.insert(v.as_str()) {
+                list.push(v.clone());
+            }
+        }
+        let first = order.iter().filter_map(|&i| classes.get(i)).find(|(k, _)| named.contains(k.as_str()));
+        let Some((first, symbol)) = first.filter(|_| list.len() > 1).cloned() else {
+            return Err("name two or more different classes to group".into());
+        };
+        let asked = match label.filter(|t| !normalize_label(t).is_empty()) {
+            Some(t) => t.to_string(),
+            None => list.join(", "),
+        };
+        let label = normalize_label(&asked);
+        let cut = one_line(&asked).chars().count().saturating_sub(label.chars().count());
+        // Every entry of a repeated value, so that none of them is listed apart.
+        let mut restyled = std::collections::HashSet::new();
+        for (k, s) in classes.iter_mut().filter(|(k, _)| named.contains(k.as_str())) {
+            if *s != symbol {
+                restyled.insert(k.clone());
+            }
+            *s = symbol;
+        }
+        let strokes = class_strokes.get(&first).cloned();
+        let fills = class_fills.get(&first).cloned();
+        // Switched off as the first is, as they take its look.
+        let first_off = off.contains(&first);
+        for v in &list {
+            if first_off {
+                off.insert(v.clone());
+            } else {
+                off.remove(v);
+            }
+        }
+        let mut replaced = std::collections::HashSet::new();
+        let mut relabelled = 0;
+        for v in &list {
+            if class_strokes.get(v).is_some_and(|own| Some(own) != strokes.as_ref())
+                || class_fills.get(v).is_some_and(|own| Some(own) != fills.as_ref())
+            {
+                replaced.insert(v.clone());
+            }
+            let own = class_labels.insert(v.clone(), label.clone());
+            relabelled += usize::from(own.is_some_and(|own| own != label));
+            match &strokes {
+                Some(x) => class_strokes.insert(v.clone(), x.clone()),
+                None => class_strokes.remove(v),
+            };
+            match &fills {
+                Some(x) => class_fills.insert(v.clone(), x.clone()),
+                None => class_fills.remove(v),
+            };
+        }
+        Ok(ClassGroup { label, values: list, first, replaced, relabelled, restyled, cut })
     }
 
     /// Carries hand-made class edits over from `old` when the symbology is applied again (#314).
@@ -2126,8 +2553,22 @@ impl Renderer {
     /// the scheme gave it at its place in `old` (see [`carry_class`]). The other classes take the
     /// new scheme's colours at their new places, on the new base symbol. A different scheme
     /// recolours every class (picking a scheme is asking for its colours); a different field
-    /// starts fresh.
+    /// starts fresh. Unique Values classes that shared one symbol and one label set by hand, as
+    /// [`Renderer::group_classes`] leaves them, stay one group (#3378).
     pub fn carry_edits_from(&mut self, old: &Renderer, g: GeometryType) {
+        let regroup = matches!(
+            (&*self, old),
+            (Renderer::Unique { field, expression, .. }, Renderer::Unique { field: of, expression: oe, .. })
+                if field == of && expression == oe
+        );
+        self.carry_class_edits(old, g);
+        if regroup {
+            self.keep_groups(old);
+        }
+    }
+
+    /// [`Renderer::carry_edits_from`] class by class.
+    fn carry_class_edits(&mut self, old: &Renderer, g: GeometryType) {
         match (self, old) {
             (
                 Renderer::Unique {
@@ -2142,6 +2583,9 @@ impl Renderer {
                     class_fills,
                     other_fills,
                     expression,
+                    keep_order,
+                    off,
+                    other_off,
                 },
                 Renderer::Unique {
                     field: of,
@@ -2155,14 +2599,26 @@ impl Renderer {
                     class_fills: ocf,
                     other_fills: oof,
                     expression: oe,
+                    keep_order: okeep,
+                    off: ooff,
+                    other_off: oother_off,
                 },
             ) if field == of && expression == oe => {
+                // Classes switched off stay so, those still here.
+                *off = ooff.iter().filter(|v| classes.iter().any(|(k, _)| k == *v)).cloned().collect();
+                *other_off = *oother_off;
                 let same_scheme = ramp == or;
                 let n = oc.len();
                 // Strokes and fills are drawn by hand, as labels are: a class keeps them whatever
                 // the scheme.
                 other_strokes.clone_from(oos);
                 other_fills.clone_from(oof);
+                // The scheme gave each class its colour at its place in the classified order,
+                // which a kept order moves it away from (#3319).
+                let mut classified: Vec<String> = oc.iter().map(|(k, _)| k.clone()).collect();
+                if *okeep {
+                    rustgis_data::value::sort_class_values(&mut classified);
+                }
                 for (k, s) in classes.iter_mut() {
                     if let Some(t) = ol.get(k.as_str()) {
                         class_labels.insert(k.clone(), t.clone());
@@ -2174,8 +2630,8 @@ impl Renderer {
                         class_fills.insert(k.clone(), f.clone());
                     }
                     if same_scheme
-                        && let Some(j) = oc.iter().position(|(ok, _)| ok == k)
-                        && let Some((_, os)) = oc.get(j)
+                        && let Some((_, os)) = oc.iter().find(|(ok, _)| ok == k)
+                        && let Some(j) = classified.iter().position(|ok| ok == k)
                     {
                         *s = carry_class(*s, os, or.pick(j, n), g);
                     }
@@ -2184,9 +2640,14 @@ impl Renderer {
                 if same_scheme {
                     *other = carry_class(*other, oo, OTHER_FILL, g);
                 }
+                // Classes listed by hand keep their places; the new values follow (#3319).
+                if *okeep {
+                    *keep_order = true;
+                    classes.sort_by_key(|(k, _)| oc.iter().position(|(ok, _)| ok == k).unwrap_or(usize::MAX));
+                }
             }
             (
-                Renderer::Graduated { field, breaks, symbols, ramp, min, class_labels, class_strokes, class_fills, .. },
+                Renderer::Graduated { field, breaks, symbols, ramp, min, class_labels, class_strokes, class_fills, off, .. },
                 Renderer::Graduated {
                     field: of,
                     breaks: ob,
@@ -2196,16 +2657,21 @@ impl Renderer {
                     class_labels: ol,
                     class_strokes: ost,
                     class_fills: ocf,
+                    off: ooff,
                     ..
                 },
             ) if field == of => {
                 // A Graduated Colors edit belongs to a range: it stays only while the ranges do.
-                if breaks != ob || min != om {
+                // A project saved before a first bound below the smallest value kept that class open
+                // stored the smallest value: the same class as the open one.
+                let om = graduated_low(ob, *om);
+                if breaks != ob || *min != om {
                     return;
                 }
                 class_labels.clone_from(ol);
                 class_strokes.clone_from(ost);
                 class_fills.clone_from(ocf);
+                off.clone_from(ooff);
                 if ramp == or && symbols.len() == os.len() {
                     let n = os.len();
                     for (i, (s, o)) in symbols.iter_mut().zip(os).enumerate() {
@@ -2214,6 +2680,38 @@ impl Renderer {
                 }
             }
             _ => {}
+        }
+    }
+
+    /// Keeps the Unique Values groups of `old` together: the classes that shared one symbol and
+    /// one label set by hand, as [`Renderer::group_classes`] leaves them, take the symbol of the
+    /// first of them still here in [`Renderer::class_order`]. Carried class by class, the first
+    /// would count as unedited and the others as edited, and a value that moved their places
+    /// would split the group in two legend entries (#3378).
+    fn keep_groups(&mut self, old: &Renderer) {
+        let Renderer::Unique { classes: oc, class_labels: ol, .. } = old else { return };
+        let mut groups: Vec<(&str, Symbol, Vec<&str>)> = Vec::new();
+        // A repeated value is drawn by its first class only: a later one joins no group.
+        let mut seen = std::collections::HashSet::new();
+        for (k, s) in oc {
+            let Some(label) = ol.get(k.as_str()).filter(|_| seen.insert(k.as_str())) else { continue };
+            match groups.iter_mut().find(|(l, gs, _)| *l == label.as_str() && gs == s) {
+                Some((_, _, values)) => values.push(k.as_str()),
+                None => groups.push((label.as_str(), *s, vec![k.as_str()])),
+            }
+        }
+        groups.retain(|(_, _, values)| values.len() > 1);
+        if groups.is_empty() {
+            return;
+        }
+        let order = self.class_order();
+        let Renderer::Unique { classes, .. } = self else { return };
+        for (_, _, values) in &groups {
+            let first = order.iter().filter_map(|&i| classes.get(i)).find(|(k, _)| values.contains(&k.as_str()));
+            let Some(&(_, symbol)) = first else { continue };
+            for (_, s) in classes.iter_mut().filter(|(k, _)| values.contains(&k.as_str())) {
+                *s = symbol;
+            }
         }
     }
 
@@ -2253,6 +2751,15 @@ impl Renderer {
                     || class_strokes.values().any(|s| strokes_have_pictures(s, f))
                     || class_fills.values().any(|fl| crate::fills::fills_have_pictures(fl, f))
             }
+        }
+    }
+
+    /// Whether any class's own stacked fills are ones `f` holds true for.
+    pub fn any_class_fills(&self, f: impl Fn(&[crate::fills::FillLayer]) -> bool) -> bool {
+        match self {
+            Renderer::Single(_) | Renderer::Proportional { .. } => false,
+            Renderer::Unique { class_fills, other_fills, .. } => class_fills.values().chain([other_fills]).any(|fl| f(fl)),
+            Renderer::Graduated { class_fills, .. } => class_fills.values().any(|fl| f(fl)),
         }
     }
 
@@ -2300,8 +2807,14 @@ fn carry_class(new: Symbol, old: &Symbol, scheme: Rgba, g: GeometryType) -> Symb
 /// line breaks become spaces), trimmed, cut to [`MAX_LABEL`] characters and trimmed again (a cut
 /// can end in a space). An editor compares its text this way to tell whether it changed.
 pub fn normalize_label(t: &str) -> String {
+    one_line(t).chars().take(MAX_LABEL).collect::<String>().trim_end().to_string()
+}
+
+/// A label as [`normalize_label`] reads it, before it is cut: control characters as spaces, and no
+/// space at either end.
+fn one_line(t: &str) -> String {
     let t: String = t.chars().map(|c| if c.is_control() { ' ' } else { c }).collect();
-    t.trim().chars().take(MAX_LABEL).collect::<String>().trim_end().to_string()
+    t.trim().to_string()
 }
 
 /// The first values in a map's order, never more than `max` kept, each with how many features
@@ -2360,6 +2873,18 @@ fn numeric_field(ds: &Dataset, field: &str) -> Result<usize, String> {
 /// Class bounds typed by hand: the numbers `keep` lets through, sorted and each once, closed by
 /// `top` when they stop short of it. At most 12 classes, `top` included.
 fn manual_bounds(typed: &[f64], keep: impl Fn(f64) -> bool, top: Option<f64>) -> Result<Vec<f64>, String> {
+    manual_bounds_up_to(typed, keep, top, 12, "Graduated Colors")
+}
+
+/// [`manual_bounds`] for a renderer that takes at most `most` classes, `top` included, named
+/// `renderer` when it is refused more.
+pub(crate) fn manual_bounds_up_to(
+    typed: &[f64],
+    keep: impl Fn(f64) -> bool,
+    top: Option<f64>,
+    most: usize,
+    renderer: &str,
+) -> Result<Vec<f64>, String> {
     let mut b: Vec<f64> = typed.iter().copied().filter(|v| keep(*v)).collect();
     if b.is_empty() {
         return Err("manual breaks need at least one number".into());
@@ -2371,8 +2896,8 @@ fn manual_bounds(typed: &[f64], keep: impl Fn(f64) -> bool, top: Option<f64>) ->
     {
         b.push(hi);
     }
-    if b.len() > 12 {
-        return Err(format!("{} classes; Graduated Colors takes at most 12", b.len()));
+    if b.len() > most {
+        return Err(format!("{} classes; {renderer} takes at most {most}", b.len()));
     }
     Ok(b)
 }
@@ -2583,6 +3108,11 @@ pub struct Labeling {
     pub default: LabelClass,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub classes: Vec<LabelClass>,
+    /// How much labels keep off this layer's points, lines or polygons (#3526, #3613,
+    /// #3675): a label whose class's weight isn't above it isn't placed over one. 0 to 10; 0: the
+    /// layer is no obstacle. The layer's, not a class's, and in force with its labels off too.
+    #[serde(default, skip_serializing_if = "is_no_obstacle")]
+    pub obstacle_weight: u8,
 }
 
 /// A layer's labels as a file holds them, read into what the commands would leave (see `From`).
@@ -2593,6 +3123,8 @@ struct LabelingFile {
     default: LabelClass,
     #[serde(default)]
     classes: Vec<LabelClass>,
+    #[serde(default, deserialize_with = "de_obstacle_weight")]
+    obstacle_weight: u8,
 }
 
 impl From<LabelingFile> for Labeling {
@@ -2617,7 +3149,7 @@ impl From<LabelingFile> for Labeling {
                 classes.push(c);
             }
         }
-        Labeling { enabled: f.enabled, default: f.default, classes }
+        Labeling { enabled: f.enabled, default: f.default, classes, obstacle_weight: f.obstacle_weight }
     }
 }
 
@@ -2655,11 +3187,21 @@ pub struct LabelClass {
     #[serde(default)]
     pub placement: LabelPlacement,
     /// A label taken by another tries nearby positions before it is left out (#1011):
-    /// round a point ([`LabelPlacement::alternatives`]), or along a non-repeated line.
+    /// round a point ([`LabelPlacement::alternatives`]), or along a non-repeated line. A polygon's
+    /// goes first where its shape fits best inside it (#3268), and last,
+    /// if its text doesn't fit the polygon's box, round it (#3484).
     /// Off by default: placed
     /// elsewhere, a label may take the place another has today.
     #[serde(default, deserialize_with = "de_flag", skip_serializing_if = "std::ops::Not::not")]
     pub other_positions: bool,
+    /// A point's label that fits nowhere on one line tries the same places on two ([`stacked`],
+    /// #3779). Off by default: placed so, it may take the place another label has today.
+    #[serde(default, deserialize_with = "de_flag", skip_serializing_if = "std::ops::Not::not")]
+    pub stack: bool,
+    /// A point's or a polygon's label that fits nowhere at its size tries smaller ones down to this
+    /// (within [`LABEL_SIZE`]; #3898). None keeps its size.
+    #[serde(default, deserialize_with = "de_label_min_size", skip_serializing_if = "Option::is_none")]
+    pub min_size: Option<f32>,
     /// Slanted (an italic face where the font has one).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub italic: bool,
@@ -2707,6 +3249,10 @@ pub struct LabelClass {
     /// positive, below when negative, on it at 0.
     #[serde(default, deserialize_with = "de_line_offset", skip_serializing_if = "is_zero")]
     pub line_offset: f32,
+    /// Along a line, how far the text may run past each of its ends (points, within
+    /// [`LABEL_OVERRUN`]); none is three quarters of the label's text size.
+    #[serde(default, deserialize_with = "de_overrun", skip_serializing_if = "Option::is_none")]
+    pub overrun: Option<f32>,
     /// Every label drawn, over the others where they crowd, rather than some left out.
     #[serde(default, deserialize_with = "de_flag", skip_serializing_if = "std::ops::Not::not")]
     pub show_all: bool,
@@ -2930,6 +3476,37 @@ fn is_left(a: &crate::layout::TextAlign) -> bool {
     *a == crate::layout::TextAlign::Left
 }
 
+/// `text` on two lines, broken at the space that leaves the longer line shortest (the first of
+/// equals), the spaces there left out. None for text without a space between words, or already on
+/// several lines.
+pub fn stacked(text: &str) -> Option<String> {
+    let text = text.trim_matches(' ');
+    if text.contains('\n') {
+        return None;
+    }
+    let all = text.chars().count();
+    // (The first space of a run: both its lines are the same wherever in it the text breaks.)
+    let (mut at, mut longest, mut before, mut last) = (None, usize::MAX, 0, ' ');
+    let mut spaces = 0;
+    for (i, c) in text.char_indices() {
+        if c == ' ' {
+            spaces += 1;
+        } else {
+            if last == ' ' && spaces > 0 {
+                let long = (before - spaces).max(all - before);
+                if long < longest {
+                    (at, longest) = (Some(i), long);
+                }
+            }
+            spaces = 0;
+        }
+        last = c;
+        before += 1;
+    }
+    let (first, second) = text.split_at_checked(at?)?;
+    Some(format!("{}\n{second}", first.trim_end_matches(' ')))
+}
+
 /// `text` broken into lines as `wrap_char` and `wrap_length` say: at each wrap character (left
 /// out), then each line longer than `wrap_length` characters between its words (a word longer
 /// than that keeps a line of its own). Lines the text already has stay lines. A line that fits keeps
@@ -3050,6 +3627,18 @@ pub fn label_line_offset(v: f64) -> f32 {
     if v.is_finite() { v.clamp(*LABEL_OFFSET.start(), *LABEL_OFFSET.end()) as f32 } else { 0.0 }
 }
 
+/// How far a label along a line may run past its ends (points).
+pub const LABEL_OVERRUN: std::ops::RangeInclusive<f64> = 0.0..=200.0;
+
+/// A label's overrun, within [`LABEL_OVERRUN`]; one that isn't a number is none.
+pub fn label_overrun(v: f64) -> Option<f32> {
+    v.is_finite().then(|| v.clamp(*LABEL_OVERRUN.start(), *LABEL_OVERRUN.end()) as f32)
+}
+
+fn de_overrun<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<f32>, D::Error> {
+    Ok(lenient::<D, f64>(d)?.and_then(label_overrun))
+}
+
 fn de_line_offset<'de, D: serde::Deserializer<'de>>(d: D) -> Result<f32, D::Error> {
     Ok(lenient::<D, f64>(d)?.map_or(0.0, label_line_offset))
 }
@@ -3063,6 +3652,16 @@ pub const DEFAULT_LABEL_WEIGHT: u8 = 5;
 /// A label's weight: rounded, within [`LABEL_WEIGHT`]; one that isn't a number is the default.
 pub fn label_weight(v: f64) -> u8 {
     if v.is_finite() { v.round().clamp(*LABEL_WEIGHT.start(), *LABEL_WEIGHT.end()) as u8 } else { DEFAULT_LABEL_WEIGHT }
+}
+
+/// An obstacle weight (#3526) from a file: held within [`LABEL_WEIGHT`] and rounded; one that
+/// isn't a number is 0, no obstacle.
+fn de_obstacle_weight<'de, D: serde::Deserializer<'de>>(d: D) -> Result<u8, D::Error> {
+    Ok(lenient::<D, f64>(d)?.filter(|v| v.is_finite()).map_or(0, label_weight))
+}
+
+fn is_no_obstacle(w: &u8) -> bool {
+    *w == 0
 }
 
 fn de_label_weight<'de, D: serde::Deserializer<'de>>(d: D) -> Result<u8, D::Error> {
@@ -3108,6 +3707,11 @@ pub const LABEL_DUPLICATES: std::ops::RangeInclusive<f64> = 1.0..=2000.0;
 /// The distance a class removes duplicates within when it is turned on in the Labeling pane.
 pub const DEFAULT_LABEL_DUPLICATES: f32 = 200.0;
 
+/// The smallest size a class's labels shrink to when it is turned on in the Labeling pane (#3898):
+/// a 12 pt label tries 10, 8 and 6. Fixed, not relative to the class's size, which an expression
+/// may set.
+pub const DEFAULT_LABEL_MIN_SIZE: f32 = 6.0;
+
 /// A distance to remove duplicates within: held to [`LABEL_DUPLICATES`]; NaN or infinity (which no
 /// JSON number holds) is [`DEFAULT_LABEL_DUPLICATES`]. A file's value that isn't a number at all
 /// turns it off before it gets here ([`de_label_duplicates`]).
@@ -3118,6 +3722,17 @@ pub fn label_duplicates(v: f64) -> f32 {
 /// Off when it isn't a number (or is null).
 fn de_label_duplicates<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<f32>, D::Error> {
     Ok(lenient::<D, f64>(d)?.map(label_duplicates))
+}
+
+/// A smallest label size, held to [`LABEL_SIZE`]; off for NaN or infinity (which no JSON number
+/// holds).
+pub fn label_min_size(v: f64) -> Option<f32> {
+    v.is_finite().then(|| v.clamp(*LABEL_SIZE.start(), *LABEL_SIZE.end()) as f32)
+}
+
+/// Off when it isn't a number (or is null).
+fn de_label_min_size<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<f32>, D::Error> {
+    Ok(lenient::<D, f64>(d)?.and_then(label_min_size))
 }
 
 fn is_no_offset(o: &[f32; 2]) -> bool {
@@ -3161,7 +3776,7 @@ fn de_halo_width<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<f32>, 
 }
 
 /// A label's halo colour; one that isn't a colour is none, the automatic one.
-fn de_halo_color<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<Rgba>, D::Error> {
+pub(crate) fn de_halo_color<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<Rgba>, D::Error> {
     lenient::<D, Rgba>(d)
 }
 
@@ -3173,7 +3788,7 @@ fn de_letter_spacing<'de, D: serde::Deserializer<'de>>(d: D) -> Result<f32, D::E
 
 /// A value of type `T`, or none for anything else, so a damaged setting doesn't make the project
 /// unreadable.
-fn lenient<'de, D: serde::Deserializer<'de>, T: Deserialize<'de>>(d: D) -> Result<Option<T>, D::Error> {
+pub(crate) fn lenient<'de, D: serde::Deserializer<'de>, T: Deserialize<'de>>(d: D) -> Result<Option<T>, D::Error> {
     #[derive(Deserialize)]
     #[serde(untagged)]
     enum Read<T> {
@@ -3388,7 +4003,8 @@ pub enum LabelPlacement {
     /// and polygons are labelled as `Auto`.
     Parallel,
     /// Along a line, each character turned with it where it bends, at its middle; a polygon's
-    /// along its centre line (#2262), as `Auto` where it doesn't fit; points as `Auto`.
+    /// along its centre line (#2262), beside it where the polygon is narrower than the text (#3877),
+    /// as `Auto` where it doesn't fit; points as `Auto`.
     Curved,
     /// A point's label turned square to the nearest line of [`LabelClass::square_to`], starting
     /// at the point (#2263); a point with no line that near, lines and polygons as `Auto`. (Not
@@ -3499,6 +4115,12 @@ impl LabelPlacement {
 }
 
 impl LabelClass {
+    /// Whether this class's polygon labels have a place inside to try before their own (#3268):
+    /// not those curved or along a guide, whose course is their place.
+    pub fn places_inside_polygons(&self) -> bool {
+        self.placement != LabelPlacement::Curved && self.guide.is_none()
+    }
+
     /// The Default class: on the first text field that looks like a name.
     pub fn default_for(ds: &Dataset) -> LabelClass {
         let field = ds
@@ -3524,6 +4146,8 @@ impl LabelClass {
             farthest: None,
             placement: LabelPlacement::Auto,
             other_positions: false,
+            stack: false,
+            min_size: None,
             italic: false,
             font: None,
             halo_color: None,
@@ -3536,6 +4160,7 @@ impl LabelClass {
             line_align: crate::layout::TextAlign::Left,
             repeat: None,
             line_offset: 0.0,
+            overrun: None,
             show_all: false,
             weight: DEFAULT_LABEL_WEIGHT,
             clearance: DEFAULT_LABEL_CLEARANCE,
@@ -3649,8 +4274,30 @@ impl Labeling {
 
     /// Points every class on a field `ds` doesn't have at the Default class's field, or the first
     /// name-like one when Default's is gone too (a field deleted, a style from another layer, a
-    /// service's fields changed). The class is kept, with its clause and text symbol.
-    pub fn repoint_missing_fields(&mut self, ds: &Dataset) {
+    /// service's fields changed). The class is kept, with its clause and text symbol. Returns each
+    /// class moved whose text came from its field (an expression's text doesn't change) as its
+    /// name, the field it was on and the field it is on now, for the caller to say (#4382).
+    pub fn repoint_missing_fields(&mut self, ds: &Dataset) -> Vec<(String, String, String)> {
+        let was: Vec<(usize, String)> = self
+            .classes
+            .iter()
+            .enumerate()
+            .filter(|(_, c)| ds.field_index(&c.field).is_none() && !labels_by_text(c, ds))
+            .map(|(i, c)| (i, c.field.clone()))
+            .collect();
+        self.repoint_fields(ds, |_| false);
+        was.into_iter()
+            .filter_map(|(i, named)| self.classes.get(i).map(|c| (c.name.clone(), named, c.field.clone())))
+            // A class on no field (one a layer without fields had) that stays on none moved nowhere.
+            .filter(|(_, named, now)| named != now)
+            .collect()
+    }
+
+    /// As [`Labeling::repoint_missing_fields`], and also every class on a field name `gone` says
+    /// was deleted, even when the name now finds another field (one named the same but for case)
+    /// or its text is an expression. Returns the names of the classes `gone` moved whose text came
+    /// from their field (an expression's text doesn't change).
+    pub fn repoint_fields(&mut self, ds: &Dataset, gone: impl Fn(&str) -> bool) -> Vec<String> {
         // Default's field, or (it is gone too, cleared by a refresh) the first name-like one, so
         // a class isn't left on no field.
         let fallback = match ds.field_index(&self.default.field) {
@@ -3658,23 +4305,93 @@ impl Labeling {
             None => LabelClass::default_for(ds).field,
         };
         // (A class whose text is an expression that still reads keeps its own, which it doesn't
-        // label from.)
-        let by_text = |c: &LabelClass| c.by.text.as_deref().is_some_and(|t| rustgis_data::query::parse_fields(t, ds).is_ok());
-        for c in self.classes.iter_mut().filter(|c| ds.field_index(&c.field).is_none() && !by_text(c)) {
-            c.field.clone_from(&fallback);
+        // label from, unless it was deleted.)
+        let by_text = |c: &LabelClass| labels_by_text(c, ds);
+        let mut moved = Vec::new();
+        for c in &mut self.classes {
+            // A class on a deleted field labels another field now, even if it's named alike; one
+            // whose text is an expression shows the same text, so it isn't counted.
+            if gone(&c.field) {
+                c.field.clone_from(&fallback);
+                if !by_text(c) {
+                    moved.push(c.name.clone());
+                }
+            } else if ds.field_index(&c.field).is_none() && !by_text(c) {
+                c.field.clone_from(&fallback);
+            }
         }
+        moved
     }
 
     /// Off, on the first text field that looks like a name, with only its Default class.
     pub fn default_for(ds: &Dataset) -> Labeling {
-        Labeling { enabled: false, default: LabelClass::default_for(ds), classes: Vec::new() }
+        Labeling { enabled: false, default: LabelClass::default_for(ds), classes: Vec::new(), obstacle_weight: 0 }
     }
+}
+
+/// Whether `c`'s text is an expression that reads on `ds`, so its field doesn't give its text.
+pub fn labels_by_text(c: &LabelClass, ds: &Dataset) -> bool {
+    c.by.text.as_deref().is_some_and(|t| rustgis_data::query::parse_fields(t, ds).is_ok())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use rustgis_data::{Field, Value};
+
+    /// The redactor reads `<Null>` as a body's start and cuts the notice there (#4220), so the
+    /// refusal names the marker without brackets.
+    #[test]
+    fn the_null_class_name_refusal_is_said_whole() {
+        let said = validate_class_name("<Null>").unwrap_err();
+        assert_eq!(said, "The bracketed form of Null is reserved for missing values. Choose another class name.");
+        assert_eq!(rustgis_data::diagnostics::redact(said), said);
+        // Plain Null is an ordinary name; only the bracketed marker is reserved.
+        assert_eq!(validate_class_name("Null"), Ok(()));
+        assert_eq!(validate_class_name("Forest"), Ok(()));
+    }
+
+    /// The widest stroke a renderer draws is that of any of its symbols, the one for no class
+    /// among them.
+    #[test]
+    fn a_renderers_widest_stroke_is_any_of_its_symbols() {
+        let line = |w: f32| Symbol { stroke_width: w, ..Symbol::default_for(GeometryType::Polyline, 0) };
+        assert_eq!(Renderer::Single(line(2.5)).widest_stroke(GeometryType::Polyline), 2.5);
+        let unique = |other: f32| Renderer::Unique {
+            field: "kind".into(),
+            classes: vec![("a".into(), line(1.0)), ("b".into(), line(3.0))],
+            other: line(other),
+            ramp: Ramp::default(),
+            class_labels: BTreeMap::new(),
+            other_label: None,
+            class_strokes: BTreeMap::new(),
+            other_strokes: Vec::new(),
+            class_fills: BTreeMap::new(),
+            other_fills: Vec::new(),
+            expression: None,
+            keep_order: false,
+            off: Default::default(),
+            other_off: false,
+        };
+        assert_eq!(unique(0.5).widest_stroke(GeometryType::Polyline), 3.0);
+        assert_eq!(unique(6.0).widest_stroke(GeometryType::Polyline), 6.0, "the stroke of no class");
+        let graduated = |symbols: Vec<Symbol>| Renderer::Graduated {
+            field: "n".into(),
+            breaks: vec![1.0, 2.0],
+            symbols,
+            ramp: Ramp::default(),
+            method: ClassMethod::default(),
+            min: 0.0,
+            classes: 2,
+            class_labels: BTreeMap::new(),
+            class_strokes: BTreeMap::new(),
+            class_fills: BTreeMap::new(),
+            off: Default::default(),
+        };
+        assert_eq!(graduated(vec![line(4.0), line(2.0)]).widest_stroke(GeometryType::Polyline), 4.0);
+        let default = Symbol::default_for(GeometryType::Polyline, 0).stroke_width;
+        assert_eq!(graduated(Vec::new()).widest_stroke(GeometryType::Polyline), default, "no symbols: the default's");
+    }
 
     /// Labels saved before label classes (#618) read as the Default class alone, and are written
     /// back the same, so older versions still read a project without classes.
@@ -3860,6 +4577,28 @@ mod tests {
         assert_eq!((g.stroke_width, g.padding, g.radius, g.fill), (0.56, [2.44, 0.56], 1.42, want.fill));
     }
 
+    #[test]
+    fn a_text_is_stacked_where_its_longer_line_is_shortest() {
+        for (text, lines) in [
+            ("San Marino", Some("San\nMarino")),
+            ("Bosnia and Herzegovina", Some("Bosnia and\nHerzegovina")),
+            // Equal either way: the first space.
+            ("aa b aa", Some("aa\nb aa")),
+            ("New   York", Some("New\nYork")),
+            (" Cape Town ", Some("Cape\nTown")),
+            // Characters, not bytes.
+            ("ÄÄÄÄ b cccc", Some("ÄÄÄÄ\nb cccc")),
+            ("Santiago", None),
+            (" Santiago ", None),
+            ("", None),
+            ("San\nMarino City", None),
+            // A space that doesn't break stays.
+            ("Km\u{a0}0", None),
+        ] {
+            assert_eq!(stacked(text).as_deref(), lines, "{text:?}");
+        }
+    }
+
     /// Going round the point is off for a label saved before it, and written only when on; a
     /// crafted value is off and the rest of the labels still read (#1011).
     #[test]
@@ -3881,6 +4620,28 @@ mod tests {
         let junk = read(serde_json::json!({"other_positions": "yes"}));
         assert!(!junk.default.other_positions);
         assert_eq!(junk.default.field, "name");
+    }
+
+    /// Not set, nothing is saved; set, it is held to its range, and one that isn't a number is none.
+    #[test]
+    fn a_label_overrun_is_kept_and_old_labels_save_as_before() {
+        let base = serde_json::json!({"enabled": true, "field": "name", "size": 9.0, "color": [0, 0, 0, 255], "halo": true, "bold": false});
+        let read = |extra: serde_json::Value| {
+            let mut v = base.clone();
+            if let (Some(o), Some(e)) = (v.as_object_mut(), extra.as_object()) {
+                o.extend(e.clone());
+            }
+            serde_json::from_value::<Labeling>(v).unwrap()
+        };
+        let old = read(serde_json::json!({}));
+        assert_eq!(old.default.overrun, None);
+        assert!(serde_json::to_value(&old).unwrap().get("overrun").is_none());
+        for (given, kept) in [(0.0, 0.0), (40.0, 40.0), (900.0, 200.0), (-3.0, 0.0)] {
+            let l = read(serde_json::json!({"overrun": given}));
+            assert_eq!(l.default.overrun, Some(kept), "{given}");
+            assert_eq!(serde_json::from_value::<Labeling>(serde_json::to_value(&l).unwrap()).unwrap(), l);
+        }
+        assert_eq!(read(serde_json::json!({"overrun": "far"})).default.overrun, None);
     }
 
     /// A label saved before the distance from a line sits on it and saves as before; a distance
@@ -4066,6 +4827,7 @@ mod tests {
         assert!(strokes_have_pictures(&[LineStroke::default(), LineStroke { markers: Some(mark), ..LineStroke::default() }], |_| true));
         assert!(!strokes_have_pictures(&[LineStroke::default()], |_| true));
         let dots = |marker| crate::fills::FillLayer {
+            level: None,
             color: None,
             pattern: crate::fills::FillPattern::Dots {
                 marker,
@@ -4223,6 +4985,9 @@ mod tests {
             class_fills: Default::default(),
             other_fills: Vec::new(),
             expression: None,
+            keep_order: false,
+            off: Default::default(),
+            other_off: false,
         };
         let labels = |rows: &[bool]| r.legend_for(&d, rows).into_iter().map(|e| e.label).collect::<Vec<_>>();
         assert_eq!(labels(&[]), ["a", "b", "<all other values>"]);
@@ -4245,6 +5010,9 @@ mod tests {
             class_fills: Default::default(),
             other_fills: Vec::new(),
             expression: None,
+            keep_order: false,
+            off: Default::default(),
+            other_off: false,
         };
         let shown = twice.legend_for(&d, &[]);
         assert_eq!(shown.iter().map(|e| e.label.as_str()).collect::<Vec<_>>(), ["a", "b", "<all other values>"]);
@@ -4262,6 +5030,9 @@ mod tests {
             class_fills: Default::default(),
             other_fills: Vec::new(),
             expression: None,
+            keep_order: false,
+            off: Default::default(),
+            other_off: false,
         };
         assert_eq!(gone.legend_for(&d, &[]).len(), 1);
         // The fallback row is marked as such, whatever a class is called.
@@ -4277,6 +5048,9 @@ mod tests {
             class_fills: Default::default(),
             other_fills: Vec::new(),
             expression: None,
+            keep_order: false,
+            off: Default::default(),
+            other_off: false,
         };
         let mut d2 = d.clone();
         d2.push(None, vec![Value::Text(OTHER_VALUES.into())]);
@@ -4311,6 +5085,9 @@ mod tests {
             class_fills: Default::default(),
             other_fills: Vec::new(),
             expression: None,
+            keep_order: false,
+            off: Default::default(),
+            other_off: false,
         };
         let labels = |r: &Renderer, rows: &[bool]| r.legend_for(&d, rows).into_iter().map(|e| e.label).collect::<Vec<_>>();
         assert_eq!(labels(&r, &[]), ["a"], "z falls in the invisible fallback");
@@ -4330,6 +5107,9 @@ mod tests {
             class_fills: Default::default(),
             other_fills: Vec::new(),
             expression: None,
+            keep_order: false,
+            off: Default::default(),
+            other_off: false,
         };
         assert_eq!(labels(&r2, &[]), ["a", OTHER_VALUES]);
         // A line's fill draws nothing: a fallback with only a fill is invisible on lines.
@@ -4349,6 +5129,9 @@ mod tests {
             class_fills: Default::default(),
             other_fills: Vec::new(),
             expression: None,
+            keep_order: false,
+            off: Default::default(),
+            other_off: false,
         };
         assert!(r3.legend_for(&lines, &[]).is_empty());
         assert_eq!(labels(&r3, &[]), ["a", OTHER_VALUES], "a polygon fill still shows");
@@ -4367,6 +5150,9 @@ mod tests {
                     class_fills,
                     other_fills: Vec::new(),
                     expression,
+                    keep_order: false,
+                    off: Default::default(),
+                    other_off: false,
                 }
             }
             r => r,
@@ -4411,6 +5197,9 @@ mod tests {
                 class_fills: Default::default(),
                 other_fills: Vec::new(),
                 expression: None,
+                keep_order: false,
+                off: Default::default(),
+                other_off: false,
             };
             // The whole list and the classes of the features kept.
             for rows in [r.legend(), r.legend_for(&d, &[])] {
@@ -4429,6 +5218,7 @@ mod tests {
             class_labels: Default::default(),
             class_strokes: [(1, vec![stroke(1.0)])].into_iter().collect(),
             class_fills: Default::default(),
+            off: Default::default(),
         };
         let strokes: Vec<_> = g.legend().into_iter().map(|e| e.strokes).collect();
         assert_eq!(strokes, [vec![], vec![stroke(1.0)]]);
@@ -4458,6 +5248,9 @@ mod tests {
             class_fills: Default::default(),
             other_fills: Vec::new(),
             expression: None,
+            keep_order: false,
+            off: Default::default(),
+            other_off: false,
         };
         let legend = renderer.legend();
         assert_eq!(
@@ -4727,6 +5520,62 @@ mod tests {
     }
 
     #[test]
+    fn manual_classes_with_a_first_bound_below_the_smallest_value_stay_open_there() {
+        let base = Symbol::default_for(GeometryType::Polygon, 0);
+        let d = heights(&[Some(6.0), Some(9.0), Some(16.0), Some(33.0)]);
+        let manual = |b: &[f64]| Renderer::graduated_manual(&d, &[], "height", b, Ramp::Ember, base).unwrap();
+        // The first class is empty: it reads "up to 5", not "6 – 5".
+        let r = manual(&[5.0, 10.0, 20.0]);
+        assert_eq!(labels_of(&r), ["up to 5", "5 – 10", "10 – 20", "20 – 33"]);
+        assert!(matches!(&r, Renderer::Graduated { min, .. } if *min == OPEN_BELOW));
+        // A first bound at or above the smallest value closes the class there.
+        // A bound equal to the smallest value reads "6 – 6": the existing behaviour.
+        assert_eq!(labels_of(&manual(&[6.0, 10.0])), ["6 – 6", "6 – 10", "10 – 33"]);
+        assert_eq!(labels_of(&manual(&[8.0])), ["6 – 8", "8 – 33"]);
+        // A last bound past the largest value never reads backwards.
+        assert_eq!(labels_of(&manual(&[10.0, 40.0])), ["6 – 10", "10 – 40"]);
+    }
+
+    /// A project saved before an empty first class was kept open stored the smallest value as
+    /// `min`: its legend reads "up to 5" too, not "6 – 5", without the breaks applied again.
+    #[test]
+    fn a_saved_closed_first_bound_above_the_first_break_reads_open_in_the_legend() {
+        let base = Symbol::default_for(GeometryType::Polygon, 0);
+        let d = heights(&[Some(6.0), Some(9.0), Some(16.0), Some(33.0)]);
+        let mut old = Renderer::graduated_manual(&d, &[], "height", &[5.0, 10.0, 20.0], Ramp::Ember, base).unwrap();
+        if let Renderer::Graduated { min, .. } = &mut old {
+            *min = 6.0;
+        }
+        assert_eq!(labels_of(&old), ["up to 5", "5 – 10", "10 – 20", "20 – 33"]);
+        // The class's own range, as a class edit reads it, is open too.
+        assert_eq!(graduated_low(&[5.0, 10.0], 6.0), OPEN_BELOW);
+        assert_eq!(graduated_low(&[8.0, 10.0], 6.0), 6.0);
+    }
+
+    #[test]
+    fn hand_edits_survive_applying_the_same_breaks_to_a_project_saved_with_a_closed_first_bound() {
+        let g = GeometryType::Polygon;
+        let base = Symbol::default_for(g, 0);
+        let d = heights(&[Some(6.0), Some(9.0), Some(16.0), Some(33.0)]);
+        let apply = || Renderer::graduated_manual(&d, &[], "height", &[5.0, 10.0, 20.0], Ramp::Ember, base).unwrap();
+        // What an earlier RustGIS saved: the first class closed at the data's smallest value.
+        let mut old = apply();
+        let red = Rgba::rgb(0xC0, 0x30, 0x20);
+        old.set_class_style(&ClassRef::Index(1), &ClassStyle { color: Some(red), label: Some("Low".into()), ..Default::default() }, g)
+            .unwrap();
+        if let Renderer::Graduated { min, .. } = &mut old {
+            *min = 6.0;
+        }
+        let mut again = apply();
+        again.carry_edits_from(&old, g);
+        assert_eq!(labels_of(&again), ["up to 5", "Low", "10 – 20", "20 – 33"]);
+        // Other breaks are another range: the edits go.
+        let mut other = Renderer::graduated_manual(&d, &[], "height", &[5.0, 12.0], Ramp::Ember, base).unwrap();
+        other.carry_edits_from(&old, g);
+        assert_eq!(labels_of(&other), ["up to 5", "5 – 12", "12 – 33"]);
+    }
+
+    #[test]
     fn manual_classes_with_the_values_at_hand_close_at_the_largest() {
         let base = Symbol::default_for(GeometryType::Polygon, 0);
         let d = heights(&[Some(1.0), None, Some(30.0), Some(2.0)]);
@@ -4908,6 +5757,113 @@ mod tests {
         assert_eq!(labels(&r), ["10", "9", "A", "b", OTHER_VALUES]);
     }
 
+    /// With `keep_order`, the legend lists the classes as they are listed (#3319); without it,
+    /// by name or number as before. The flag is saved only when set.
+    #[test]
+    fn unique_values_can_keep_the_order_they_are_listed_in() {
+        let s = |c| Symbol::default_for(GeometryType::Polygon, c);
+        let labels = |r: &Renderer| r.legend().into_iter().map(|e| e.label).collect::<Vec<_>>();
+        let mut r = unique(&[("Alta", s(0)), ("Média", s(1)), ("Baixa", s(2))], s(3), Ramp::Ember);
+        assert_eq!(r.class_order(), [0, 2, 1]);
+        let json = serde_json::to_string(&r).unwrap();
+        assert!(!json.contains("keep_order"), "{json}");
+        let Renderer::Unique { keep_order, .. } = &mut r else { panic!("unique renderer expected") };
+        *keep_order = true;
+        assert_eq!(r.class_order(), [0, 1, 2]);
+        assert_eq!(labels(&r), ["Alta", "Média", "Baixa", OTHER_VALUES]);
+        let fills: Vec<Rgba> = r.legend().iter().map(|e| e.symbol.fill).collect();
+        assert_eq!(fills, [s(0).fill, s(1).fill, s(2).fill, s(3).fill]);
+        let json = serde_json::to_string(&r).unwrap();
+        assert!(json.contains("\"keep_order\":true"), "{json}");
+        assert_eq!(serde_json::from_str::<Renderer>(&json).unwrap(), r);
+        // Numbers too.
+        let mut n = unique(&[("10", s(0)), ("9", s(1))], s(3), Ramp::Ember);
+        assert_eq!(n.order_classes(Some(&["10".into()])).unwrap(), (vec![], vec![0, 1]));
+        assert_eq!(labels(&n), ["10", "9", OTHER_VALUES]);
+
+        // Ordering: the values named first, the rest after in their order; unknown ones given back.
+        let mut r = unique(&[("Alta", s(0)), ("Média", s(1)), ("Baixa", s(2))], s(3), Ramp::Ember);
+        let (missing, moved) = r.order_classes(Some(&["Baixa".into(), "Nula".into(), "Alta".into()])).unwrap();
+        assert_eq!((missing, moved), (vec!["Nula".to_string()], vec![2, 0, 1]));
+        assert_eq!(labels(&r), ["Baixa", "Alta", "Média", OTHER_VALUES]);
+        // Back to by name: the sort again, the list as it is.
+        r.order_classes(None).unwrap();
+        assert_eq!(labels(&r), ["Alta", "Baixa", "Média", OTHER_VALUES]);
+        assert!(Renderer::Single(s(0)).order_classes(None).is_err());
+        // A legend of the classes drawn only keeps the order too.
+        r.order_classes(Some(&["Média".into(), "Baixa".into()])).unwrap();
+        let mut d = Dataset::new("t", GeometryType::Polygon, vec![Field::new("g", FieldType::Text)]);
+        for v in ["Alta", "Baixa"] {
+            d.push(None, vec![Value::Text(v.into())]);
+        }
+        assert_eq!(r.legend_for(&d, &[]).into_iter().map(|e| e.label).collect::<Vec<_>>(), ["Baixa", "Alta"]);
+
+        // A group takes the look of the first of its classes as listed.
+        let mut r = unique(&[("Alta", s(0)), ("Média", s(1)), ("Baixa", s(2))], s(3), Ramp::Ember);
+        r.order_classes(Some(&["Baixa".into()])).unwrap();
+        let group = r.group_classes(&["Alta".into(), "Baixa".into()], None).unwrap();
+        assert_eq!(group.first, "Baixa");
+        assert_eq!(r.legend()[0].symbol, s(2));
+
+        // Classify again keeps the places of the classes still there; new values follow.
+        let mut again = unique(&[("Alta", s(0)), ("Baixa", s(2)), ("Média", s(1)), ("Nova", s(4))], s(3), Ramp::Ember);
+        again.carry_edits_from(&r, GeometryType::Polygon);
+        assert_eq!(again.class_order(), [0, 1, 2, 3]);
+        let Renderer::Unique { classes, .. } = &again else { panic!("unique renderer expected") };
+        assert_eq!(classes.iter().map(|c| c.0.as_str()).collect::<Vec<_>>(), ["Baixa", "Alta", "Média", "Nova"]);
+    }
+
+    #[test]
+    fn a_class_moved_by_hand_keeps_its_edited_colour_when_classified_again() {
+        // a and b grouped with b listed first: a took b's colour, which the scheme gives the
+        // class listed second, where a now is (#3367 review).
+        let g = GeometryType::Point;
+        let base = Symbol::default_for(g, 0);
+        let ramped = |keys: &[&str]| {
+            let n = keys.len();
+            let classes: Vec<(&str, Symbol)> =
+                keys.iter().enumerate().map(|(k, v)| (*v, base.with_fill(Ramp::Ember.pick(k, n), g))).collect();
+            unique(&classes, base, Ramp::Ember)
+        };
+        let mut old = ramped(&["a", "b"]);
+        old.order_classes(Some(&["b".into()])).unwrap();
+        old.group_classes(&["a".into(), "b".into()], None).unwrap();
+        let mut again = ramped(&["a", "b"]);
+        again.carry_edits_from(&old, g);
+        let Renderer::Unique { classes, .. } = &again else { panic!("unique renderer expected") };
+        let b = Ramp::Ember.pick(1, 2);
+        assert_eq!(classes.iter().map(|c| (c.0.as_str(), c.1.fill)).collect::<Vec<_>>(), [("b", b), ("a", b)]);
+        assert_eq!(again.legend().len(), 2, "one row for the group, then <all other values>");
+
+        // Moved, then back to by name: classifying again with a value more gives each class the
+        // scheme's new colour, none of them edited (#3367 review).
+        let mut old = ramped(&["a", "b"]);
+        old.order_classes(Some(&["b".into()])).unwrap();
+        old.order_classes(None).unwrap();
+        let Renderer::Unique { classes, .. } = &old else { panic!("unique renderer expected") };
+        assert_eq!(classes.iter().map(|c| c.0.as_str()).collect::<Vec<_>>(), ["a", "b"], "stored as listed");
+        let mut again = ramped(&["a", "b", "c"]);
+        again.carry_edits_from(&old, g);
+        let Renderer::Unique { classes, .. } = &again else { panic!("unique renderer expected") };
+        let fresh: Vec<Rgba> = (0..3).map(|k| Ramp::Ember.pick(k, 3)).collect();
+        assert_eq!(classes.iter().map(|c| c.1.fill).collect::<Vec<_>>(), fresh);
+
+        // Moved, then given another scheme: classifying again with a value more gives each class
+        // the scheme's colour at its place by value, none of them edited (#3367 review).
+        let mut old = ramped(&["a", "b"]);
+        old.order_classes(Some(&["b".into()])).unwrap();
+        old.apply_ramp(Ramp::Harbour, g);
+        let n = 3;
+        let classes: Vec<(&str, Symbol)> =
+            ["a", "b", "c"].iter().enumerate().map(|(k, v)| (*v, base.with_fill(Ramp::Harbour.pick(k, n), g))).collect();
+        let mut again = unique(&classes, base, Ramp::Harbour);
+        again.carry_edits_from(&old, g);
+        let Renderer::Unique { classes, .. } = &again else { panic!("unique renderer expected") };
+        let by_value = |k| Ramp::Harbour.pick(k, n);
+        let got: Vec<(&str, Rgba)> = classes.iter().map(|c| (c.0.as_str(), c.1.fill)).collect();
+        assert_eq!(got, [("b", by_value(1)), ("a", by_value(0)), ("c", by_value(2))]);
+    }
+
     /// Past [`MAX_UNIQUE`] values, the classes are the smallest numbers and the features past
     /// them are counted; with fewer, none are.
     #[test]
@@ -4931,6 +5887,22 @@ mod tests {
         assert_eq!(Renderer::unique_counted(&d, &rows, "n", Ramp::Harbour, base).unwrap().1.features, 100 - MAX_UNIQUE);
         let few: Vec<bool> = (0..d.features.len()).map(|r| r < MAX_UNIQUE).collect();
         assert_eq!(Renderer::unique_counted(&d, &few, "n", Ramp::Harbour, base).unwrap().1.features, 0);
+        // As many as asked (#3586), by a field or an expression: all 100, or the first 80.
+        let all: Vec<String> = (0..100).map(|i| i.to_string()).collect();
+        for (max, past) in [(100, 0), (80, 2 * 20), (MAX_UNIQUE_CLASSES, 0)] {
+            let (r, rest) = Renderer::unique_up_to(&d, &[], "n", Ramp::Harbour, base, max).unwrap();
+            let Renderer::Unique { classes, .. } = &r else { panic!() };
+            assert_eq!(classes.iter().map(|c| c.0.clone()).collect::<Vec<_>>(), all[..max.min(100)], "{max}");
+            assert_eq!(rest, PastClasses { features: past, by_number: true }, "{max}");
+            // No two of the classes share a colour, though Harbour has ten.
+            let fills: Vec<Rgba> = classes.iter().map(|c| c.1.fill).collect();
+            for (i, f) in fills.iter().enumerate() {
+                assert!(fills.iter().skip(i + 1).all(|o| o != f), "{max}: class {i}");
+            }
+            let (by, rest_by) = Renderer::unique_by_up_to(&d, &[], "n", Ramp::Harbour, base, max).unwrap();
+            assert_eq!(rest_by, rest, "{max}");
+            assert!(matches!(&by, Renderer::Unique { classes: c, .. } if c.len() == classes.len()), "{max}");
+        }
     }
 
     /// The rest is in the legend when its stacked fills or strokes draw, though its own symbol
@@ -5084,6 +6056,211 @@ mod tests {
         assert_eq!(keys, vec!["2", "1000"]);
     }
 
+    /// Polygons whose field `g` holds `values`.
+    fn valued(values: &[&str]) -> Dataset {
+        let mut d = Dataset::new("t", GeometryType::Polygon, vec![Field::new("g", FieldType::Text)]);
+        for g in values {
+            d.push(None, vec![Value::Text((*g).into())]);
+        }
+        d
+    }
+
+    /// `unique` with each class's legend label set by hand.
+    fn labelled(classes: &[(&str, Symbol, &str)], other: Symbol) -> Renderer {
+        let pairs: Vec<(&str, Symbol)> = classes.iter().map(|(k, s, _)| (*k, *s)).collect();
+        let mut r = unique(&pairs, other, Ramp::Ember);
+        if let Renderer::Unique { class_labels, .. } = &mut r {
+            class_labels.extend(classes.iter().map(|(k, _, l)| (k.to_string(), l.to_string())));
+        }
+        r
+    }
+
+    fn rows(entries: Vec<LegendEntry>) -> Vec<(String, Option<u64>)> {
+        entries.into_iter().map(|e| (e.label, e.count)).collect()
+    }
+
+    fn named(labels: &[&str]) -> Vec<(String, Option<u64>)> {
+        labels.iter().map(|l| (l.to_string(), None)).collect()
+    }
+
+    /// Classes that share their label and everything drawn are one legend row (#3298).
+    #[test]
+    fn classes_that_look_alike_and_share_a_label_are_one_legend_row() {
+        let s = |c| Symbol::default_for(GeometryType::Polygon, c);
+        let r = labelled(&[("c", s(0), "c or d"), ("d", s(0), "c or d")], s(3));
+        assert_eq!(rows(r.legend()), named(&["c or d", OTHER_VALUES]));
+        assert_eq!(rows(r.legend_for(&valued(&["c", "d"]), &[])), named(&["c or d"]));
+        // Only the later value has features.
+        assert_eq!(rows(r.legend_for(&valued(&["d"]), &[])), named(&["c or d"]));
+        // Its count is that of all its values, with and without every class listed.
+        let d = valued(&["c", "d", "d", "zz"]);
+        for all in [false, true] {
+            let counted = rows(r.counted_entries(&d, Some(&[1, 2, 1]), all));
+            assert_eq!(counted, [("c or d".into(), Some(3)), (OTHER_VALUES.into(), Some(1))], "all {all}");
+        }
+        assert_eq!(rows(r.counted_entries(&d, Some(&[0, 2, 0]), false)), [("c or d".into(), Some(2))]);
+        // Too large to count: still one row, with no number.
+        assert_eq!(rows(r.counted_entries(&d, None, true)), named(&["c or d", OTHER_VALUES]));
+    }
+
+    /// Any difference in label, symbol, stacked strokes or fills keeps two rows.
+    #[test]
+    fn classes_that_differ_keep_their_own_legend_rows() {
+        let s = |c| Symbol::default_for(GeometryType::Polygon, c);
+        let colours = labelled(&[("c", s(0), "x"), ("d", s(1), "x")], s(3));
+        assert_eq!(rows(colours.legend()), named(&["x", "x", OTHER_VALUES]));
+        let names = labelled(&[("c", s(0), "c"), ("d", s(0), "d")], s(3));
+        assert_eq!(rows(names.legend()), named(&["c", "d", OTHER_VALUES]));
+        let base = labelled(&[("c", s(0), "x"), ("d", s(0), "x")], s(3));
+        let mut stroked = base.clone();
+        if let Renderer::Unique { class_strokes, .. } = &mut stroked {
+            class_strokes.insert("d".into(), vec![LineStroke::default()]);
+        }
+        assert_eq!(rows(stroked.legend()), named(&["x", "x", OTHER_VALUES]));
+        let mut filled = base;
+        if let Renderer::Unique { class_fills, .. } = &mut filled {
+            class_fills.insert("d".into(), vec![FillLayer::default()]);
+        }
+        assert_eq!(rows(filled.legend()), named(&["x", "x", OTHER_VALUES]));
+    }
+
+    /// The row takes the first one's place, and `<all other values>` stays apart.
+    #[test]
+    fn a_merged_legend_row_keeps_the_first_place_and_leaves_other_values_apart() {
+        let s = |c| Symbol::default_for(GeometryType::Polygon, c);
+        let r = labelled(&[("1", s(0), "odd"), ("3", s(1), "three"), ("5", s(0), "odd")], s(2));
+        assert_eq!(rows(r.legend()), named(&["odd", "three", OTHER_VALUES]));
+        // With no feature in the first of them, the row is the next one's, in its place.
+        let r = labelled(&[("1", s(0), "odd"), ("3", s(1), "three"), ("5", s(0), "odd")], s(2));
+        let counted = rows(r.counted_entries(&valued(&[]), Some(&[0, 1, 2, 0]), false));
+        assert_eq!(counted, [("three".into(), Some(1)), ("odd".into(), Some(2))]);
+        // 0.0 and -0.0 are one width and one size.
+        let width = Symbol { stroke_width: 0.0, ..s(0) };
+        let size = Symbol { size: 0.0, ..s(0) };
+        for (a, b) in [(width, Symbol { stroke_width: -0.0, ..width }), (size, Symbol { size: -0.0, ..size })] {
+            let r = labelled(&[("c", a, "x"), ("d", b, "x")], s(3));
+            assert_eq!(rows(r.legend()), named(&["x", OTHER_VALUES]), "{b:?}");
+        }
+        let r = labelled(&[("c", s(2), OTHER_VALUES)], s(2));
+        assert_eq!(rows(r.legend()), named(&[OTHER_VALUES, OTHER_VALUES]));
+    }
+
+    /// The class editor and `layer.classStyle` still see each value on its own.
+    #[test]
+    fn every_class_of_a_merged_row_is_listed_and_styled_on_its_own() {
+        let s = |c| Symbol::default_for(GeometryType::Polygon, c);
+        let mut r = labelled(&[("c", s(0), "c or d"), ("d", s(0), "c or d")], s(3));
+        assert_eq!(rows(r.class_entries()), named(&["c or d", "c or d", OTHER_VALUES]));
+        let style = ClassStyle { label: Some("D".into()), ..Default::default() };
+        let row = r.set_class_style(&ClassRef::Value("d".into()), &style, GeometryType::Polygon).unwrap();
+        assert_eq!(row.label, "D");
+        assert_eq!(rows(r.legend()), named(&["c or d", "D", OTHER_VALUES]));
+        // `<all other values>` comes after every class, merged or not.
+        let mut r = labelled(&[("c", s(0), "c or d"), ("d", s(0), "c or d")], s(3));
+        let style = ClassStyle { label: Some("Rest".into()), ..Default::default() };
+        let row = r.set_class_style(&ClassRef::Other, &style, GeometryType::Polygon).unwrap();
+        assert_eq!((row.label.as_str(), row.fallback), ("Rest", true));
+    }
+
+    /// Graduated Colors' ranges are never merged.
+    #[test]
+    fn graduated_ranges_that_look_alike_keep_their_rows() {
+        let s = Symbol::default_for(GeometryType::Polygon, 0);
+        let mut r = graduated(&[5.0, 10.0], &[s, s], Ramp::Ember);
+        if let Renderer::Graduated { class_labels, .. } = &mut r {
+            class_labels.extend([(0, "x".to_string()), (1, "x".to_string())]);
+        }
+        assert_eq!(rows(r.legend()), named(&["x", "x"]));
+        assert_eq!(r.class_entries(), r.legend());
+    }
+
+    fn group(r: &mut Renderer, values: &[&str], label: Option<&str>) -> Result<String, String> {
+        let values: Vec<String> = values.iter().map(|v| v.to_string()).collect();
+        r.group_classes(&values, label).map(|g| g.label)
+    }
+
+    /// Grouping gives the classes named one look and one label, so a legend lists them once (#3308).
+    #[test]
+    fn grouped_classes_take_the_first_ones_look_and_one_label() {
+        let s = |c| Symbol::default_for(GeometryType::Polygon, c);
+        let base = unique(&[("c", s(0)), ("d", s(1)), ("e", s(2))], s(3), Ramp::Ember);
+        // With no label, the values joined, each once; the one not named stays as it was.
+        for values in [&["c", "d"][..], &["c", "d", "c"]] {
+            let mut r = base.clone();
+            assert_eq!(group(&mut r, values, None).unwrap(), "c, d");
+            assert_eq!(rows(r.legend()), named(&["c, d", "e", OTHER_VALUES]));
+            let e = r.class_entries();
+            assert_eq!([e[0].symbol, e[1].symbol, e[2].symbol], [s(0), s(0), s(2)]);
+        }
+        let mut r = base.clone();
+        assert_eq!(group(&mut r, &["c", "d"], Some(" C or D\n")).unwrap(), "C or D");
+        assert_eq!(rows(r.legend()), named(&["C or D", "e", OTHER_VALUES]));
+        // An empty label is none.
+        let mut r = base.clone();
+        assert_eq!(group(&mut r, &["d", "c"], Some("  ")).unwrap(), "d, c");
+        // A label that is one of the values is still every class's own.
+        let mut r = base.clone();
+        group(&mut r, &["c", "d"], Some("c")).unwrap();
+        assert_eq!(rows(r.legend()), named(&["c", "e", OTHER_VALUES]));
+        // Cut as every label is.
+        let long = "x".repeat(MAX_LABEL + 100);
+        let mut r = base.clone();
+        assert_eq!(group(&mut r, &["c", "d"], Some(&long)).unwrap().chars().count(), MAX_LABEL);
+        let mut r = unique(&[(&long, s(0)), ("d", s(1))], s(3), Ramp::Ember);
+        assert_eq!(group(&mut r, &[&long, "d"], None).unwrap().chars().count(), MAX_LABEL);
+        // Editing one afterwards sets it apart again.
+        let mut r = base;
+        group(&mut r, &["c", "d"], None).unwrap();
+        let style = ClassStyle { color: Some(Rgba::rgb(1, 2, 3)), ..Default::default() };
+        r.set_class_style(&ClassRef::Value("d".into()), &style, GeometryType::Polygon).unwrap();
+        assert_eq!(rows(r.legend()), named(&["c, d", "c, d", "e", OTHER_VALUES]));
+    }
+
+    /// The look is the symbol and the stacks of the first class in the list's order, not in the
+    /// order the values are given.
+    #[test]
+    fn a_group_copies_the_first_listed_classes_stacks() {
+        let s = |c| Symbol::default_for(GeometryType::Polygon, c);
+        let mut r = unique(&[("5", s(0)), ("1", s(1)), ("3", s(2))], s(3), Ramp::Ember);
+        let stroke = vec![LineStroke::default()];
+        let fill = vec![FillLayer::default()];
+        if let Renderer::Unique { class_strokes, class_fills, .. } = &mut r {
+            class_strokes.insert("1".into(), stroke.clone());
+            class_fills.insert("1".into(), fill.clone());
+            class_strokes.insert("5".into(), vec![LineStroke::default(), LineStroke::default()]);
+        }
+        group(&mut r, &["5", "1"], None).unwrap();
+        let Renderer::Unique { classes, class_strokes, class_fills, .. } = &r else { panic!("{r:?}") };
+        assert_eq!((classes[0].1, classes[1].1, classes[2].1), (s(1), s(1), s(2)));
+        assert_eq!((class_strokes.get("5"), class_fills.get("5")), (Some(&stroke), Some(&fill)));
+        // The first has none of its own: the others lose theirs.
+        group(&mut r, &["5", "3"], None).unwrap();
+        let Renderer::Unique { class_strokes, class_fills, .. } = &r else { panic!("{r:?}") };
+        assert_eq!((class_strokes.get("5"), class_fills.get("5")), (None, None));
+        assert_eq!((class_strokes.get("1"), class_fills.get("1")), (Some(&stroke), Some(&fill)));
+        // A repeated value takes the look in every entry.
+        let mut r = unique(&[("a", s(0)), ("b", s(1)), ("a", s(2))], s(3), Ramp::Ember);
+        group(&mut r, &["b", "a"], Some("ab")).unwrap();
+        assert_eq!(rows(r.legend()), named(&["ab", OTHER_VALUES]));
+    }
+
+    /// Refused whole: nothing changes.
+    #[test]
+    fn a_group_that_cant_be_made_changes_nothing() {
+        let s = |c| Symbol::default_for(GeometryType::Polygon, c);
+        let mut r = unique(&[("c", s(0)), ("d", s(1))], s(3), Ramp::Ember);
+        let before = r.clone();
+        for values in [&[][..], &["c"], &["c", "c"]] {
+            assert!(group(&mut r, values, None).unwrap_err().contains("two or more"), "{values:?}");
+        }
+        let err = group(&mut r, &["c", "d", "zz"], None).unwrap_err();
+        assert!(err.contains("'zz'"), "{err}");
+        assert_eq!(r, before);
+        let mut ranges = graduated(&[5.0, 10.0], &[s(0), s(1)], Ramp::Ember);
+        assert!(group(&mut ranges, &["c", "d"], None).unwrap_err().contains("Unique Values"));
+        assert!(group(&mut Renderer::Single(s(0)), &["c", "d"], None).unwrap_err().contains("Unique Values"));
+    }
+
     fn unique(classes: &[(&str, Symbol)], other: Symbol, ramp: Ramp) -> Renderer {
         Renderer::Unique {
             field: "g".into(),
@@ -5097,6 +6274,9 @@ mod tests {
             class_fills: Default::default(),
             other_fills: Vec::new(),
             expression: None,
+            keep_order: false,
+            off: Default::default(),
+            other_off: false,
         }
     }
 
@@ -5112,6 +6292,7 @@ mod tests {
             class_labels: Default::default(),
             class_strokes: Default::default(),
             class_fills: Default::default(),
+            off: Default::default(),
         }
     }
 
@@ -5330,6 +6511,70 @@ mod tests {
         assert_eq!(more, fresh, "another number of classes starts fresh");
     }
 
+    /// Polygon Unique Values classes coloured by the Ember scheme, as `Renderer::unique` makes them.
+    fn ember(keys: &[&str]) -> Renderer {
+        let g = GeometryType::Polygon;
+        let base = Symbol::default_for(g, 0);
+        let n = keys.len();
+        let classes: Vec<(&str, Symbol)> = keys.iter().enumerate().map(|(k, v)| (*v, base.with_fill(Ramp::Ember.pick(k, n), g))).collect();
+        unique(&classes, base.with_fill(OTHER_FILL, g), Ramp::Ember)
+    }
+
+    /// A group made by `group_classes` stays one when the layer is classified again and a new
+    /// value moves the classes' places: its classes share the new symbol of the first (#3378).
+    #[test]
+    fn a_group_stays_one_when_classified_again() {
+        let g = GeometryType::Polygon;
+        let symbol = |r: &Renderer, v: &str| {
+            let Renderer::Unique { classes, .. } = r else { panic!("unique renderer expected") };
+            classes.iter().find(|(k, _)| k == v).map(|(_, s)| *s).unwrap()
+        };
+        let mut old = ember(&["a", "b", "c"]);
+        group(&mut old, &["b", "c"], None).unwrap();
+        let fresh = ember(&["a", "aa", "b", "c"]);
+        let mut again = fresh.clone();
+        again.carry_edits_from(&old, g);
+        assert_eq!(symbol(&again, "b"), symbol(&fresh, "b"), "b takes the scheme's colour at its new place");
+        assert_eq!(symbol(&again, "c"), symbol(&again, "b"), "c stays with b");
+        assert_eq!(rows(again.legend()), named(&["a", "aa", "b, c", OTHER_VALUES]));
+    }
+
+    /// A repeated value is drawn by its first class only, so only that one makes it part of a
+    /// group: one later in the list doesn't join it to another group, which would take its look.
+    #[test]
+    fn a_repeated_value_joins_only_its_first_classes_group() {
+        let g = GeometryType::Polygon;
+        let base = Symbol::default_for(g, 0);
+        let look = |fill: Rgba, stroke: Rgba| Symbol { stroke, ..base.with_fill(fill, g) };
+        let a = look(Rgba::rgb(0xC0, 0x30, 0x20), Rgba::rgb(0, 0, 0xFF));
+        let b = look(Rgba::rgb(0x20, 0xC0, 0x30), Rgba::rgb(0xFF, 0, 0xFF));
+        let mut old = unique(&[("2", a), ("3", a), ("2", b), ("1", b)], base.with_fill(OTHER_FILL, g), Ramp::Ember);
+        if let Renderer::Unique { class_labels, .. } = &mut old {
+            class_labels.extend(["1", "2", "3"].map(|v| (v.to_string(), "G".to_string())));
+        }
+        let mut again = ember(&["1", "2", "3"]);
+        again.carry_edits_from(&old, g);
+        let Renderer::Unique { classes, .. } = &again else { panic!("unique renderer expected") };
+        let symbols: Vec<(&str, Symbol)> = classes.iter().map(|(k, s)| (k.as_str(), *s)).collect();
+        assert_eq!(symbols, [("1", b), ("2", a), ("3", a)]);
+    }
+
+    /// A class with only its own label edited is no group: classified again after a new value
+    /// moved the places, it keeps the scheme's colour of its place and its label (#3378).
+    #[test]
+    fn a_class_with_only_its_label_edited_keeps_its_colour() {
+        let g = GeometryType::Polygon;
+        let mut old = ember(&["a", "b", "c"]);
+        let style = ClassStyle { label: Some("Bee".into()), ..Default::default() };
+        old.set_class_style(&ClassRef::Value("b".into()), &style, g).unwrap();
+        let fresh = ember(&["a", "aa", "b", "c"]);
+        let mut again = fresh.clone();
+        again.carry_edits_from(&old, g);
+        let symbols = |r: &Renderer| r.class_entries().iter().map(|e| e.symbol).collect::<Vec<_>>();
+        assert_eq!(symbols(&again), symbols(&fresh));
+        assert_eq!(labels_of(&again), ["a", "aa", "Bee", "c", OTHER_VALUES]);
+    }
+
     fn unique_with(values: &[(&str, u8)]) -> Renderer {
         let sym = |v: u8| Symbol { fill: Rgba::rgb(v, 0, 0), ..Symbol::default_for(GeometryType::Point, 0) };
         Renderer::Unique {
@@ -5344,6 +6589,9 @@ mod tests {
             class_fills: Default::default(),
             other_fills: Vec::new(),
             expression: None,
+            keep_order: false,
+            off: Default::default(),
+            other_off: false,
         }
     }
 

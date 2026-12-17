@@ -18,6 +18,10 @@ type Answer = crate::Slot<Result<Vec<u8>, String>>;
 const DEBOUNCE: f64 = 0.12;
 /// Most places asked of the geocoder.
 const PLACES: usize = 6;
+/// How long the places lookup may take: a few kilobytes from a geocoder, so a server that can't
+/// be reached fails under the box in seconds instead of spinning to the fetcher's own give-up
+/// (a quarter hour), which read as a search that never answers.
+const PLACES_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(20);
 
 /// Where a places search stands.
 #[derive(Default, PartialEq)]
@@ -51,6 +55,9 @@ pub struct State {
     pub focus_pass: Option<u64>,
     /// The place or coordinate picked last, and its name.
     pub marker: Option<(Coord, String)>,
+    /// A press began on the list: the list stays up until the pointer is let go, or it would be
+    /// taken down before the click lands and the pick would be lost (see the box's show_list).
+    press_on_list: bool,
 }
 
 /// One row of the list.
@@ -226,9 +233,21 @@ fn boxed(app: &mut RustGisApp, ui: &mut Ui, t: &Tokens) {
         // Enter keeps the box ready for the next query.
         resp.request_focus();
     }
+    // A press on a row of the list takes the focus from the box (egui gives it up when any other
+    // widget is pressed), and the list only shows while the box has it: the list would come down
+    // while the button is still held, and the release would find the row gone, losing the pick in
+    // silence. So from a press on the list to its release the list stays, whatever the focus does;
+    // a press anywhere else still closes it the pass after.
+    if !ui.input(|i| i.pointer.any_down()) && !ui.input(|i| i.pointer.any_released()) {
+        st.press_on_list = false;
+    }
     let show_list = st.open
         && !st.query.trim().is_empty()
-        && (focused || resp.has_focus() || st.pending.is_some() || matches!(st.places, Places::Found(_) | Places::Failed(_)));
+        && (focused
+            || resp.has_focus()
+            || st.press_on_list
+            || st.pending.is_some()
+            || matches!(st.places, Places::Found(_) | Places::Failed(_)));
     if show_list && let Some(r) = list_area(app, ui, frame_r, &list, t) {
         picked = Some(r);
     }
@@ -336,8 +355,10 @@ fn list_area(app: &mut RustGisApp, ui: &Ui, frame_r: Rect, list: &[Row], t: &Tok
             });
         });
     app.ui.search.scroll = false;
-    // Clicking the list mustn't count as clicking away from the box.
+    // Clicking the list mustn't count as clicking away from the box: the focus comes back to it
+    // and the press is remembered, so the list stays up to the release (see the box's show_list).
     if area.response.contains_pointer() && ui.input(|i| i.pointer.any_pressed()) {
+        app.ui.search.press_on_list = true;
         ui.memory_mut(|m| m.request_focus(egui::Id::unique("map_search_box")));
     }
     list.get(picked?).copied()
@@ -452,8 +473,10 @@ fn pick(app: &mut RustGisApp, row: Row) {
                     let slot: Answer = crate::Slot::default();
                     let land = slot.clone();
                     let url = g.url(&st.searched, PLACES);
-                    rustgis_engine::render::rustgis_tiles::cache::download(
+                    rustgis_engine::render::rustgis_tiles::cache::download_within(
                         &url,
+                        rustgis_engine::render::rustgis_tiles::cache::MAX_DOWNLOAD,
+                        PLACES_TIMEOUT,
                         Box::new(move |r| *land.lock().unwrap_or_else(|e| e.into_inner()) = Some(r)),
                     );
                     st.pending = Some((g, slot));
@@ -542,6 +565,73 @@ mod tests {
     use egui_kittest::kittest::{NodeT, Queryable};
 
     use super::*;
+
+    /// Clicking a feature result jumps the view to the feature and makes its layer active. The
+    /// layer is one built here (lon/lat polygons like the bundled China standard map's), so the
+    /// hit's row, field and extent are the ones the pick must land on.
+    #[test]
+    fn clicking_a_feature_result_jumps_the_view_to_it() {
+        use rustgis_engine::data::{Dataset, Field, FieldType, Geometry, GeometryType, Value as V};
+        let mut app = RustGisApp::with_sample();
+        // 玉溪市 (Yuxi, 云南) as a small polygon, in degrees like the bundled standard map.
+        let mut ds = Dataset::new("cities", GeometryType::Polygon, vec![Field::new("name", FieldType::Text)]);
+        let ring =
+            [Coord::new(101.8, 24.2), Coord::new(102.1, 24.2), Coord::new(102.1, 24.6), Coord::new(101.8, 24.6), Coord::new(101.8, 24.2)];
+        ds.push(Some(Geometry::Polygon(vec![vec![ring.to_vec()]])), vec![V::Text("玉溪市".into())]);
+        let lid = rustgis_engine::cmd::layer::add_dataset(&mut app.session, ds);
+
+        let st = &mut app.ui.search;
+        st.query = "玉溪市".into();
+        st.searched = "玉溪市".into();
+        st.results = rustgis_engine::cmd::search::search(&app.session, "玉溪市", rustgis_engine::cmd::search::LIMIT);
+        assert!(st.results.hits.iter().any(|h| matches!(h, rustgis_engine::cmd::search::Hit::Feature { .. })), "the city is found");
+        st.open = true;
+
+        let before = app.session.map().camera;
+        let mut fonts = false;
+        let mut h = egui_kittest::Harness::builder().with_size(egui::vec2(800.0, 800.0)).build_ui_state(
+            move |ui, app: &mut RustGisApp| {
+                if !fonts {
+                    crate::theme::install_fonts(ui.ctx(), &[], None);
+                    fonts = true;
+                    return;
+                }
+                let ctx = ui.ctx().clone();
+                app.logic(&ctx);
+                show(app, ui, &Tokens::get(&ctx));
+            },
+            app,
+        );
+        h.run();
+        // The list shows only while the box holds the focus (as after typing).
+        h.get_by_role(Role::TextInput).focus();
+        h.run();
+        // The row is clicked the way a mouse does: the press lands in one pass and the release
+        // in a later one, by which time the press has taken the focus from the box.
+        let at = h.get_by_role_and_label(Role::Button, "玉溪市, name").rect().center();
+        h.hover_at(at);
+        h.step();
+        h.event(egui::Event::PointerButton {
+            pos: at,
+            button: egui::PointerButton::Primary,
+            pressed: true,
+            modifiers: egui::Modifiers::default(),
+        });
+        h.run_steps(2);
+        h.event(egui::Event::PointerButton {
+            pos: at,
+            button: egui::PointerButton::Primary,
+            pressed: false,
+            modifiers: egui::Modifiers::default(),
+        });
+        h.run_steps(3);
+        let after = h.state().session.map().camera;
+        assert!(
+            (before.center.x - after.center.x).abs() > 0.1 || (before.center.y - after.center.y).abs() > 0.1,
+            "the view jumps to the feature: {before:?} -> {after:?}"
+        );
+        assert_eq!(h.state().session.active_layer, Some(lid), "the city layer becomes active");
+    }
 
     /// A row's name carries the line under it, which tells apart rows of the same text.
     #[test]

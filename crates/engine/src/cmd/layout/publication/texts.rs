@@ -13,6 +13,10 @@ pub(in crate::cmd::layout) const GRID_STEPS: &[f64] = &[0.01, 0.02, 0.05, 0.1, 0
 /// sheet scales them with its labels, by its short side (#2581).
 pub(in crate::cmd::layout) const LABEL_ROOM_SIDE: f64 = 9.0;
 pub(in crate::cmd::layout) const LABEL_ROOM_END: f64 = 6.0;
+/// The side room of long labels written flat outside the frame (a measured grid's numbers, a
+/// graticule's fractions of a degree), where a narrower one leaves them off the page.
+/// shortcut: a constant, not the widest label's width; measure it if longer labels are cut.
+pub(in crate::cmd::layout) const LABEL_ROOM_SIDE_MEASURED: f64 = 18.0;
 
 /// An edge sheet's headline figures (#3104): up to three values, each with an optional label.
 pub(in crate::cmd::layout) fn headline_figures(p: &Value) -> Result<Vec<(String, Option<String>)>, String> {
@@ -118,9 +122,8 @@ pub(in crate::cmd::layout) fn texts_of(p: &Value, k: &str) -> Result<Option<Vec<
     }
 }
 
-/// The extent's height over its width on the active map's projection, along its edges.
-pub(in crate::cmd::layout) fn aspect(s: &Session, e: &Extent) -> Option<f64> {
-    let ext = projected_extent(s, e);
+/// The height over the width of an area's rectangle in the map's coordinates.
+pub(in crate::cmd::layout) fn aspect(ext: &Extent) -> Option<f64> {
     (ext.width() > 0.0 && ext.height() > 0.0).then(|| ext.height() / ext.width())
 }
 
@@ -217,5 +220,8 @@ pub(in crate::cmd::layout) fn pub_text_in(
         valign: TextVAlign::Top,
         line_spacing: LINE_SPACING,
         case: TextCase::None,
+        halo: Default::default(),
+        outline: None,
+        fill: Default::default(),
     }
 }

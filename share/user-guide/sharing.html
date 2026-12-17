@@ -1,0 +1,369 @@
+<!DOCTYPE html>
+<html xmlns="http://www.w3.org/1999/xhtml">
+<head>
+  <meta charset="utf-8" />
+  <meta name="generator" content="pandoc 3.13" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=yes" />
+  <title>Sharing</title>
+  <style>
+    /* Default styles provided by pandoc.
+    ** See https://pandoc.org/MANUAL.html#variables-for-html for config info.
+    */
+    span.smallcaps{font-variant: small-caps;}
+    div.columns{display: flex; gap: 1.5em;}
+    div.column{flex: auto;}
+    @media screen {
+    div.columns{gap: min(4vw, 1.5em);}
+    div.column{overflow-x: auto;}
+    }
+    div.hanging-indent{margin-left: 1.5em; text-indent: -1.5em;}
+    /* The extra [class] is a hack that increases specificity enough to
+       override a similar rule in reveal.js */
+    ul.task-list[class]{list-style: none;}
+    ul.task-list li input[type="checkbox"] {
+      font-size: inherit;
+      width: 0.8em;
+      margin: 0 0.8em 0.2em -1.6em;
+      vertical-align: middle;
+    }
+    /* CSS for syntax highlighting */
+    html { -webkit-text-size-adjust: 100%; }
+    pre > code.sourceCode { white-space: pre; position: relative; }
+    pre > code.sourceCode > span { display: inline-block; line-height: 1.25; }
+    pre > code.sourceCode > span:empty { height: 1.2em; }
+    .sourceCode { overflow: visible; }
+    code.sourceCode > span { color: inherit; text-decoration: inherit; }
+    div.sourceCode { margin: 1em 0; }
+    pre.sourceCode { margin: 0; }
+    @media screen {
+    div.sourceCode { overflow: auto; }
+    }
+    @media print {
+    pre > code.sourceCode { white-space: pre-wrap; }
+    pre > code.sourceCode > span { text-indent: -5em; padding-left: 5em; }
+    }
+    pre.numberSource code
+      { counter-reset: source-line 0; }
+    pre.numberSource code > span
+      { position: relative; left: -4em; counter-increment: source-line; }
+    pre.numberSource code > span > a:first-child::before
+      { content: counter(source-line);
+        position: relative; left: -1em; text-align: right; vertical-align: baseline;
+        border: none; display: inline-block;
+        -webkit-touch-callout: none; -webkit-user-select: none;
+        -khtml-user-select: none; -moz-user-select: none;
+        -ms-user-select: none; user-select: none;
+        padding: 0 4px; width: 4em;
+        color: #aaaaaa;
+      }
+    pre.numberSource { margin-left: 3em; border-left: 1px solid #aaaaaa;  padding-left: 4px; }
+    div.sourceCode
+      {   }
+    @media screen {
+    pre > code.sourceCode > span > a:first-child::before { text-decoration: underline; }
+    }
+    code span.al { color: #ff0000; font-weight: bold; } /* Alert */
+    code span.an { color: #60a0b0; font-weight: bold; font-style: italic; } /* Annotation */
+    code span.at { color: #7d9029; } /* Attribute */
+    code span.bn { color: #40a070; } /* BaseN */
+    code span.bu { color: #008000; } /* BuiltIn */
+    code span.cf { color: #007020; font-weight: bold; } /* ControlFlow */
+    code span.ch { color: #4070a0; } /* Char */
+    code span.cn { color: #880000; } /* Constant */
+    code span.co { color: #60a0b0; font-style: italic; } /* Comment */
+    code span.cv { color: #60a0b0; font-weight: bold; font-style: italic; } /* CommentVar */
+    code span.do { color: #ba2121; font-style: italic; } /* Documentation */
+    code span.dt { color: #902000; } /* DataType */
+    code span.dv { color: #40a070; } /* DecVal */
+    code span.er { color: #ff0000; font-weight: bold; } /* Error */
+    code span.ex { } /* Extension */
+    code span.fl { color: #40a070; } /* Float */
+    code span.fu { color: #06287e; } /* Function */
+    code span.im { color: #008000; font-weight: bold; } /* Import */
+    code span.in { color: #60a0b0; font-weight: bold; font-style: italic; } /* Information */
+    code span.kw { color: #007020; font-weight: bold; } /* Keyword */
+    code span.op { color: #666666; } /* Operator */
+    code span.ot { color: #007020; } /* Other */
+    code span.pp { color: #bc7a00; } /* Preprocessor */
+    code span.sc { color: #4070a0; } /* SpecialChar */
+    code span.ss { color: #bb6688; } /* SpecialString */
+    code span.st { color: #4070a0; } /* String */
+    code span.va { color: #19177c; } /* Variable */
+    code span.vs { color: #4070a0; } /* VerbatimString */
+    code span.wa { color: #60a0b0; font-weight: bold; font-style: italic; } /* Warning */
+  </style>
+  <link rel="stylesheet" href="style.css" />
+</head>
+<body>
+<header id="title-block-header">
+<h1 class="title">Sharing</h1>
+</header>
+<nav id="TOC" role="doc-toc">
+<h2 id="toc-title">Contents</h2>
+<ul>
+<li><a href="#sharing" id="toc-sharing">Sharing</a>
+<ul>
+<li><a href="#exporting" id="toc-exporting">Exporting</a></li>
+<li><a href="#sharing-as-open-formats"
+id="toc-sharing-as-open-formats">Sharing as open formats</a></li>
+</ul></li>
+</ul>
+</nav>
+<h1 id="sharing">Sharing</h1>
+<h2 id="exporting">Exporting</h2>
+<p><strong>Publish › Output › Export Map</strong> writes the map view as
+a PNG with labels, the scale bar and tile credits. The ribbon exports at
+192 DPI; <code>share.exportMap</code> accepts <code>width</code> and
+<code>height</code> in points, with the whole view fitted in them, and a
+<code>dpi</code> value (96 by default). A point is a pixel at 96 DPI, so
+<code>"width": 400</code> at 192 DPI is an image 800 pixels wide.</p>
+<p>Export Map to a <code>.tif</code> path writes the view as a GeoTIFF
+instead: an RGB image placed on the ground in the map's projection, so
+another GIS opens it where it belongs. It holds the layers, tile and WMS
+layers included, and the labels, but not the scale bar or the credits.
+The credits go into the file's Copyright tag, which holds plain ASCII:
+<code>©</code> and <code>®</code> are written as <code>(c)</code> and
+<code>(R)</code>, other characters as <code>?</code> and control
+characters as spaces, and the export says which. Its answer gives them
+in full as <code>copyright</code>. <code>"cog": true</code> writes a
+cloud-optimised GeoTIFF. A turned map is drawn north up over the box
+around the view (and says so). A tilted map, the globe and a map of
+another body are refused: export a PNG of those. One side holds at most
+8192 pixels, so a large <code>width</code> or <code>height</code> needs
+a lower <code>dpi</code>; this holds for a PNG too, which is refused
+past it rather than cut off. With <code>"fit": true</code> an export too
+large for its <code>dpi</code> is drawn at the most that fits, and says
+so; the ribbon exports that way, at 192 DPI. <code>dpi</code> runs from
+48 to 600 and a side from 16 points; a value outside is drawn at the
+limit, and said. An export holds at most 8000 points a side, PNG or
+GeoTIFF: with no <code>width</code> or <code>height</code>, a larger
+view is cut to its middle; a <code>width</code> or <code>height</code>
+past 8000 is drawn at 8000, holding less ground than asked (the whole
+view still fits). Either way the export says so. In a GeoTIFF, tiles
+still on their way when the export stops waiting, streamed layers still
+reading the view, and tile layers that can't be drawn leave gaps that
+would pass for data, so its export warns about them. The web app's
+Export Map downloads a PNG. A projection whose parameters GeoTIFF's keys
+can't hold (Mollweide, for example) is refused too: switch the map to an
+EPSG projection first.</p>
+<p><strong>Export Raster</strong> writes a tile layer alone too:
+right-click a WMS, WMTS or XYZ layer (or a raster tile archive) in the
+Layers pane and choose <strong>Export Raster…</strong>, or pick it and
+use <strong>Data › Export Raster</strong>. Its own tiles over the view,
+at the zoom of the view's scale, are put together as an RGBA GeoTIFF in
+Web Mercator (EPSG:3857): a pixel of the file for a pixel of a tile, not
+resampled, with the layer's transparency and its credits in the
+Copyright tag. In a script, <code>share.exportRaster</code> takes
+<code>"tiles"</code> (the tile layer's name, or its index in the Layers
+pane, 0 at the top), <code>"bbox"</code>
+(<code>[west, south, east, north]</code> in degrees, the view's by
+default), <code>"zoom"</code> (the tiles' zoom, 0 to 30) and
+<code>"cog"</code>. A zoom past the service's deepest enlarges its
+tiles, and says so. An export fetches at most 1024 tiles and holds at
+most 8192 pixels a side: past either it is refused, naming a zoom that
+fits, as many tile services' terms forbid bulk downloads
+(OpenStreetMap's tile usage policy, for one). Tiles that haven't come
+after a wait (up to a minute for each block of up to 2048 pixels), or
+can't be fetched or drawn (a server's "no tile here" included), leave
+gaps, and the export warns with how many; so does a box where it drew
+nothing. The layer's opacity is a display setting and isn't applied: the
+file keeps the tiles' own alpha. Vector tiles, and styles that draw them
+or draw tiles from more than one source, are refused: Export Map to a
+<code>.tif</code> writes what they draw. A style drawing only one
+source's raster tiles is written as those tiles. The web app exports the
+view with Export Map instead.</p>
+<p><strong>Print Map</strong> opens a PDF of the map view, kept as
+vectors as a layout's PDF is (see Layouts), in the system viewer on
+desktop; <strong>Capture To Clipboard</strong> copies a map image.
+<strong>Export To 3D</strong> writes a layer as a Wavefront OBJ or
+binary STL model with polygons extruded by a field
+(<code>share.export3d</code> writes STL when <code>path</code> ends in
+<code>.stl</code>). STL holds closed solids only: lines and zero-height
+features are left out, zero-area triangles are skipped, and a cap that
+can't be triangulated is fanned over its outer ring, filling any holes;
+a cap that the triangulator can only finish as a fan (a hole touching
+the outer ring along an edge, for example) is fanned over what is left
+of it. Either fan may spill outside the polygon; the notices say how
+many. OBJ uses metres east, up and south of the layer's south-west
+corner (Y up). STL uses metres east and north of the model's own
+south-west corner, which includes the cubes drawn for points and so can
+lie past the layer's, and up from the features' base (Z up, as slicers
+expect; a negative height goes below 0). Neither has a CRS; STL stores
+them as unitless 32-bit floats, so set the unit (metres) when you import
+it.</p>
+<p><strong>Data › Export</strong> (or <code>share.exportLayer</code>,
+<strong>Export Features</strong>) writes a layer to GeoJSON, CSV,
+GeoPackage, GeoParquet, Shapefile (including a zip), FlatGeobuf, KML,
+KMZ or GPX (see <a href="data-formats.html#writing">Writing</a>).
+GeoPackage, Shapefile and FlatGeobuf use the layer's source coordinate
+system by default, and the project's (see <a
+href="maps.html#the-projects-coordinate-system">the project's coordinate
+system</a>) for a layer with none of its own, which the export says
+(GeoParquet too); the <code>crs</code> parameter chooses another. Export
+Features writes the features the layer's definition query keeps and
+reports how many it leaves out. For a streamed layer, it applies the
+query to the whole source, including features outside the current view.
+A feature with a place that can't be given in the system written (one
+far past where the layer's own system reaches, exported in WGS 84) is
+written without its geometry, and the export says how many; a format
+that holds only features with geometry leaves it out. Copy, Data
+Interop, the shared web map, web layer, geodata service and locator, 3D
+files and the mobile map package do the same. The web app downloads
+every format but GeoPackage and FlatGeobuf. <strong>Data ›
+Export</strong> also writes rasters to GeoTIFF, and <strong>Data
+Interop</strong> converts layers to KML, GPX or CSV with WKT. Layouts,
+reports and presentations export from their own tabs and panes (see <a
+href="layouts.html">Layouts and Reports</a>).</p>
+<p>To export a standalone table, such as a Summary Statistics result,
+right-click it in the Layers pane and choose <strong>Export
+Table…</strong>, or run <strong>Export Table</strong> from Command
+Search and pick the table. The dialog offers the formats above that can
+hold it: for a table without geometry, CSV, GeoJSON, GeoPackage and
+GeoParquet (no GeoPackage in the web app, which downloads the file).
+Scripts and the command line use <code>share.exportTable</code>.</p>
+<p>To export the largest rows of a Summary Statistics result, give
+<code>share.exportTable</code> an optional <code>sort</code> list and
+<code>limit</code>. Each sort key names a stored field;
+<code>descending</code> defaults to <code>false</code>. Keys are applied
+in list order. Numbers sort numerically, text sorts case-sensitively,
+and nulls stay last in either direction. Nonfinite numbers (NaN and
+infinity) sort with nulls. Rows equal on every key keep their input
+order. The limit keeps the first N rows <strong>after</strong> sorting
+(<code>0</code> writes an empty table); a limit without a sort keeps the
+first N rows in input order. The limit selects rows before writing;
+formats that reorder rows, such as FlatGeobuf with its spatial index,
+can change their order in the file. An unknown field or invalid option
+is refused before writing. The command says how many rows the requested
+limit leaves out. Neither the project table nor its attribute-table view
+is changed. On the desktop, the export runs in the background with
+progress and <strong>Cancel</strong>. Without these options, all rows
+are exported in their stored order. Projects containing saved tasks or
+command notebook cells using these options require the
+<code>table-export-order</code> capability, so older readers refuse them
+instead of exporting different rows.</p>
+<div class="sourceCode" id="cb1"><pre
+class="sourceCode json"><code class="sourceCode json"><span id="cb1-1"><a href="#cb1-1" aria-hidden="true" tabindex="-1"></a><span class="fu">{</span><span class="dt">&quot;table&quot;</span><span class="fu">:</span> <span class="st">&quot;crashes_Statistics&quot;</span><span class="fu">,</span> <span class="dt">&quot;path&quot;</span><span class="fu">:</span> <span class="st">&quot;top10.csv&quot;</span><span class="fu">,</span></span>
+<span id="cb1-2"><a href="#cb1-2" aria-hidden="true" tabindex="-1"></a> <span class="dt">&quot;sort&quot;</span><span class="fu">:</span> <span class="ot">[</span><span class="fu">{</span><span class="dt">&quot;field&quot;</span><span class="fu">:</span> <span class="st">&quot;COUNT_crashes&quot;</span><span class="fu">,</span> <span class="dt">&quot;descending&quot;</span><span class="fu">:</span> <span class="kw">true</span><span class="fu">}</span><span class="ot">]</span><span class="fu">,</span> <span class="dt">&quot;limit&quot;</span><span class="fu">:</span> <span class="dv">10</span><span class="fu">}</span></span></code></pre></div>
+<p>On the desktop, Export Features, Export Table, Export Raster, Export
+Map and Export Layout write their file in the background, so the map and
+the rest of the window stay in use. While one runs, the status bar shows
+its name, a progress bar (Export Raster's untiled GeoTIFF, Export Map
+and a one-page layout show none) and <strong>Cancel</strong>; when it
+ends its messages appear as before. One export runs at a time. Export
+Map and Export Layout draw the map and layout as they were when the
+export started, so moving the map or editing the layout meanwhile
+doesn't change the file. A cancelled export writes nothing, and a file
+it was to replace stays as it was. Scripts, models, the AI Assistant and
+the command line still wait for the file. Printing a layout, and the
+exports of reports, presentations and animations, still run before the
+window goes on. So does Export Map while a style added with its own view
+is still loading: it waits for the map to move there, without progress
+or <strong>Cancel</strong>.</p>
+<p>A GeoPackage export writes a new file by default, and refuses an
+existing <code>.gpkg</code> to protect its tables, even if the save
+dialog offers to replace the file. To put the layer into an existing
+GeoPackage instead, choose GeoPackage in <strong>Export
+Features</strong> (or <strong>Export Table</strong>), then under
+<strong>Into</strong> either <strong>A new table in a
+GeoPackage</strong> or <strong>A table replaced in a
+GeoPackage</strong>, name the table, and pick the file (on the desktop).
+The GeoPackage's other tables stay as they were: one table is added, or
+one feature or attribute table of that name is replaced (a feature table
+with its spatial index; an attribute table has none), in a single
+transaction, so a failed export changes nothing. A name already used is
+refused when adding (with no file there, adding makes a new GeoPackage).
+Replacing needs a feature or attribute table of that name, so a misspelt
+name changes nothing; tiles, views and other tables are never replaced,
+nor is a table in a related-tables relation. A replaced table's own
+indexes, triggers and column descriptions go with it, and the export
+names any views or triggers elsewhere that use it. The GeoPackage's own
+triggers don't run while the export writes. A layer read in place from
+the GeoPackage it is exported into is read whole first, rather than a
+chunk at a time, as SQLite can't read and write one file in the same
+export. From the command line, <code>share.exportLayer</code> and
+<code>share.exportTable</code> take <code>"mode": "addTable"</code> or
+<code>"replaceTable"</code> and an optional <code>"tableName"</code>
+(default: the layer's or table's name). The name is written as a
+GeoPackage allows: control characters are removed, surrounding spaces
+trimmed, an empty name becomes <code>layer</code>, and one starting with
+<code>gpkg_</code>, <code>sqlite_</code> or <code>rtree_</code>
+(reserved for the GeoPackage's own tables) gets <code>layer_</code> in
+front. Adding and replacing look for that name, and the command's result
+gives it as <code>table</code>:</p>
+<div class="sourceCode" id="cb2"><pre class="sourceCode sh"><code class="sourceCode bash"><span id="cb2-1"><a href="#cb2-1" aria-hidden="true" tabindex="-1"></a><span class="ex">rustgis-cli</span> run <span class="at">--data</span> permits.geojson <span class="dt">\</span></span>
+<span id="cb2-2"><a href="#cb2-2" aria-hidden="true" tabindex="-1"></a>  <span class="at">--cmd</span> <span class="st">&#39;share.exportLayer={&quot;layer&quot;:&quot;permits&quot;,&quot;path&quot;:&quot;county.gpkg&quot;,&quot;mode&quot;:&quot;addTable&quot;}&#39;</span></span></code></pre></div>
+<p>Packages and project item files are described under <a
+href="data.html#project-items">Project items</a>.</p>
+<h2 id="sharing-as-open-formats">Sharing as open formats</h2>
+<p><strong>Publish › Share As</strong> writes open-format files to a
+chosen file on desktop, or downloads them in the browser. The Share As
+commands accept a <code>path</code>; without one they use the first
+<strong>data store</strong> (a folder added with <strong>Add Data
+Store…</strong> in the Shared Items pane).</p>
+<ul>
+<li><strong>Web Map</strong> (<code>share.webMap</code>): an HTML page
+of visible layers (rasters as embedded images), pan and zoom, a layer
+list and pop-ups. It uses a flat Mercator view, not the project's
+projection, and does not include the basemap's web tiles.</li>
+<li><strong>Web Layer</strong> (<code>share.webLayer</code>): the
+selected layer as a static OGC API – Features collection, with its style
+and a viewer page, in a zip. <strong>Geodata Service</strong>
+(<code>share.geodataService</code>) writes the map's non-raster,
+non-graphics layers and the project's standalone tables as collections.
+These are files, not running services with query or editing
+endpoints.</li>
+<li><strong>Web Style</strong> (<code>share.webStyle</code>): the
+selected layer's symbology as a MapLibre style (unique values and
+classes as expressions). Labels use only the Default label class,
+without its SQL clause; a hidden Default class exports no labels. The
+same limit applies to a Web Layer's style.</li>
+<li><strong>Locator</strong> (<code>share.locator</code>): the selected
+layer's names as a <code>.rgisloc</code> place-search file; text fields
+are searched by default, or specify <code>fields</code>.
+<code>locator.find</code> searches it and can zoom to the best match
+with <code>"zoom": true</code>.</li>
+<li><strong>Web Tool</strong> (<code>share.webTool</code>): the last
+model as a <code>.rgistool</code> file, which <code>model.import</code>
+adds to another project; <code>model</code> chooses a model by
+name.</li>
+<li><strong>Web Scene</strong> (<code>share.webScene</code>): the
+visible vector layers as glTF, polygons extruded by their layer's
+extrusion setting, with a camera that looks at the map's centre from its
+bearing and pitch. Caps are fanned as in OBJ and STL: over the outer
+ring when the cap can't be triangulated (filling any holes), or over
+what is left of it when the triangulator can only finish it as a fan.
+Either fan may spill outside the polygon, and a notice says how many
+caps are fans. A feature with a coordinate too far from the map's centre
+for the scene's 32-bit positions is left out, and a notice says how
+many. The out-of-range count covers what the scene draws: rings with at
+least three vertices (besides the closing one) and line parts with at
+least two. A polygon whose outer ring is shorter is skipped and counted
+separately, as are holes with fewer than three vertices and line parts
+with a single vertex. A scene carries at most 200,000 visible features
+with geometry; a counted notice says when later features are left out by
+this limit. Filtered-out features don't count as omissions. An
+extrusion's base plus height stays within 1,000 km in the scene: a
+notice per layer says how many of its drawn features had their base or
+height held to that limit. An empty result is refused, with the reasons
+for its omissions.</li>
+<li><strong>Web Link Chart</strong> (<code>share.linkChart</code>): the
+features joined by the map's relationships as a node-link HTML page;
+<code>relationship</code> limits it to one relationship.</li>
+</ul>
+<p><strong>Publish › Share As › Jobs</strong> (the Shared Items pane)
+lists desktop shares; <strong>Save Web Map</strong>, <strong>Replace Web
+Layer</strong>, <strong>Save Web Scene</strong> and <strong>Save Web
+Link Chart</strong> update a share in place
+(<code>share.saveWebMap</code>, <code>share.replaceWebLayer</code>,
+<code>share.saveWebScene</code>, <code>share.saveWebLinkChart</code>).
+The <code>item</code> parameter chooses the share by ID or name;
+omitting it uses the latest of that kind. <strong>Upload File</strong>
+(<code>share.upload</code>) copies a file into a data store; it does not
+upload to a remote server.</p>
+<p>After opening a project, register its data stores again before
+writing to them, and use <strong>Share As</strong> to choose each item's
+destination again before updating it. Saved share records do not grant
+permission to overwrite their paths. Undo changes the project record,
+not files already written.</p>
+</body>
+</html>

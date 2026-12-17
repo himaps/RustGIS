@@ -1,4 +1,4 @@
-; setup.exe installer (NSIS 3), built by package.sh. A per-user install that needs no admin
+﻿; setup.exe installer (NSIS 3), built by package.sh. A per-user install that needs no admin
 ; rights, in %LOCALAPPDATA%\Programs\RustGIS: a Start menu shortcut, rustgis-cli on the user's
 ; PATH, .rgis/.rgisx projects opened by RustGIS and RustGIS offered under Open with for .geojson.
 ; Defines passed with -D: VERSION, VERSION4 (four numbers), STAGE (the folder holding the exes,
@@ -10,19 +10,20 @@ RequestExecutionLevel user
 ManifestDPIAware true
 
 !define APP "RustGIS"
+!define APP_NAME "PandaGIS" ; the product name shown in the wizard, the shortcuts and the Apps list
 !define PUBLISHER "Open Geospatial Solutions"
 !define UNINST_KEY "Software\Microsoft\Windows\CurrentVersion\Uninstall\${APP}"
 
-Name "${APP}"
+Name "${APP_NAME}"
 OutFile "${OUTFILE}"
 InstallDir "$LOCALAPPDATA\Programs\${APP}"
 InstallDirRegKey HKCU "Software\${APP}" "InstallDir"
 
 VIProductVersion "${VERSION4}"
-VIAddVersionKey "ProductName" "${APP}"
+VIAddVersionKey "ProductName" "${APP_NAME}"
 VIAddVersionKey "ProductVersion" "${VERSION}"
 VIAddVersionKey "FileVersion" "${VERSION}"
-VIAddVersionKey "FileDescription" "${APP} ${VERSION} setup"
+VIAddVersionKey "FileDescription" "${APP_NAME} ${VERSION} setup"
 VIAddVersionKey "CompanyName" "${PUBLISHER}"
 VIAddVersionKey "LegalCopyright" "Copyright the RustGIS contributors. Apache-2.0."
 
@@ -36,7 +37,7 @@ VIAddVersionKey "LegalCopyright" "Copyright the RustGIS contributors. Apache-2.0
 !define MUI_UNWELCOMEFINISHPAGE_BITMAP "${SIDEBAR}"
 !define MUI_ABORTWARNING
 !define MUI_FINISHPAGE_RUN "$INSTDIR\rustgis.exe"
-!define MUI_FINISHPAGE_RUN_TEXT "Start ${APP}"
+!define MUI_FINISHPAGE_RUN_TEXT "启动 ${APP_NAME}"
 
 !insertmacro MUI_PAGE_WELCOME
 !insertmacro MUI_PAGE_LICENSE "${STAGE}\LICENSE"
@@ -47,7 +48,13 @@ VIAddVersionKey "LegalCopyright" "Copyright the RustGIS contributors. Apache-2.0
 !insertmacro MUI_UNPAGE_CONFIRM
 !insertmacro MUI_UNPAGE_INSTFILES
 
-!insertmacro MUI_LANGUAGE "English"
+; The wizard's language: the fork ships in Chinese (SimpChinese is built into NSIS 3), with the
+; interface font on Microsoft YaHei — the language file's default renders thin at this size. Both
+; MUI_FONT defines must stand before MUI_LANGUAGE, or they are ignored without a word.
+!define MUI_FONT "Microsoft YaHei"
+!define MUI_FONTSIZE 9
+
+!insertmacro MUI_LANGUAGE "SimpChinese"
 
 ; Asks Explorer to pick up changed file associations.
 !macro RefreshShell
@@ -89,6 +96,9 @@ VIAddVersionKey "LegalCopyright" "Copyright the RustGIS contributors. Apache-2.0
   free_${ID}:
 !macroend
 
+; Section names are never displayed (no components page), and the name "Uninstall" is how NSIS
+; tells the uninstaller section apart from an install section — renaming it to Chinese makes it
+; a second install section that deletes everything the first one wrote. Keep both magic names.
 Section "Install"
   SetOutPath "$INSTDIR"
   ; Both before any file is written: either one still running installs nothing.
@@ -98,9 +108,16 @@ Section "Install"
   File "${STAGE}\rustgis-cli.exe"
   File /oname=LICENSE.txt "${STAGE}\LICENSE"
   File "${STAGE}\THIRD-PARTY-LICENSES.txt"
+  ; The user guide, read offline by Help › Learning Resources.
+  SetOutPath "$INSTDIR\user-guide"
+  File /r "${STAGE}\user-guide\*"
+  ; The bundled standard maps (the China standard map), read in place by layer.addBundle.
+  SetOutPath "$INSTDIR\china"
+  File /r "${STAGE}\china\*"
+  SetOutPath "$INSTDIR"
   WriteUninstaller "$INSTDIR\uninstall.exe"
 
-  CreateShortcut "$SMPROGRAMS\${APP}.lnk" "$INSTDIR\rustgis.exe"
+  CreateShortcut "$SMPROGRAMS\${APP_NAME}.lnk" "$INSTDIR\rustgis.exe"
 
   ; rustgis-cli from any new terminal.
   InitPluginsDir
@@ -108,7 +125,7 @@ Section "Install"
   nsExec::ExecToLog 'powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "$PLUGINSDIR\path.ps1" add "$INSTDIR"'
   Pop $0
   StrCmp $0 0 +2
-    MessageBox MB_OK|MB_ICONEXCLAMATION "${APP} is installed, but rustgis-cli could not be added to your PATH ($0). Run it from $INSTDIR instead." /SD IDOK
+    MessageBox MB_OK|MB_ICONEXCLAMATION "${APP_NAME} 已安装，但未能把 rustgis-cli 加入 PATH（错误码 $0）。请改为从 $INSTDIR 直接运行。" /SD IDOK
   !insertmacro RefreshEnvironment
 
   ; Projects open in RustGIS; GeoJSON lists it under Open with.
@@ -122,7 +139,7 @@ Section "Install"
 
   ; Apps & features.
   WriteRegStr HKCU "Software\${APP}" "InstallDir" "$INSTDIR"
-  WriteRegStr HKCU "${UNINST_KEY}" "DisplayName" "${APP}"
+  WriteRegStr HKCU "${UNINST_KEY}" "DisplayName" "${APP_NAME}"
   WriteRegStr HKCU "${UNINST_KEY}" "DisplayVersion" "${VERSION}"
   WriteRegStr HKCU "${UNINST_KEY}" "Publisher" "${PUBLISHER}"
   WriteRegStr HKCU "${UNINST_KEY}" "DisplayIcon" '"$INSTDIR\rustgis.exe",0'
@@ -145,14 +162,14 @@ Section "Install"
 SectionEnd
 
 Section "Uninstall"
-  Delete "$SMPROGRAMS\${APP}.lnk"
+  Delete "$SMPROGRAMS\${APP_NAME}.lnk"
 
   InitPluginsDir
   File /oname=$PLUGINSDIR\path.ps1 "${STAGE}\path.ps1"
   nsExec::ExecToLog 'powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "$PLUGINSDIR\path.ps1" remove "$INSTDIR"'
   Pop $0
   StrCmp $0 0 +2
-    MessageBox MB_OK|MB_ICONEXCLAMATION "$INSTDIR could not be removed from your PATH ($0). Remove it in Settings › System › About › Advanced system settings › Environment Variables." /SD IDOK
+    MessageBox MB_OK|MB_ICONEXCLAMATION "未能从 PATH 中移除 $INSTDIR（错误码 $0）。请在「设置 › 系统 › 关于 › 高级系统设置 › 环境变量」中手动删除。" /SD IDOK
   !insertmacro RefreshEnvironment
 
   ; Only the associations this installer made: another program may own .geojson.
@@ -170,6 +187,9 @@ Section "Uninstall"
   Delete "$INSTDIR\rustgis-cli.exe"
   Delete "$INSTDIR\LICENSE.txt"
   Delete "$INSTDIR\THIRD-PARTY-LICENSES.txt"
+  RMDir /r "$INSTDIR\user-guide"
+  RMDir /r "$INSTDIR\china"
+  RMDir /r "$INSTDIR\activation"
   Delete "$INSTDIR\uninstall.exe"
   RMDir "$INSTDIR"
 

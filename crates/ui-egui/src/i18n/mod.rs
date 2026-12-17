@@ -3,19 +3,13 @@
 //! files, the CLI and data never see translated text, so scripts are unaffected. A string with no
 //! translation shows in English, so coverage can grow one entry at a time.
 //!
-//! The `language` preference is `auto` by default: the UI follows the system's languages
-//! (`RUSTGIS_LANGUAGE`, then the OS or browser preferences) when there is a catalog, else English.
-//! Settings › Language picks one by hand.
+//! The `language` preference defaults to Simplified Chinese (`zh`); the "Automatic" entry follows
+//! the system's languages (`RUSTGIS_LANGUAGE`, then the OS or browser preferences) when there is a
+//! catalog, else English. Settings › Language picks one by hand.
 //!
-//! The language set follows GeoLibre's, minus scripts egui can't yet shape or lay out
-//! (Hebrew, Hindi, Thai). Persian is included: egui shapes its script and lays out a
-//! line whose first strong character is of it back to front, which pure Persian
-//! survives; [`rtl`] fixes the Latin runs and brackets inside such lines, and the
-//! Persian catalog starts its lines with Persian text, for a line that starts with a
-//! Latin letter is laid out front to back. [`paragraph`] shows long text: the
-//! toolkit's own wrapping fills rows from the end of a back-to-front line, so its
-//! rows are broken ahead of time. Laying out the widgets themselves right to left
-//! is future work.
+//! This fork ships two languages only — English (the source language, no catalog) and
+//! Simplified Chinese (`zh.tsv`) — for its fully offline delivery. A locale that resolves to
+//! Chinese uses the Simplified catalog; everything else falls back to English.
 //!
 //! # Catalog format
 //! UTF-8, one `English<TAB>Translation` pair or `Context<TAB>English<TAB>Translation` per line; `#` starts a comment line; `\n` and `\t`
@@ -24,9 +18,12 @@
 //! # Adding a language
 //! Add `xx.tsv` (copy the keys of another catalog) and one row to [`LANGUAGES`].
 
+use std::borrow::Cow;
 use std::cell::Cell;
 use std::collections::HashMap;
 use std::sync::OnceLock;
+
+use rustgis_engine::data::display_marks::{logical, unmarked};
 
 mod rtl;
 
@@ -90,8 +87,9 @@ macro_rules! lang {
     };
 }
 
-/// The registry. English first: it is the source language and the fallback.
-pub static LANGUAGES: [LangInfo; 22] = [
+/// The registry. English first: it is the source language and the fallback. This fork ships two
+/// languages only — English and Simplified Chinese — for fully offline delivery.
+pub static LANGUAGES: [LangInfo; 2] = [
     LangInfo {
         code: "en",
         name: "English",
@@ -102,30 +100,7 @@ pub static LANGUAGES: [LangInfo; 22] = [
         letters: OnceLock::new(),
         visual: OnceLock::new(),
     },
-    lang!("de", "Deutsch", "German", Script::Alphabetic, "de.tsv"),
-    lang!("es", "Español", "Spanish", Script::Alphabetic, "es.tsv"),
-    lang!("fr", "Français", "French", Script::Alphabetic, "fr.tsv"),
-    lang!("it", "Italiano", "Italian", Script::Alphabetic, "it.tsv"),
-    lang!("nl", "Nederlands", "Dutch", Script::Alphabetic, "nl.tsv"),
-    lang!("pl", "Polski", "Polish", Script::Alphabetic, "pl.tsv"),
-    lang!("pt", "Português", "Portuguese", Script::Alphabetic, "pt.tsv"),
-    lang!("ru", "Русский", "Russian", Script::Alphabetic, "ru.tsv"),
-    lang!("tr", "Türkçe", "Turkish", Script::Alphabetic, "tr.tsv"),
-    lang!("az", "Azərbaycanca", "Azerbaijani", Script::LatinExtended, "az.tsv"),
-    lang!("id", "Bahasa Indonesia", "Indonesian", Script::Alphabetic, "id.tsv"),
-    lang!("vi", "Tiếng Việt", "Vietnamese", Script::LatinExtended, "vi.tsv"),
-    lang!("fa", "فارسی", "Persian (Farsi)", Script::Arabic, "fa.tsv"),
     lang!("zh", "简体中文", "Chinese (Simplified)", Script::Cjk(CjkFont::SimplifiedChinese), "zh.tsv"),
-    // Taiwan's wording (GIS terms after the National Academy for Educational Research's
-    // glossary), drawn in a Traditional Chinese face with Taiwan's glyph forms where one is
-    // installed (Microsoft JhengHei, PingFang TC, Noto Sans CJK TC) or on the web.
-    lang!("zh-tw", "繁體中文（臺灣）", "Chinese (Traditional, Taiwan)", Script::Cjk(CjkFont::TraditionalChinese), "zh-tw.tsv"),
-    lang!("ja", "日本語", "Japanese", Script::Cjk(CjkFont::Japanese), "ja.tsv"),
-    lang!("ko", "한국어", "Korean", Script::Cjk(CjkFont::Korean), "ko.tsv"),
-    lang!("ka", "ქართული", "Georgian", Script::Alphabetic, "ka.tsv"),
-    lang!("lo", "ພາສາລາວ", "Lao", Script::Lao, "lo.tsv"),
-    lang!("bn", "বাংলা", "Bengali", Script::Bengali, "bn.tsv"),
-    lang!("el", "Ελληνικά", "Greek", Script::Alphabetic, "el.tsv"),
 ];
 
 fn unescape(s: &str) -> String {
@@ -316,17 +291,10 @@ pub fn lang_from_tag(tag: &str) -> Option<Lang> {
     }
     let mut parts = base.split('-');
     let primary = parts.next().unwrap_or("");
-    // Taiwan (`zh-TW`) and `zh-Hant` get the Traditional (Taiwan) catalog, unless an explicit
-    // `Hans` script asks for Simplified (`zh-Hans-TW`). Hong Kong and Macau have no catalog of
-    // their own: they fall back to English whatever the script (`zh-Hans-HK` too), as before.
+    // Every Chinese locale (Simplified, Traditional, HK, MO, TW…) uses the Simplified catalog:
+    // this fork ships Simplified Chinese only.
     if primary == "zh" {
-        let rest: Vec<&str> = parts.collect();
-        if rest.iter().any(|p| matches!(*p, "hk" | "mo")) {
-            return None;
-        }
-        if !rest.contains(&"hans") && rest.iter().any(|p| matches!(*p, "hant" | "tw")) {
-            return Lang::from_code("zh-tw");
-        }
+        return Lang::from_code("zh");
     }
     Lang::from_code(primary)
 }
@@ -366,9 +334,30 @@ pub fn current() -> Lang {
     CURRENT.get()
 }
 
+/// The product name the interface shows: the fork ships as PandaGIS while the project, the
+/// crates, the packages and the file names keep the RustGIS name. Applied at the display
+/// funnel ([`t`], [`t_raw`], [`fmt`], …), once per distinct string, so every label, menu,
+/// dialog, gate line and message reads PandaGIS — in either language, catalog rows included.
+const DISPLAY_NAME: &str = "PandaGIS";
+
+thread_local! {
+    /// Brand-substituted strings, leaked once each: the set of distinct labels that name the
+    /// product is bounded by the interface's own strings, the established [`leak_once`] pattern.
+    static BRAND_STRINGS: std::cell::RefCell<std::collections::HashSet<&'static str>> = Default::default();
+}
+
+/// The interface's name for the product, substituted into a display string that mentions the
+/// project name.
+fn branded(s: &str) -> &str {
+    if !s.contains("RustGIS") {
+        return s;
+    }
+    BRAND_STRINGS.with(|seen| leak_once(&mut seen.borrow_mut(), s.replace("RustGIS", DISPLAY_NAME)))
+}
+
 /// `s` in the current language.
 pub fn t(s: &str) -> &str {
-    tr(current(), s)
+    branded(tr(current(), s))
 }
 
 /// `s` in `lang`, in display form: a line of right-to-left text has its Latin runs
@@ -383,6 +372,10 @@ pub fn tr(lang: Lang, s: &str) -> &str {
         return t;
     }
     if lang == Lang::EN {
+        #[cfg(all(any(test, feature = "testing"), target_os = "linux"))]
+        if pseudo::on() {
+            return pseudo::pad(s);
+        }
         return s;
     }
     plugin_tr(lang, s).unwrap_or(s)
@@ -396,13 +389,13 @@ pub fn tr_context<'a>(lang: Lang, context: &str, s: &'a str) -> &'a str {
 
 /// Contextual translation in the current language, in display form.
 pub fn t_context<'a>(context: &str, s: &'a str) -> &'a str {
-    tr_context(current(), context, s)
+    branded(tr_context(current(), context, s))
 }
 
 /// Contextual translation in logical order, for fragments inserted into a formatted message.
 pub fn t_raw_context<'a>(context: &str, s: &'a str) -> &'a str {
     let lang = current();
-    lang.0.lookup(context, s, false).unwrap_or_else(|| tr_raw(lang, s))
+    branded(lang.0.lookup(context, s, false).unwrap_or_else(|| tr_raw(lang, s)))
 }
 
 /// `s` in `lang`, in logical order: [`tr`] without the display form, for a message whose
@@ -414,6 +407,10 @@ pub fn tr_raw(lang: Lang, s: &str) -> &str {
         return t;
     }
     if lang == Lang::EN {
+        #[cfg(all(any(test, feature = "testing"), target_os = "linux"))]
+        if pseudo::on() {
+            return pseudo::pad(s);
+        }
         return s;
     }
     plugin_tr_raw(lang, s).unwrap_or(s)
@@ -423,7 +420,7 @@ pub fn tr_raw(lang: Lang, s: &str) -> &str {
 /// value filled into [`fmt`], which shows the finished message in display form:
 /// `tl_raw!` instead of `tl!` inside `fmt`'s arguments.
 pub fn t_raw(s: &str) -> &str {
-    tr_raw(current(), s)
+    branded(tr_raw(current(), s))
 }
 
 /// Lookups kept before the plugin translation cache starts over (dynamic text, such as layer
@@ -441,7 +438,7 @@ thread_local! {
     /// Plugin lookups this frame and the ones before, misses included: (plugin and GeoLibre
     /// translation revisions, language, logical and display results). `tr` runs for every label
     /// every frame.
-    #[allow(clippy::type_complexity)]
+    #[expect(clippy::type_complexity, reason = "the key is the two revisions plus the language, and the value the result pair")]
     static PLUGIN_CACHE_MAP: std::cell::RefCell<((u64, u64), &'static str, std::collections::HashMap<String, Option<(&'static str, &'static str)>>)> =
         Default::default();
 }
@@ -512,7 +509,7 @@ pub(crate) fn location_raw(loc: &str) -> String {
 /// logical order — [`t_raw`] (`tl_raw!`) for translated fragments, raw data as it is —
 /// for the finished message is transformed as a whole.
 pub fn fmt(template: &str, args: &[(&str, &str)]) -> String {
-    rtl::visual(&fmt_raw(template, args))
+    rtl::visual(branded(&fmt_raw(template, args)))
 }
 
 /// An AI Assistant note (a transcript line, a picture refused), translated and filled in as
@@ -528,18 +525,120 @@ pub fn note_raw(n: &rustgis_assistant::provider::Note) -> String {
     fmt_raw(n.template, &args)
 }
 
-/// `logical`, a message made in logical order (of parts from [`fmt_raw`] and [`t_raw`]), in
+/// `message`, made in logical order (of parts from [`fmt_raw`] and [`t_raw`]), in
 /// display form, as [`fmt`] gives its message: for a message put together from parts, which
 /// is put in display form once, as a whole.
-pub(crate) fn display(logical: &str) -> String {
-    rtl::visual(logical)
+pub fn display(message: &str) -> String {
+    rtl::visual(message)
+}
+
+/// Text the session keeps in logical order (a notice, a redacted error), as it is painted.
+/// Only a right-to-left interface lays such a line out back to front with one face, and a
+/// display form already there (a translated message around the kept text) is left as it is.
+pub(crate) fn shaped(text: &str) -> String {
+    if current().script() != Script::Arabic || logical(text).is_some() {
+        return text.to_owned();
+    }
+    display(text)
+}
+
+/// `s` as it leaves the screen: what a display form in it rewrote is put back in logical
+/// order, and its marks are gone.
+pub(crate) fn outgoing(s: &str) -> Cow<'_, str> {
+    logical(s).map_or(Cow::Borrowed(s), Cow::Owned)
+}
+
+/// Takes the display marks out of every string of a command's parameters. What a command keeps
+/// (a layer's name) is painted as data, which nothing shapes again, so it stays as it was
+/// painted.
+pub(crate) fn unmark_params(value: &mut serde_json::Value) {
+    use serde_json::Value;
+    match value {
+        Value::String(s) => {
+            if let Some(text) = unmarked(s) {
+                *s = text;
+            }
+        }
+        Value::Array(items) => items.iter_mut().for_each(unmark_params),
+        Value::Object(fields) => fields.values_mut().for_each(unmark_params),
+        _ => {}
+    }
+}
+
+/// Puts what egui itself sends out of the window (the clipboard, the window title and the
+/// accessibility tree) in logical order.
+#[derive(Default)]
+pub(crate) struct LogicalOutput;
+
+impl egui::Plugin for LogicalOutput {
+    fn debug_name(&self) -> &'static str {
+        "rustgis_logical_output"
+    }
+
+    fn output_hook(&mut self, _ctx: &egui::Context, output: &mut egui::FullOutput) {
+        use egui::{OutputCommand, ViewportCommand};
+        let restore = |s: &mut String| {
+            if let Some(text) = logical(s) {
+                *s = text;
+            }
+        };
+        for command in &mut output.platform_output.commands {
+            if let OutputCommand::CopyText(s) | OutputCommand::TextSelectionSettled(s) = command {
+                restore(s);
+            }
+        }
+        for command in output.viewport_output.values_mut().flat_map(|v| &mut v.commands) {
+            if let ViewportCommand::Title(s) = command {
+                restore(s);
+            }
+        }
+        if let Some(update) = &mut output.platform_output.accesskit_update {
+            for (_, node) in &mut update.nodes {
+                logical_names(node);
+            }
+        }
+    }
+}
+
+/// Puts the names a screen reader reads (label, description, a label's text...) in logical
+/// order: egui takes them from the painted text, which is in display form.
+///
+/// Two things stay as painted, because their character lengths and selection are measured on the
+/// painted galley and changing the text would put them out of step: the value of a text field,
+/// and the text runs (so what a caret or flat review reads in a selectable label is a known gap).
+fn logical_names(node: &mut egui::accesskit::Node) {
+    use egui::accesskit::Role;
+    macro_rules! restore {
+        ($get:ident, $set:ident) => {
+            if let Some(text) = node.$get().and_then(logical) {
+                node.$set(text);
+            }
+        };
+    }
+    let role = node.role();
+    if role == Role::TextRun {
+        return;
+    }
+    restore!(label, set_label);
+    restore!(description, set_description);
+    restore!(placeholder, set_placeholder);
+    restore!(tooltip, set_tooltip);
+    restore!(role_description, set_role_description);
+    restore!(state_description, set_state_description);
+    let editable = matches!(
+        role,
+        Role::TextInput | Role::MultilineTextInput | Role::SearchInput | Role::PasswordInput | Role::EditableComboBox | Role::SpinButton
+    );
+    if !editable {
+        restore!(value, set_value);
+    }
 }
 
 /// [`fmt`] in logical order, without the display form: for a message shown with
 /// [`paragraph`], which fits a right-to-left message to its rows and puts each row in
 /// display form itself.
 pub fn fmt_raw(template: &str, args: &[(&str, &str)]) -> String {
-    fill_placeholders(tr_raw(current(), template), args)
+    branded(&fill_placeholders(tr_raw(current(), template), args)).to_string()
 }
 
 /// Translates a whole-file size refusal, keeping the file name and limit as literal arguments.
@@ -563,7 +662,7 @@ pub(crate) fn file_size_error(error: &str, format: impl FnOnce(&str, &[(&str, &s
 
 /// Translates a template in its context, then fills placeholders before RTL display conversion.
 pub fn fmt_context(context: &str, template: &str, args: &[(&str, &str)]) -> String {
-    rtl::visual(&fill_placeholders(t_raw_context(context, template), args))
+    rtl::visual(branded(&fill_placeholders(t_raw_context(context, template), args)))
 }
 
 /// Fills placeholders once, keeping inserted data literal, and leaves the line in logical
@@ -677,5 +776,16 @@ macro_rules! tl_raw {
     };
 }
 
+#[cfg(all(any(test, feature = "testing"), target_os = "linux"))]
+pub(crate) mod pseudo;
+
+/// Whether the layout tests' long English is on, on this thread; never outside them.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn pseudo_on() -> bool {
+    #[cfg(all(any(test, feature = "testing"), target_os = "linux"))]
+    return pseudo::on();
+    #[cfg(not(all(any(test, feature = "testing"), target_os = "linux")))]
+    false
+}
 #[cfg(test)]
 mod tests;

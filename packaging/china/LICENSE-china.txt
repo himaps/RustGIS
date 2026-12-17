@@ -1,0 +1,40 @@
+中国标准地图（2026）· 随包数据说明
+====================================
+
+数据来源：自然资源部标准地图服务系统（bzdt.ch.mnr.gov.cn）
+审图号：GS(2026)4921号
+内容：省/市/县三级行政区划界线（GeoPackage，EPSG:4490，CGCS2000）
+文件：china.gpkg（本文件所在目录）
+
+使用须知
+--------
+1. GS(2026)4921号 审图号是自然资源部对这份地图成果（本数据的直接呈现）的核准，
+   使用本数据时应在图面保留「审图号：GS(2026)4921号」标注（本软件在图层组可见
+   时自动于地图右下角显示）。
+2. 对数据进行简化、重投影、与其他数据源叠加等再加工后形成的地图，属于新的地图
+   作品，公开使用前应按规定重新送审，不得沿用原审图号。
+3. 本数据的再分发授权以自然资源部标准地图服务的相应服务条款为准；如有疑问请
+   与数据来源方确认。
+
+
+补充说明（2026-12 版新增）
+--------------------------
+本版在省/市/县三级界线之外新增：
+  · 中国_陆地_A_审图号GS（2026）4921号 —— 由省面合并而成，仅用于铺陆地底色；
+  · 中国_断续线_A_审图号GS（2026）4921号 —— 南海断续线（10 段、530 点），
+    数据另行提供，不在自然资源部标准地图服务系统随包下载范围内。
+  断续线作为国界表达的一部分，绘制位置以官方标准地图为准；再分发前请确认
+  其来源与授权。
+  · 中国_海岛_A_地名 —— 海洋岛屿地名（5,785 点，海南/广东/福建/广西），按
+    2013 年全国海域海岛地名普查口径整理，不属于上述审图成果。该层仅作地名
+    参考，不作界线表达；「峙/排/墩/垱」等地方通名与官方标准地图用字未逐一
+    核对，公开出版前须核对，并按规定重新送审。
+
+英文对照（English summary, unofficial）
+---------------------------------------
+Source: Ministry of Natural Resources standard map service (bzdt.ch.mnr.gov.cn).
+Approval number: GS(2026)4921号 — keep the "Approval: GS(2026)4921号" label visible
+on maps drawn from this data (this application shows it while the group is visible).
+Derivative maps (simplified, reprojected, combined with other sources) are new works
+and must be reviewed again before publication; redistribution terms follow the map
+service's own terms of service.

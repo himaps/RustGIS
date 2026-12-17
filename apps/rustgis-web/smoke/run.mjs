@@ -1,8 +1,13 @@
 // Browser smoke test for the web app: starts a `trunk build` in headless Chrome, offline, and
-// works it from the keyboard as a user would. Add Data from Command Search, a command, Undo and
-// Redo, Save (a download), then a fresh page that opens the saved file and saves it again. It
-// fails on any page error, console error or panic, and on a saved project that doesn't hold what
-// was done. CI compiles the browser build; this runs it, where a clock or blocking call that only
+// drives the app as a user would. Add Data from Command Search, Move Down, Undo and Redo, Save,
+// then a fresh page that opens the saved file and saves it again. Open Script from Command Search,
+// paste and run a script that edits the table, exports it as CSV, then exports the map as PNG.
+// Check the downloaded rows and image pixels. A last page defines a stub `window.rustgisHost`
+// (see docs/installation.md) that supplies one GeoJSON to Add Data and records the saves, and
+// checks that nothing was downloaded, that `onReady`'s handle adds a web address, and that a save
+// the stub answers `false` still downloads.
+// It fails on any page error, console error or panic, and on files that don't reflect what was done.
+// CI compiles the browser build; this runs it, where a clock or blocking call that only
 // fails at run time shows (AGENTS.md › Never break wasm).
 //
 //   cd apps/rustgis-web && trunk build --release && cargo xtask web-pwa ../../dist/web
@@ -12,13 +17,13 @@
 //
 // No packages: Node's standard library, and Chrome driven through its DevTools protocol on a pipe.
 // The app's interface is drawn on a canvas, so the test uses only what doesn't move when the
-// interface is rearranged: shortcuts, Command Search by name, the browser's file chooser and
+// interface is rearranged: shortcuts, Command Search by name, paste, the browser's file chooser and
 // downloads. Nothing waits a fixed time; each step waits for the event it causes, and the project
 // state is read from saved copies.
 
-import { spawn } from "node:child_process";
+import { startChrome } from "./chrome.mjs";
 import { createServer } from "node:http";
-import { mkdtempSync, mkdirSync, readFileSync, writeFileSync, existsSync, rmSync, statSync } from "node:fs";
+import { copyFileSync, mkdtempSync, mkdirSync, readFileSync, truncateSync, writeFileSync, existsSync, rmSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve, normalize, extname, dirname, sep } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -70,17 +75,33 @@ const inputs = {
   "assessments.csv": "parcel_id,value_usd\n" + [0, 1, 3].map((k) => `${id(k)},${100000 + k * 1000}\n`).join(""),
 };
 for (const [name, text] of Object.entries(inputs)) writeFileSync(join(work, name), text);
+// The sparse SHP should be rejected on its metadata alone. The tiny DBF can open as a
+// standalone table, so it detects a refusal that accidentally orphans a companion.
+const oversizedShapefile = join(work, "roads.shp");
+const shapeTable = join(work, "ROADS.dbf");
+const independentTable = join(work, "independent.csv");
+writeFileSync(oversizedShapefile, "");
+truncateSync(oversizedShapefile, (256 << 20) + 1);
+copyFileSync(join(here, "../../../crates/engine/testdata/reading-losses/shp-row.dbf"), shapeTable);
+writeFileSync(independentTable, "id,value\n1,2\n");
 
 // The build, served as a web server would: on the loopback, so the page is a secure context and
 // its service worker installs.
 const TYPES = { ".html": "text/html", ".js": "text/javascript", ".wasm": "application/wasm", ".json": "application/json",
   ".webmanifest": "application/manifest+json", ".txt": "text/plain", ".css": "text/css", ".svg": "image/svg+xml", ".png": "image/png" };
+// What the stub host page's `onReady` handle adds by its web address.
+const hostGeojson = fc([{ type: "Feature", properties: { n: 1 }, geometry: { type: "Point", coordinates: [WEST, SOUTH] } }]);
 const server = createServer((req, res) => {
   let path;
   try {
     path = normalize(decodeURIComponent(new URL(req.url, "http://x").pathname)).replace(/^\/+/, "");
   } catch {
     res.writeHead(400).end();
+    return;
+  }
+  if (path === "host/addurl.geojson") {
+    res.writeHead(200, { "content-type": "application/geo+json", "cache-control": "no-store" });
+    res.end(hostGeojson);
     return;
   }
   const file = join(dist, path || "index.html");
@@ -94,69 +115,8 @@ const server = createServer((req, res) => {
 await new Promise((ok) => server.listen(0, "127.0.0.1", ok));
 const origin = `http://127.0.0.1:${server.address().port}`;
 
-// Chrome, headless, offline: every host but the loopback fails to resolve. WebGL2 through
-// SwiftShader, as on a machine without a GPU; WebGPU finds no adapter and the app falls back.
-const browser = spawn(chrome, [
-  "--headless", "--remote-debugging-pipe", `--user-data-dir=${join(work, "profile")}`, "--no-first-run",
-  "--no-default-browser-check", "--no-sandbox", "--window-size=1400,900", "--use-angle=swiftshader",
-  "--enable-unsafe-swiftshader", "--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1", "about:blank",
-], { stdio: ["ignore", "ignore", "ignore", "pipe", "pipe"] });
-browser.on("error", (e) => {
-  console.error(`smoke: FAILED: could not start ${chrome}: ${e.message}`);
-  process.exit(1);
-});
-// The DevTools protocol: JSON messages, each ended by a NUL byte, on file descriptors 3 and 4.
-let next = 0, buffer = "";
-const calls = new Map();
-const listeners = new Set();
-// Fails a request still waiting for its answer, so the run reaches its clean-up rather than hang.
-const settle = (id, error) => {
-  const call = calls.get(id);
-  if (!call) return;
-  calls.delete(id);
-  clearTimeout(call.timer);
-  call.fail(error);
-};
-// Once Chrome stops or its pipe breaks, nothing more will answer: every waiting request fails, and
-// so does each new one.
-let closed = false;
-const close = (why) => {
-  closed = true;
-  for (const id of [...calls.keys()]) settle(id, new Error(why));
-};
-const exited = new Promise((ok) =>
-  browser.on("exit", (code, signal) => {
-    close(`Chrome stopped (${signal ?? code}) before answering`);
-    ok();
-  }),
-);
-for (const pipe of [browser.stdio[3], browser.stdio[4]]) pipe.on("error", (e) => close(`the pipe to Chrome failed: ${e.message}`));
-// Decoded across reads: a read can end inside a character.
-browser.stdio[4].setEncoding("utf8");
-browser.stdio[4].on("data", (chunk) => {
-  buffer += chunk;
-  let end;
-  while ((end = buffer.indexOf("\0")) >= 0) {
-    const msg = JSON.parse(buffer.slice(0, end));
-    buffer = buffer.slice(end + 1);
-    if (msg.id !== undefined) {
-      const call = calls.get(msg.id);
-      if (!call) continue;
-      calls.delete(msg.id);
-      clearTimeout(call.timer);
-      if (msg.error) call.fail(new Error(`${call.method}: ${msg.error.message}`));
-      else call.ok(msg.result);
-    } else for (const l of [...listeners]) l(msg);
-  }
-});
-const send = (method, params = {}, sessionId) =>
-  new Promise((ok, fail) => {
-    if (closed) return fail(new Error(`${method}: Chrome has stopped`));
-    const id = ++next;
-    const timer = setTimeout(() => settle(id, new Error(`${method}: no answer within ${LIMIT_MS / 1000} s`)), LIMIT_MS);
-    calls.set(id, { ok, fail, method, timer });
-    browser.stdio[3].write(JSON.stringify({ id, method, params, sessionId }) + "\0");
-  });
+// Shared offline Chrome, SwiftShader and CDP transport, also used by ranges.mjs.
+const { send, listeners, stop, isStopped } = startChrome(chrome, join(work, "profile"), LIMIT_MS);
 // The next event `method` for which `test` holds, or an error naming `what` after the limit, or
 // as soon as the page throws (a panic ends the app, so nothing more will come). Its error is kept
 // until the caller awaits it, which may be after the steps that cause the event.
@@ -201,10 +161,33 @@ listeners.add(({ method, params }) => {
   }
 });
 
+// A hosting page's own script, run before the app starts: `window.rustgisHost` with a stub picker
+// that gives one GeoJSON to Add Data, a stub save that records what it is given and answers
+// `__host.stored`, and `onReady`, which keeps the handle. What it records is read from `__host`.
+const HOST_STUB = `(() => {
+  const state = { picks: [], saves: [], stored: true, api: null };
+  window.__host = state;
+  const geojson = ${JSON.stringify(hostGeojson)};
+  window.rustgisHost = {
+    pick: async (options) => {
+      state.picks.push(options);
+      return options.purpose === "data" ? [{ name: "stub.geojson", bytes: new TextEncoder().encode(geojson) }] : null;
+    },
+    save: async ({ name, bytes }) => {
+      state.saves.push({ name, text: new TextDecoder().decode(bytes) });
+      return state.stored;
+    },
+    onReady: (api) => {
+      state.api = api;
+    },
+  };
+})()`;
+
 let session;
-const js = async (expression) => {
+// `label` names the script in an error in its place (one that holds a whole file, say).
+const js = async (expression, label = expression) => {
   const r = await send("Runtime.evaluate", { expression, awaitPromise: true, returnByValue: true }, session);
-  if (r.exceptionDetails) throw new Error(`${expression}: ${r.exceptionDetails.text}`);
+  if (r.exceptionDetails) throw new Error(`${label}: ${r.exceptionDetails.exception?.description ?? r.exceptionDetails.text}`);
   return r.result.value;
 };
 // Two animation frames: the app has handled the input before and drawn the result.
@@ -242,9 +225,13 @@ const onCanvas = (what) => until(`document.activeElement?.id === "rustgis_canvas
 // frame or on a focus event it can miss while busy (starting up), so an idle app can drop the
 // next key. Moving the pointer over the map makes it draw, and so check, first.
 let nudges = 0;
-const shortcut = async (key, what) => {
-  await onCanvas(what);
-  await send("Input.dispatchMouseEvent", { type: "mouseMoved", x: 800 + (nudges++ % 2), y: 450 }, session);
+const shortcut = async (key, what, ready = onCanvas) => {
+  await ready(what);
+  const { x, y } = await js(`(() => {
+    const bounds = document.getElementById("rustgis_canvas").getBoundingClientRect();
+    return { x: bounds.x + bounds.width / 2, y: bounds.y + bounds.height / 2 };
+  })()`);
+  await send("Input.dispatchMouseEvent", { type: "mouseMoved", x: x + (nudges++ % 2), y }, session);
   await frames();
   await press(key, true);
 };
@@ -258,6 +245,9 @@ const search = async (name) => {
 // Gives `files` to the file picker that `trigger` opens. The app's picker opens the browser's
 // chooser while the key that asked counts as the user's action; past that (a loaded machine can
 // take seconds to handle the key) it shows its own panel to choose them in, as a user then does.
+// The ids and class come from the `rfd` crate's wasm backend (0.18.0, `src/backend/wasm.rs`): its
+// panel is `#rfd-overlay`, with the file input `#rfd-input`, and it carries the `hidden` class when
+// the chooser could open at once. Check them again when `rfd` is bumped.
 const PANEL = "#rfd-overlay:not(.hidden) #rfd-input";
 const pick = async (what, trigger, files) => {
   // Watched only while picking: no wait is left behind when the panel takes the files.
@@ -293,11 +283,16 @@ const choose = async (what, trigger, files, chooser) => {
   }
 };
 
-// Opens the app on a fresh page load and waits until it has started.
-const start = async () => {
+// Opens the app on a fresh page load and waits until it has started. `before`, a script, runs
+// in the page before the app's module does (a hosting page's own script).
+const start = async (before = null) => {
+  const added = before ? await send("Page.addScriptToEvaluateOnNewDocument", { source: before }, session) : null;
   const loaded = event("Page.loadEventFired", "page load");
-  await send("Page.navigate", { url: `${origin}/?blank` }, session);
+  // `?lang=en`: the interface ships in Simplified Chinese by default, but the script drives the
+  // English labels, so every visit it drives is English's (the page's own ?lang= for the visit).
+  await send("Page.navigate", { url: `${origin}/?blank&lang=en` }, session);
   await loaded;
+  if (added) await send("Page.removeScriptToEvaluateOnNewDocument", { identifier: added.identifier }, session);
   const deadline = Date.now() + LIMIT_MS;
   for (;;) {
     const state = await js(`(() => { const l = document.getElementById("rustgis_loading"); return l ? l.textContent : null })()`);
@@ -315,6 +310,13 @@ const finished = new Set();
 listeners.add(({ method, params }) => {
   if (method === "Browser.downloadProgress" && params.state === "completed") finished.add(params.guid);
 });
+const download = async (begun, what) => {
+  const { guid, suggestedFilename } = await begun;
+  if (!finished.has(guid)) {
+    await event("Browser.downloadProgress", `completed download of ${what}`, (p) => p.guid === guid && p.state === "completed");
+  }
+  return { bytes: readFileSync(join(downloads, guid)), suggestedFilename };
+};
 // Saves the project and returns the downloaded file. Ctrl+S asks for a file name the first time
 // (Save As, whose name box takes Enter); a project with a name downloads straight away.
 let saves = 0;
@@ -332,11 +334,10 @@ const save = async () => {
     if (crashed || Date.now() > deadline) break;
     await frames();
   }
-  const { guid, suggestedFilename } = await begun;
-  if (!finished.has(guid)) await event("Browser.downloadProgress", "finished download", (p) => p.guid === guid && p.state === "completed");
+  const { bytes, suggestedFilename } = await download(begun, "the saved project");
   const file = join(downloads, `save-${++saves}-${suggestedFilename.replace(/[^\w.-]/g, "_")}`);
-  writeFileSync(file, readFileSync(join(downloads, guid)));
-  return { file, project: JSON.parse(readFileSync(file, "utf8")) };
+  writeFileSync(file, bytes);
+  return { file, project: JSON.parse(bytes.toString("utf8")) };
 };
 // Saves until the project passes `ready`: the app reads files and runs work between frames, so a
 // save shows when it has landed. Fails after the limit, saying what the last save held.
@@ -351,6 +352,40 @@ const saveUntil = async (what, ready) => {
 };
 const layerNames = (p) => JSON.stringify((p.maps?.[0]?.layers ?? []).map((l) => l.name));
 const value = (cell) => (cell && typeof cell === "object" ? Object.values(cell)[0] : cell);
+
+const checkCsv = (bytes) => {
+  // The fixture only has plain cells: no commas, quotes or newlines within a cell.
+  const [header, ...rows] = bytes.toString("utf8").replace(/\r?\n$/, "").split(/\r?\n/);
+  if (header !== "parcel_id,value_usd") throw new Error(`CSV header: expected parcel_id,value_usd, got ${JSON.stringify(header)}`);
+  if (rows.length !== 3) throw new Error(`CSV row count: expected 3, got ${rows.length}`);
+  const edited = rows.map((row) => row.split(",")).find(([id]) => id === "00101");
+  if (edited?.[1] !== "100500") throw new Error(`CSV parcel 00101: expected edited value 100500, got ${edited?.[1] ?? "no row"}`);
+  step(`CSV: ${rows.length} rows, parcel 00101 = ${edited[1]}`);
+};
+
+const checkPng = async (bytes, width, height) => {
+  if (!bytes.subarray(0, 8).equals(Buffer.from("89504e470d0a1a0a", "hex"))) throw new Error("PNG signature is missing");
+  // Let Chrome decode the downloaded bytes so this check does not need a PNG library.
+  const image = await js(`(async () => {
+    const bytes = Uint8Array.from(atob("${bytes.toString("base64")}"), (c) => c.charCodeAt(0));
+    const bitmap = await createImageBitmap(new Blob([bytes], { type: "image/png" }));
+    const { width, height } = bitmap;
+    if (width !== ${width} || height !== ${height}) {
+      bitmap.close();
+      return { width, height };
+    }
+    const ctx = new OffscreenCanvas(width, height).getContext("2d");
+    ctx.drawImage(bitmap, 0, 0);
+    bitmap.close();
+    const pixels = new Uint32Array(ctx.getImageData(0, 0, width, height).data.buffer);
+    return { width, height, varied: pixels.some((pixel) => pixel !== pixels[0]) };
+  })()`, "PNG download could not be decoded");
+  if (image.width !== width || image.height !== height) {
+    throw new Error(`PNG dimensions: expected ${width}×${height}, got ${image.width}×${image.height}`);
+  }
+  if (!image.varied) throw new Error("PNG is one flat colour");
+  step(`PNG: ${width}×${height}, ${bytes.length} bytes, more than one colour`);
+};
 
 try {
   await send("Browser.setDownloadBehavior", { behavior: "allowAndName", downloadPath: downloads, eventsEnabled: true });
@@ -394,6 +429,18 @@ try {
   };
   await search("Move Down");
   await after("Move Down", want);
+
+  step("Refuse an oversized Shapefile with its DBF and keep the unrelated table");
+  await pick("Add Data", () => search("Add Data"), [shapeTable, oversizedShapefile, independentTable]);
+  const mixed = await saveUntil("the unrelated table opened", (p) => p.tables?.some((t) => t.name === "independent"));
+  const tableNames = (p) => (p.tables ?? []).map((t) => t.name).sort().join(",");
+  if (tableNames(mixed.project) !== "assessments,independent") {
+    throw new Error(`the refused Shapefile left an unexpected table: ${tableNames(mixed.project)}`);
+  }
+  await shortcut("z", "Ctrl+Z");
+  const undoneTable = await after("Undo the unrelated table", want);
+  if (tableNames(undoneTable.project) !== "assessments") throw new Error("Undo did not remove the unrelated table");
+  // The next Undo must reach the Move Down that preceded the pick.
   await shortcut("z", "Ctrl+Z");
   await after("Undo", layers);
   await shortcut("y", "Ctrl+Y");
@@ -406,9 +453,78 @@ try {
   const data = (p) => JSON.stringify([p.maps.map((m) => m.layers.map((l) => [l.name, l.dataset])), p.tables]);
   if (data(again.project) !== data(redone.project)) failures.push("the reopened project's layers or tables differ from the saved ones");
   step(`${saves} saves; layers ${order(again.project)}`);
+
+  step("Script: edit assessments, then export the table to CSV and the map to PNG");
+  const [csv, png] = ["edited-assessments.csv", "parcels-map.png"];
+  const [width, height] = [320, 240];
+  const script = [
+    'edit.calculateField {"table":"assessments","field":"value_usd","expression":"value_usd + 500"}',
+    `share.exportTable ${JSON.stringify({ table: "assessments", path: csv })}`,
+    "map.zoomFull {}",
+    `share.exportMap ${JSON.stringify({ path: png, width, height })}`,
+  ].join("\n");
+  await search("Script");
+  await typing("the Script editor after Command Search");
+  // Pass a paste to eframe without reading or changing the host clipboard.
+  await js(`(() => {
+    const clipboardData = new DataTransfer();
+    clipboardData.setData("text/plain", ${JSON.stringify(script)});
+    document.dispatchEvent(new ClipboardEvent("paste", { clipboardData, bubbles: true, cancelable: true }));
+    return true;
+  })()`);
+  const begun = (name) => event("Browser.downloadWillBegin", `script download of ${name}`, (p) => p.suggestedFilename === name);
+  const csvStarted = begun(csv);
+  const pngStarted = begun(png);
+  await shortcut("Enter", "the pasted script", typing);
+  checkCsv((await download(csvStarted, csv)).bytes);
+  await checkPng((await download(pngStarted, png)).bytes, width, height);
+
+  step("a hosting page supplies Open and Save: nothing is downloaded, the handle adds an address, false falls through");
+  await start(HOST_STUB);
+  let downloadsBegun = 0;
+  listeners.add(({ method }) => {
+    if (method === "Browser.downloadWillBegin") downloadsBegun++;
+  });
+  // Add Data asks the page, not the browser's chooser: its one GeoJSON is the project's first layer.
+  await search("Add Data");
+  await until(`window.__host.picks.length === 1`, "the host page wasn't asked to pick");
+  const asked = await js(`JSON.stringify(window.__host.picks[0])`);
+  if (!JSON.parse(asked).extensions.includes("geojson") || JSON.parse(asked).purpose !== "data") failures.push(`the host's pick was asked ${asked}`);
+  const hostLayers = () => js(`(() => {
+    const last = window.__host.saves[window.__host.saves.length - 1];
+    return last ? JSON.stringify(JSON.parse(last.text).maps[0].layers.map((l) => l.name)) : "[]";
+  })()`);
+  // Saves (Ctrl+S asks for a file name the first time) until the project has `count` layers.
+  const hostSavesUntil = async (count, what) => {
+    const deadline = Date.now() + LIMIT_MS;
+    for (;;) {
+      const before = await js(`window.__host.saves.length`);
+      await shortcut("s", "Ctrl+S");
+      while ((await js(`window.__host.saves.length`)) === before) {
+        if (await js(`document.activeElement?.tagName === "INPUT"`)) await press("Enter");
+        if (crashed || Date.now() > deadline) throw new Error(`${what}: the host page's save wasn't called`);
+        await frames();
+      }
+      const names = JSON.parse(await hostLayers());
+      if (names.length >= count) return names;
+      if (Date.now() > deadline) throw new Error(`${what}: the saved project has layers ${names}`);
+      await frames();
+    }
+  };
+  const first = await hostSavesUntil(1, "the host's pick");
+  if (!first.includes("stub")) failures.push(`the host's file wasn't added as a layer: ${first}`);
+  if (downloadsBegun !== 0) failures.push(`the host stored the save, yet ${downloadsBegun} download(s) began`);
+  await until(`window.__host.api !== null`, "the host page's onReady wasn't called");
+  await js(`window.__host.api.addUrl(location.origin + "/host/addurl.geojson", "added")`);
+  const second = await hostSavesUntil(2, "the handle's addUrl");
+  step(`host page: layers ${second}`);
+  if (downloadsBegun !== 0) failures.push(`the host stored the saves, yet ${downloadsBegun} download(s) began`);
+  await js(`window.__host.stored = false`);
+  const fallen = await save();
+  if (fallen.project.maps?.[0]?.layers?.length !== 2) failures.push("the save the host left to the browser didn't download the project");
 } catch (e) {
   failures.push(e.message);
-  if (shot && !closed) {
+  if (shot && !isStopped()) {
     try {
       const focus = await js(`(() => { const a = document.activeElement; return a ? a.tagName + "#" + a.id : "none" })()`);
       step(`keyboard focus at the failure: ${focus}`);
@@ -420,8 +536,12 @@ try {
     }
   }
 } finally {
-  browser.kill();
-  await exited;
+  try {
+    await stop();
+  } catch (e) {
+    failures.push(e.message);
+  }
+  server.closeAllConnections();
   server.close();
   if (!args.includes("--keep")) rmSync(work, { recursive: true, force: true });
   else step(`kept ${work}`);

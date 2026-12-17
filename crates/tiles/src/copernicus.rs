@@ -654,18 +654,19 @@ mod native {
 
     /// The agent for token requests: never redirected (a redirect would replay the password or
     /// the refresh token), an error status answered for the caller to read.
-    fn agent() -> &'static ureq::Agent {
+    pub(crate) fn agent() -> &'static ureq::Agent {
         static A: OnceLock<ureq::Agent> = OnceLock::new();
         A.get_or_init(|| {
-            ureq::Agent::config_builder()
+            let config = ureq::Agent::config_builder()
                 .tls_config(rustgis_data::http::tls_config())
                 .http_status_as_error(false)
                 .timeout_global(Some(REQUEST_TIMEOUT))
                 .user_agent(concat!("RustGIS/", env!("CARGO_PKG_VERSION"), " (+https://rustgis.app)"))
+                .proxy(None)
                 .max_redirects(0)
                 .max_idle_connections(0)
-                .build()
-                .into()
+                .build();
+            crate::cache::checked_local_agent(config)
         })
     }
 
@@ -675,7 +676,7 @@ mod native {
         crate::cache::check_still(still)?;
         let resp = req.send(body).map_err(|e| format!("couldn't reach Copernicus Data Space's sign-in: {e}"))?;
         let status = resp.status().as_u16();
-        let bytes = resp.into_body().with_config().limit(1 << 20).read_to_vec().map_err(|e| e.to_string())?;
+        let bytes = crate::cache::read_bounded(resp.into_body(), 1 << 20)?;
         Ok((status, bytes))
     }
 
@@ -839,6 +840,14 @@ mod native {
             }
         }
         super::authorization(url)
+    }
+
+    #[cfg(test)]
+    #[test]
+    fn agent_disables_proxy() {
+        assert!(agent().config().proxy().is_none(), "copernicus agent must not use an ambient proxy");
+        let err = agent().get("http://169.254.169.254/").call().unwrap_err();
+        assert!(matches!(err, ureq::Error::Io(ref io) if io.kind() == std::io::ErrorKind::PermissionDenied), "{err:?}");
     }
 }
 

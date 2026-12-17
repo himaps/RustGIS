@@ -188,9 +188,9 @@ pub fn follows(text: &str) -> Follows {
     let joins = [Kw::And, Kw::Or, Kw::When, Kw::Then, Kw::Else, Kw::End];
     let is = |word: &str, kws: &[Kw]| kws.iter().any(|k| k.word().eq_ignore_ascii_case(word));
     match toks.into_iter().next() {
-        Some(Tok::Str(_) | Tok::QuotedIdent(_) | Tok::Num(_) | Tok::Var(_) | Tok::LParen | Tok::Arith(Arith::Add | Arith::Sub)) => {
-            Follows::Value
-        }
+        Some(
+            Tok::Str(_) | Tok::QuotedIdent(_) | Tok::Num(_) | Tok::Int(_) | Tok::Var(_) | Tok::LParen | Tok::Arith(Arith::Add | Arith::Sub),
+        ) => Follows::Value,
         Some(Tok::Op(_)) => Follows::Comparison,
         Some(Tok::Concat | Tok::Arith(_)) => Follows::Operator,
         Some(Tok::Ident(word)) if is(&word, &left_side) => Follows::Comparison,
@@ -252,9 +252,10 @@ pub fn field_values(ds: &Dataset, field: usize, most: usize) -> FieldValues {
     let mut seen = std::collections::HashSet::new();
     let mut values = Vec::new();
     let (mut read, mut left_out) = (0, 0);
-    for f in ds.features.iter().step_by(step) {
+    for position in (0..of).step_by(step) {
+        let Some(f) = ds.features.row(position) else { continue };
         read += 1;
-        let Some(v) = f.attrs.get(field) else { continue };
+        let Some(v) = f.get(field) else { continue };
         if matches!(v, Value::Text(t) if t.chars().nth(VALUE_CHARS).is_some() || t.chars().any(char::is_control)) {
             left_out += 1;
             continue;

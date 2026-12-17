@@ -2,6 +2,7 @@
 <mime-info xmlns="http://www.freedesktop.org/standards/shared-mime-info">
   <mime-type type="application/x-rustgis-project">
     <comment>RustGIS project</comment>
+    <comment xml:lang="zh-cn">RustGIS 工程</comment>
     <sub-class-of type="application/json"/>
     <glob pattern="*.rgis"/>
     <glob pattern="*.rgisx"/>

@@ -95,7 +95,7 @@ impl MarkerImage {
                         &[("mib", &(rustgis_engine::map::symbology::MAX_PICTURE_BYTES >> 20).to_string())],
                     ),
                     MarkerRefusal::SvgTooMuchToRead => tl!(
-                        "This image can't be a marker: it is an SVG whose style sheets, element attributes or entities holding tags take more to read than RustGIS allows"
+                        "This image can't be a marker: it is an SVG whose style sheets, element attributes, namespaces or entities take more to read than RustGIS allows"
                     )
                     .to_string(),
                     MarkerRefusal::SvgTooNested => tl!(
@@ -318,7 +318,8 @@ mod tests {
         let cities = id(&app, "Cities");
         let before = layer(&app, "Cities").renderer.base_symbol();
         let steps = app.session.undo_depth();
-        let undrawn = "This image can't be a marker: it is an SVG with filters, text, images, animation or links to other files, which RustGIS doesn't draw in marker images";
+        // The notice reads through the display funnel: the project name is the fork's brand there.
+        let undrawn = "This image can't be a marker: it is an SVG with filters, text, images, animation or links to other files, which PandaGIS doesn't draw in marker images";
         for (file, said) in [(&blurred, undrawn), (&text, UNREADABLE)] {
             pick_file(&mut app, file, MarkerImage::symbol(cities));
             assert_eq!(layer(&app, "Cities").renderer.base_symbol(), before);

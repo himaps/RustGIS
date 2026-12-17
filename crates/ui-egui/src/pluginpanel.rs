@@ -532,6 +532,17 @@ pub(crate) fn cancel_pick(app: &mut RustGisApp) {
     }
 }
 
+#[cfg(test)]
+impl State {
+    pub(crate) fn set_picking_for_tests(&mut self, plugin: &str, widget: &str) {
+        self.picking = Some((plugin.to_string(), widget.to_string()));
+    }
+
+    pub(crate) fn is_picking_for_tests(&self) -> bool {
+        self.picking.is_some()
+    }
+}
+
 /// What a pick waiting for the map asks for, for the map's hint and the status bar.
 pub(crate) fn pick_hint(app: &mut RustGisApp) -> Option<String> {
     let (pid, item) = waiting_pick(app)?;
@@ -1465,6 +1476,8 @@ mod tests {
 
     /// A plugin's command adding data by address doesn't wait for it: the app downloads it off
     /// the frame, as the browser does, and the layer lands as the plugin asked for it (#1144).
+    // The engine's hook letting plugins reach the test server exists only in debug test builds.
+    #[cfg(debug_assertions)]
     #[test]
     fn a_plugin_adds_data_by_address_off_the_frame() {
         // The plugin's downloads come from this computer (a test server or address).
@@ -1514,6 +1527,8 @@ mod tests {
     }
 
     /// The real deferred request and probe loop refuse a withdrawn plugin before a fallback send.
+    // The engine's hook letting plugins reach the test server exists only in debug test builds.
+    #[cfg(debug_assertions)]
     #[test]
     fn permission_policy_plugin_deferred_probe_refuses_before_fallback() {
         // The plugin's downloads come from this computer (a test server or address).
@@ -1589,6 +1604,8 @@ mod tests {
 
     /// A GeoTIFF asked for as a scan keeps only its pixels: the app downloads it whole, once,
     /// without first reading its header to see whether it could be read in place.
+    // The engine's hook letting plugins reach the test server exists only in debug test builds.
+    #[cfg(debug_assertions)]
     #[test]
     fn a_scan_by_address_is_downloaded_whole_without_a_probe() {
         // The plugin's downloads come from this computer (a test server or address).
@@ -1639,6 +1656,8 @@ mod tests {
     /// A plugin's command asking for a window of a cloud-optimised GeoTIFF doesn't wait for it:
     /// the app reads it off the frame, adds it when it lands, and runs the command again, whose
     /// `layer.addUrl` answers what was added (#1330).
+    // The engine's hook letting plugins reach the test server exists only in debug test builds.
+    #[cfg(debug_assertions)]
     #[test]
     fn a_plugin_reads_a_window_off_the_frame() {
         // The plugin's downloads come from this computer (a test server or address).

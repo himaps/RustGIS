@@ -198,6 +198,68 @@ pub fn wasm_with_host_call(request: &serde_json::Value) -> Vec<u8> {
     .unwrap_or_default()
 }
 
+/// A test module that makes fixed host calls one after another, in one call of its own, and
+/// answers what the last one replied: a command that asks for several things at once.
+pub fn wasm_with_host_calls(requests: &[serde_json::Value]) -> Vec<u8> {
+    calls_module(&[(None, requests)])
+}
+
+/// [`wasm_with_host_calls`] with the calls of each command, by its one-letter id (`'f'`, `'h'`…):
+/// a plugin whose commands ask for different things. A command not listed makes no call.
+pub fn wasm_with_host_calls_by_command(commands: &[(char, &[serde_json::Value])]) -> Vec<u8> {
+    let commands: Vec<(Option<char>, &[serde_json::Value])> = commands.iter().map(|(id, requests)| (Some(*id), *requests)).collect();
+    calls_module(&commands)
+}
+
+/// A module making `commands`' calls: each list for its command id (the byte at 15 of a command's
+/// request, `{"abi":1,"id":"f"…`), or for every command when it has none.
+fn calls_module(commands: &[(Option<char>, &[serde_json::Value])]) -> Vec<u8> {
+    // The requests, then the heap the host's answers are put in, then the last reply.
+    const REPLY: usize = 4 << 16;
+    let (mut data, mut calls, mut at) = (String::new(), String::new(), 0usize);
+    for (id, requests) in commands {
+        let mut block = String::new();
+        for request in *requests {
+            let request = request.to_string();
+            let encoded: String = request.bytes().map(|byte| format!("\\{byte:02x}")).collect();
+            data.push_str(&format!("(data (i32.const {at}) \"{encoded}\")\n"));
+            block.push_str(&format!(
+                "(local.set $len (call $call (i32.const {at}) (i32.const {len})))\n(call $result (i32.const {REPLY}))\n",
+                len = request.len(),
+            ));
+            at += request.len();
+        }
+        match id {
+            Some(id) => calls.push_str(&format!(
+                "(if (i32.eq (i32.load8_u (i32.add (local.get $request) (i32.const 15))) (i32.const {})) (then {block}))\n",
+                u32::from(*id)
+            )),
+            None => calls.push_str(&block),
+        }
+    }
+    let heap = at.div_ceil(65536).max(1) * 65536;
+    wat::parse_str(format!(
+        r#"
+        (module
+            (import "rustgis" "call" (func $call (param i32 i32) (result i32)))
+            (import "rustgis" "result" (func $result (param i32)))
+            (memory (export "memory") 6)
+            (global $heap (mut i32) (i32.const {heap}))
+            {data}
+            (func (export "rustgis_alloc") (param $n i32) (result i32)
+                (local $p i32)
+                (local.set $p (global.get $heap))
+                (global.set $heap (i32.add (global.get $heap) (local.get $n)))
+                (local.get $p))
+            (func (export "rustgis_call") (param $request i32) (param i32) (result i64)
+                (local $len i32)
+                {calls}
+                (i64.or (i64.shl (i64.const {REPLY}) (i64.const 32)) (i64.extend_i32_u (local.get $len)))))
+    "#
+    ))
+    .unwrap_or_default()
+}
+
 /// Calls the host, handles its error as data, and returns a successful plugin result.
 /// Exercises host-call rollback when the guest does not propagate the host's failure.
 pub fn wasm_with_handled_host_error(request: &serde_json::Value) -> Vec<u8> {
@@ -480,15 +542,19 @@ pub fn serve_if_child() {
         Some('s') => loop {
             std::thread::sleep(std::time::Duration::from_secs(1)); // test-wait: keep the hung fixture alive until cancelled
         },
-        // Logs forever, as fast as it can, saying on its error output once it has written more
-        // than a pipe holds: from then on its output is waiting to be read, whenever it runs.
+        // Logs forever, as fast as it can, once its starter closes its input (so its lines never
+        // race the starter's reply), saying on its error output once a full pipe chunk is waiting.
         Some('u') => {
-            for _ in 0..8_192 {
-                let _ = writeln!(out, "{}", json!({"log": "more"}));
-            }
+            let chunk = format!("{}\n", json!({"log": "more"})).repeat(1_600);
+            eprintln!("ready");
+            let mut closed = String::new();
+            let _ = input.read_line(&mut closed);
+            let mut out = out.lock();
+            let _ = out.write_all(chunk.as_bytes());
+            let _ = out.flush();
             eprintln!("writing");
             loop {
-                let _ = writeln!(out, "{}", json!({"log": "more"}));
+                let _ = out.write_all(chunk.as_bytes());
             }
         }
         Some('g') => {
@@ -602,19 +668,30 @@ fn serve_session(mut input: impl std::io::BufRead, mut out: impl std::io::Write)
                         .spawn()
                         .ok()
                 });
-                let pid = spawned.map(|mut g| {
-                    if let Some(mut stdin) = g.stdin.take() {
+                if let Some(mut g) = spawned {
+                    let pid = g.id();
+                    let mut err = g.stderr.take().map(std::io::BufReader::new);
+                    if let Some(stdin) = g.stdin.as_mut() {
                         let _ = writeln!(stdin, "{}", json!({"id": "u", "params": {}}));
+                        let _ = stdin.flush();
                     }
-                    // Exits only once the copy is writing: its output is flowing when it's gone.
-                    if let Some(err) = g.stderr.take() {
+                    if let Some(err) = err.as_mut() {
+                        let mut ready = String::new();
+                        let _ = std::io::BufRead::read_line(err, &mut ready);
+                    }
+                    let _ = writeln!(out, "{}", json!({"ok": pid, "id": id}));
+                    let _ = out.flush();
+                    // Let the copy start writing only after our reply is out, and exit only once
+                    // its first chunk is in the pipe.
+                    drop(g.stdin.take());
+                    if let Some(err) = err.as_mut() {
                         let mut started = String::new();
-                        let _ = std::io::BufRead::read_line(&mut std::io::BufReader::new(err), &mut started);
+                        let _ = std::io::BufRead::read_line(err, &mut started);
                     }
-                    g.id()
-                });
-                let _ = writeln!(out, "{}", json!({"ok": pid, "id": id}));
-                let _ = out.flush();
+                } else {
+                    let _ = writeln!(out, "{}", json!({"ok": Value::Null, "id": id}));
+                    let _ = out.flush();
+                }
                 std::process::exit(0);
             }
             Some('y') => {

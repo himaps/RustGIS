@@ -3,7 +3,6 @@
 //! in the project and shared as packages, and rasters cut into web map tiles.
 
 use std::collections::HashMap;
-use std::path::Path;
 
 use rustgis_analysis::neural::{self, MAX_SAMPLES_PER_CLASS, Mlp};
 use rustgis_analysis::rasterops;
@@ -71,15 +70,18 @@ pub fn commands() -> Vec<C> {
             Ok(r)
         }).inputs(training_inputs).roles(&[]).effects(crate::policy::Effects::NONE)
         .when(need_raster)
-        .params(r#"{"layer": raster, "training": polygon layer, "classField": field naming each polygon's class, "bands"?: [1-based], "hidden"?: [units per hidden layer] (default [32, 16]), "epochs"?: 1..500 (default 60), "model"?: name}"#),
-        C::new("dl.classify", "Deep Learning Tools", "Imagery › Image Classification", classify).inputs(classify_inputs).roles(&[]).effects(crate::policy::Effects::NONE).when(need_raster).params(
-            r#"{"layer": raster, "model"?: a trained model's name, "training"?: polygon layer, "classField"?: field, "bands"?: [1-based], "hidden"?: [units], "epochs"?: 1..500 (without a model: train one first, as dl.train), "name"?: output, "ran"?: (internal: classes the app has worked out)}"#,
+        .params(r#"{"layer": raster name|id, "training": polygon layer, "classField": field naming each polygon's class, "bands"?: [1-based], "hidden"?: [units per hidden layer] (default [32, 16]), "epochs"?: 1..500 (default 60), "model"?: name}"#),
+        C::new("dl.classify", "Deep Learning Tools", "Imagery › Image Classification", classify).inputs(classify_inputs).roles(&[]).effects(crate::policy::Effects::NONE).when(need_raster)
+            .raster("Deep Learning", classify_work)
+            .params(
+            r#"{"layer": raster name|id, "model"?: a trained model's name, "training"?: polygon layer, "classField"?: field, "bands"?: [1-based], "hidden"?: [units], "epochs"?: 1..500 (without a model: train one first, as dl.train), "name"?: output, "ran"?: (internal: classes the app has worked out)}"#,
         ),
         C::new("dl.package", "Deep Learning Package", "Publish › Package", |s, p| {
-            let path = ps(p, "path").ok_or("path is required")?;
-            let bytes = package(s, p)?;
-            rustgis_data::io::write_atomic(Path::new(path), &bytes).map_err(|e| format!("{path}: {e}"))?;
-            Ok(json!({"path": path, "bytes": bytes.len()}))
+            super::exports::file_command(s, "dl.package", p, |s, out| {
+                let bytes = package_within(s, p, out)?;
+                let answer = json!({"path": out.path, "bytes": bytes.len()});
+                Ok(super::exports::Made::new(bytes, answer))
+            })
         }).roles(&[]).effects(crate::policy::Effects::NONE.with(crate::policy::Effect::Files))
         .view()
         .when(need_model)
@@ -89,7 +91,9 @@ pub fn commands() -> Vec<C> {
             // Only the model is inflated, whatever else the package holds.
             let entries = rustgis_data::zip::read_matching(&bytes, |n| n == "model.json")?;
             let json = entries.first().map(|e| &e.1).ok_or("not a deep learning package (no model.json)")?;
-            let mut m: DlModel = serde_json::from_slice(json).map_err(|e| format!("not a deep learning package: {e}"))?;
+            let text = std::str::from_utf8(json).map_err(|e| format!("not a deep learning package: {e}"))?;
+            crate::project::check_format(text, "deep learning package")?;
+            let mut m: DlModel = serde_json::from_str(text).map_err(|e| format!("not a deep learning package: {e}"))?;
             m.model.validate()?;
             for c in &mut m.model.classes {
                 *c = c.chars().take(200).collect();
@@ -118,7 +122,7 @@ pub fn commands() -> Vec<C> {
         .when(need_model)
         .params(r#"{"model": name}"#),
         C::new("imagery.hostedImagery", "Create Hosted Imagery", "Imagery › Imagery Sharing", hosted).roles(&[]).effects(crate::policy::Effects::NONE.with(crate::policy::Effect::Files)).view().when(need_raster).params(
-            r#"{"layer": raster, "path": "*.zip" (z/x/y.png tiles, tiles.json and a viewer page), "minZoom"?: 0..22, "maxZoom"?: 0..22 (default: the raster's resolution)}"#,
+            r#"{"layer": raster name|id, "path": "*.zip" (z/x/y.png tiles, tiles.json and a viewer page), "minZoom"?: 0..22, "maxZoom"?: 0..22 (default: the raster's resolution)}"#,
         ),
     ]
 }
@@ -243,14 +247,14 @@ fn training_polygons(ds: &rustgis_data::Dataset, fi: usize) -> Result<(Vec<Strin
     let mut parts: Vec<(Vec<Vec<Coord>>, usize, usize)> = Vec::new();
     // Polygons per class, so each polygon of a class gets a fair share of its samples.
     let mut polygons: HashMap<String, usize> = HashMap::new();
-    for (row, ft) in ds.features.iter().enumerate() {
-        if let Some(Geometry::Polygon(polys)) = &ft.geometry {
-            *polygons.entry(ds.value(row, fi).to_string()).or_default() += polys.len();
+    for ft in ds.features.rows() {
+        if let Some(Geometry::Polygon(polys)) = ft.geometry() {
+            *polygons.entry(ft.value(fi).to_string()).or_default() += polys.len();
         }
     }
-    for (row, ft) in ds.features.iter().enumerate() {
-        let Some(Geometry::Polygon(polys)) = &ft.geometry else { continue };
-        let v = ds.value(row, fi);
+    for ft in ds.features.rows() {
+        let Some(Geometry::Polygon(polys)) = ft.geometry() else { continue };
+        let v = ft.value(fi);
         if matches!(v, rustgis_data::Value::Null) || v.to_string().trim().is_empty() {
             continue;
         }
@@ -328,7 +332,8 @@ fn classify(s: &mut Session, p: &Value) -> CmdResult {
 /// The model a classification uses: one of the project's, or one it trains first.
 enum Model {
     Saved(DlModel),
-    Train(Training),
+    /// Boxed: what trains a model holds its rasters' inputs, far larger than a saved model.
+    Train(Box<Training>),
 }
 
 /// What a deep learning classification reads of the session (the raster, and the model or what
@@ -338,7 +343,7 @@ pub(crate) fn classify_work(s: &Session, p: &Value) -> Result<super::workflows::
     let r = super::imagery::input(s, p)?;
     r.held().require_coordinates()?;
     let model = if p.get("training").is_some() {
-        Model::Train(training(s, p)?)
+        Model::Train(Box::new(training(s, p)?))
     } else {
         let i = model_index(s, p)?;
         Model::Saved(s.project.dl_models.get(i).cloned().ok_or("no model")?)
@@ -349,12 +354,14 @@ pub(crate) fn classify_work(s: &Session, p: &Value) -> Result<super::workflows::
         let (m, trained) = match model {
             Model::Saved(m) => (m, None),
             Model::Train(t) => {
+                let t = *t;
                 let auto = t.auto.clone();
                 let (m, unread) = t.fit()?;
                 (m, Some((auto, unread)))
             }
         };
-        let (class, prob) = neural::classify(&r, &m.model, rasterops::NODATA)?;
+        let classified = neural::classify_reporting(&r, &m.model, rasterops::NODATA)?;
+        let (class, prob, overflowed) = (classified.class, classified.prob, classified.overflowed);
         let mut counts = vec![0usize; m.model.classes.len()];
         for v in class.iter().filter(|v| **v >= 1.0) {
             if let Some(c) = counts.get_mut(*v as usize - 1) {
@@ -365,18 +372,26 @@ pub(crate) fn classify_work(s: &Session, p: &Value) -> Result<super::workflows::
         let legend: Vec<Value> =
             m.model.classes.iter().zip(&counts).enumerate().map(|(i, (c, n))| json!({"value": i + 1, "class": c, "pixels": n})).collect();
         let extra = json!({"model": m.name, "accuracy": m.accuracy, "classes": legend});
+        let out_name = out.clone();
         // Kept once its classes are added. One that was given no name is named then, so it never
         // replaces a model kept while it trained.
-        let then: Option<super::workflows::Then> = trained.map(|(auto, unread)| {
+        let then: Option<super::workflows::Then> = (trained.is_some() || overflowed > 0).then(|| {
             Box::new(move |s: &mut Session, v: &mut Value| {
-                unread.say(s);
-                let mut m = m;
-                if let Some(base) = auto {
-                    m.name = free_name(s, &base);
-                    v["model"] = json!(m.name);
+                if let Some((auto, unread)) = trained {
+                    unread.say(s);
+                    let mut m = m;
+                    if let Some(base) = auto {
+                        m.name = free_name(s, &base);
+                        v["model"] = json!(m.name);
+                    }
+                    m.say_limited(s, v);
+                    v["replaced"] = json!(store(s, m));
                 }
-                m.say_limited(s, v);
-                v["replaced"] = json!(store(s, m));
+                if overflowed > 0 {
+                    s.warn(format!(
+                        "{out_name}: {overflowed} pixel(s) overflowed the network during classification and were left as no data"
+                    ));
+                }
             }) as super::workflows::Then
         });
         Ok(super::workflows::made_layer(out, layer, Some(extra), then))
@@ -385,9 +400,14 @@ pub(crate) fn classify_work(s: &Session, p: &Value) -> Result<super::workflows::
 
 /// A deep learning package: the model and a description of its inputs and classes.
 pub fn package(s: &Session, p: &Value) -> Result<Vec<u8>, String> {
+    package_within(s, p, super::exports::Output::UNLIMITED)
+}
+
+/// [`package`] for the file `out` describes.
+pub(super) fn package_within(s: &Session, p: &Value, out: super::exports::Output<'_>) -> Result<Vec<u8>, String> {
     let i = model_index(s, p)?;
     let m = s.project.dl_models.get(i).ok_or("no model")?;
-    let model = serde_json::to_vec_pretty(m).map_err(|e| e.to_string())?;
+    let model = out.json_pretty(m)?;
     let about = json!({
         "format": "RustGIS deep learning package",
         "version": 1,
@@ -399,7 +419,10 @@ pub fn package(s: &Session, p: &Value) -> Result<Vec<u8>, String> {
         "accuracy": m.accuracy,
     });
     let about = serde_json::to_vec_pretty(&about).map_err(|e| e.to_string())?;
-    rustgis_data::zip::write(&[("model.json".into(), model), ("package.json".into(), about)])
+    let mut parts = out.parts();
+    parts.push("model.json".into(), model)?;
+    parts.push("package.json".into(), about)?;
+    parts.zip()
 }
 
 /// Web Mercator tile bounds (metres) of tile (z, x, y).
@@ -413,17 +436,23 @@ fn tile_bounds(z: u32, x: u32, y: u32) -> (f64, f64, f64, f64) {
 
 /// Cuts a raster into XYZ web map tiles (PNG, transparent outside the raster).
 fn hosted(s: &mut Session, p: &Value) -> CmdResult {
-    let path = ps(p, "path").ok_or("path is required")?.to_string();
-    let (bytes, mut info) = hosted_bytes(s, p)?;
-    rustgis_data::io::write_atomic(Path::new(&path), &bytes).map_err(|e| format!("{path}: {e}"))?;
-    info["path"] = json!(path);
-    Ok(info)
+    super::exports::file_command(s, "imagery.hostedImagery", p, |s, out| {
+        let (bytes, mut info) = hosted_within(s, p, out)?;
+        info["path"] = json!(out.path);
+        Ok(super::exports::Made::new(bytes, info))
+    })
 }
 
 /// The tiles of a raster as a zip, and what's in it.
 pub fn hosted_bytes(s: &mut Session, p: &Value) -> Result<(Vec<u8>, Value), String> {
+    hosted_within(s, p, super::exports::Output::UNLIMITED)
+}
+
+/// [`hosted_bytes`] for the file `out` describes: a downloaded one stops at the tile that passes
+/// its room.
+pub(super) fn hosted_within(s: &mut Session, p: &Value, out: super::exports::Output<'_>) -> Result<(Vec<u8>, Value), String> {
     let r = raster(s, p)?;
-    let lname = ps(p, "layer").unwrap_or_default().to_string();
+    let lname = super::imagery::raster_name(s.map(), p)?.to_string();
     let mut layer = s.map().layer_by_name(&lname).cloned().ok_or("no such layer")?;
     // Tiled even when hidden on the map.
     layer.visible = true;
@@ -477,8 +506,8 @@ pub fn hosted_bytes(s: &mut Session, p: &Value) -> Result<(Vec<u8>, Value), Stri
     map.basemap = rustgis_map::Basemap::Blank;
     map.graticule = false;
     map.layers = vec![layer];
-    let mut entries = Vec::new();
-    let mut held = 0usize;
+    let mut parts = out.parts();
+    let (mut held, mut n) = (0usize, 0usize);
     for (z, x, y) in &jobs {
         let (min_x, min_y, max_x, max_y) = tile_bounds(*z, *x, *y);
         let camera = rustgis_map::Camera {
@@ -488,7 +517,7 @@ pub fn hosted_bytes(s: &mut Session, p: &Value) -> Result<(Vec<u8>, Value), Stri
             pitch: 0.0,
         };
         let view = rustgis_render::View { width: f64::from(TILE), height: f64::from(TILE), pixels_per_point: 1.0, camera, sky: false };
-        let Some(mut img) = rustgis_render::render(&mut map, &view).map(|r| r.pixmap) else { continue };
+        let Some(mut img) = rustgis_render::render_offscreen(&mut map, &view).map(|r| r.pixmap) else { continue };
         // Transparent where the raster has no data.
         let mut any = false;
         for (k, px) in img.pixels_mut().iter_mut().enumerate() {
@@ -508,7 +537,8 @@ pub fn hosted_bytes(s: &mut Session, p: &Value) -> Result<(Vec<u8>, Value), Stri
             if held > MAX_TILE_BYTES {
                 return Err(format!("the tiles passed {} MB at zoom {z}; lower maxZoom", MAX_TILE_BYTES >> 20));
             }
-            entries.push((format!("tiles/{z}/{x}/{y}.png"), png));
+            parts.push(format!("tiles/{z}/{x}/{y}.png"), png)?;
+            n += 1;
         }
     }
     let c = e.center();
@@ -521,10 +551,9 @@ pub fn hosted_bytes(s: &mut Session, p: &Value) -> Result<(Vec<u8>, Value), Stri
         "bounds": [e.min_x, e.min_y, e.max_x, e.max_y],
         "center": [c.x, c.y, min_z],
     });
-    let n = entries.len();
-    entries.push(("tiles.json".into(), serde_json::to_vec_pretty(&tilejson).map_err(|e| e.to_string())?));
-    entries.push(("index.html".into(), viewer(&lname, min_z, max_z, c).into_bytes()));
-    let bytes = rustgis_data::zip::write(&entries)?;
+    parts.push("tiles.json".into(), serde_json::to_vec_pretty(&tilejson).map_err(|e| e.to_string())?)?;
+    parts.push("index.html".into(), viewer(&lname, min_z, max_z, c).into_bytes())?;
+    let bytes = parts.zip()?;
     Ok((bytes, json!({"tiles": n, "minZoom": min_z, "maxZoom": max_z})))
 }
 
@@ -554,7 +583,7 @@ onwheel=e=>{{const nz=Math.max(minZ,Math.min(maxZ,z+(e.deltaY<0?1:-1)));if(nz!==
 /// Binds both raster and training polygons through their shared literal selectors.
 fn training_inputs(input: &super::InputContext<'_>, p: &Value) -> Result<super::Inputs, String> {
     let s = input;
-    super::Inputs::named(s.map(), [super::imagery::raster_name(p)?, super::imagery::training_name(p)?])
+    super::Inputs::named(s.map(), [super::imagery::raster_name(s.map(), p)?, super::imagery::training_name(p)?])
 }
 /// Follows classification's training-or-saved-model branch without copying trained weights.
 fn classify_inputs(input: &super::InputContext<'_>, p: &Value) -> Result<super::Inputs, String> {
@@ -562,7 +591,7 @@ fn classify_inputs(input: &super::InputContext<'_>, p: &Value) -> Result<super::
         return training_inputs(input, p);
     }
     let s = input;
-    let mut inputs = super::Inputs::named(s.map(), [super::imagery::raster_name(p)?])?;
+    let mut inputs = super::Inputs::named(s.map(), [super::imagery::raster_name(s.map(), p)?])?;
     let i = model_index(input, p)?;
     inputs.state = json!({"model":s.project.dl_models.get(i).map(|m|&m.name),"index":i});
     Ok(inputs)

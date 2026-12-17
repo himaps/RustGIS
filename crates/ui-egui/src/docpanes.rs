@@ -280,9 +280,16 @@ fn preview(app: &mut RustGisApp, ui: &mut Ui, i: usize, t: &Tokens) {
         let drawn_at = rustgis_engine::render::rustgis_tiles::cache::generation();
         let (drawn, said) = rustgis_engine::render::shadows_said(|| {
             std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| rustgis_engine::cmd::presentation::draw_page(s, i, page, 30.0)))
-                .unwrap_or_else(|_| Err("the preview failed unexpectedly".into()))
+                .unwrap_or_else(|payload| Err(crate::bug("the preview", payload.as_ref())))
         });
         crate::layoutview::say_frame_shadows(app, &said);
+        // A bug's failure, said once as it's made (the pane draws it each frame), so Messages
+        // keeps its details.
+        if let Err(e) = &drawn
+            && rustgis_engine::data::incident::named(e).is_some()
+        {
+            app.session.notify(e.clone(), true);
+        }
         let tex = drawn.map(|pm| {
             let img = egui::ColorImage::from_rgba_premultiplied([pm.width() as usize, pm.height() as usize], pm.data());
             ui.ctx().load_texture("presentation_preview", img, egui::TextureOptions::LINEAR)
@@ -300,7 +307,7 @@ fn preview(app: &mut RustGisApp, ui: &mut Ui, i: usize, t: &Tokens) {
         }
         None => return,
     };
-    let size = tex.size_vec2();
+    let size = tex.resolution_vec2();
     let w = ui.available_width().min(320.0);
     let h = w * size.y / size.x.max(1.0);
     let id = tex.id();
@@ -408,7 +415,7 @@ pub fn notebook(app: &mut RustGisApp, ui: &mut Ui, t: &Tokens) {
                 ui.label(egui::RichText::new(out.as_str()).small().monospace().color(c));
             }
             for tex in images {
-                let size = tex.size_vec2();
+                let size = tex.resolution_vec2();
                 let w = size.x.min(ui.available_width()).max(1.0);
                 ui.image((tex.id(), vec2(w, w * size.y / size.x.max(1.0))));
             }
@@ -466,7 +473,7 @@ fn cell_images(
     }
     let max_side = ctx.input(|i| i.max_texture_side).min(MAX_IMAGE_SIDE as usize) as u32;
     let used = |docs: &DocState| -> usize {
-        docs.images.values().map(|e| if let NotebookImage::Shown(t) = e { t.size()[0] * t.size()[1] * 4 } else { 0 }).sum()
+        docs.images.values().map(|e| if let NotebookImage::Shown(t) = e { t.resolution()[0] * t.resolution()[1] * 4 } else { 0 }).sum()
     };
     let (mut out, mut hidden) = (Vec::new(), 0);
     for (j, png) in cell.images().iter().enumerate() {
@@ -639,7 +646,7 @@ mod tests {
         let decode = |b64: &str, side| png_bytes(b64).and_then(|p| decode_png(&p, side));
         let dimensions = |b64: &str, side| png_bytes(b64).and_then(|p| png_dimensions(&p, side));
         let small = decode(&format!("{}\n", b64(&png(1, 1))), MAX_IMAGE_SIDE).expect("a small PNG decodes, line break and all");
-        assert_eq!(small.size, [1, 1]);
+        assert_eq!(small.resolution(), [1, 1]);
         // A header claiming a huge image is refused before anything that size is allocated.
         assert!(decode(&b64(&png(100_000, 100_000)), MAX_IMAGE_SIDE).is_none());
         // Nor one over the GPU's largest texture.

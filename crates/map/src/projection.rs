@@ -333,10 +333,27 @@ pub fn resolve_vn2000_alias(code: &str) -> Option<f64> {
     resolve_vn2000_province(rest)
 }
 
+/// The longest definition the form makes; `Crs::parse` holds data to the same measure.
+pub const MAX_DEFINITION_BYTES: usize = 1024;
+
 /// The PROJ definition and label of a projection code: a preset id, `EPSG:<code>`, `ESRI:<code>`
 /// or `local:lon,lat`.
 pub fn lookup(code: &str) -> Result<(String, String), String> {
     let code = code.trim();
+    // A definition the projection dialog built (`+proj=tmerc +lat_0=0 +lon_0=104.5 …`): taken as
+    // its own text, under a name read off it. Whether this app can draw it is settled next, in
+    // `Projector::new`, which builds every definition before a map uses it.
+    if let Some(rest) = code.strip_prefix("+proj=") {
+        if code.len() > MAX_DEFINITION_BYTES {
+            return Err(format!("a definition is at most {MAX_DEFINITION_BYTES} bytes"));
+        }
+        // `+proj=tmerc+lat_0=0` is one malformed token, not a method and a parameter.
+        let proj = rest.split_whitespace().next().unwrap_or("");
+        if proj.is_empty() || proj.contains(['+', '=']) {
+            return Err(format!("'{code}' is not a definition"));
+        }
+        return Ok((code.to_string(), describe(code)));
+    }
     // `local:lon,lat`: an azimuthal equidistant projection centred on a point (a local scene).
     if let Some(rest) = code.strip_prefix("local:") {
         // Exactly two finite numbers; anything else is refused rather than half-read.
@@ -406,6 +423,24 @@ pub fn lookup(code: &str) -> Result<(String, String), String> {
         return Err(format!("EPSG:{n} is a grid of zones, not a map projection: pick one zone's system"));
     }
     Ok((def.to_string(), format!("EPSG:{n}")))
+}
+
+/// A name read off a definition: `Gauss-Krüger 104.5°E`, `UTM 48N`, `Lambert Conformal Conic`.
+/// The form's own name is not saved in the definition (`Projection::Custom` holds one string),
+/// so the label is worked out from the parameters that are.
+pub fn describe(def: &str) -> String {
+    let param = |k: &str| def.split_whitespace().find_map(|t| t.strip_prefix(&format!("+{k}=")));
+    let deg = |k: &str| param(k).and_then(|v| v.parse::<f64>().ok());
+    let lon = |v: f64| if v >= 0.0 { format!("{v:.4}°E") } else { format!("{:.4}°W", -v) };
+    match param("proj").unwrap_or("") {
+        "tmerc" | "etmerc" => format!("Gauss-Krüger {}", deg("lon_0").map(lon).unwrap_or_else(|| "0°".into())),
+        "utm" => format!("UTM {}{}", param("zone").unwrap_or("?"), if def.split_whitespace().any(|t| t == "+south") { "S" } else { "N" }),
+        "lcc" => "Lambert Conformal Conic".into(),
+        "aea" => "Albers".into(),
+        "merc" => format!("Mercator {}", deg("lon_0").map(lon).unwrap_or_default()),
+        "eqc" => "Equidistant Cylindrical".into(),
+        other => other.to_string(),
+    }
 }
 
 /// The key a map projection's transformer is kept under, for its grid notes: an ESRI code's
@@ -608,7 +643,8 @@ impl Projector {
         let esri = esri_wkt_of(&def, &label);
         // Noted as used, so a background export of a map drawn in it says its missing grid: under
         // the key its transformer is kept by ([`transformer_key`]).
-        rustgis_data::raster::crs::note_used(&transformer_key(&def, &label), || label.to_string());
+        let key = transformer_key(&def, &label);
+        rustgis_data::raster::crs::note_used(&key, || label.to_string());
         let crs = match (epsg, esri) {
             (Some(c), _) => Some(Crs::Epsg(c)),
             (None, Some(_)) => {
@@ -616,16 +652,16 @@ impl Projector {
             }
             (None, None) => None,
         };
-        let t = match (epsg, esri) {
+        let engine = match (epsg, esri) {
             // Without the code its error already starts with.
             (Some(c), _) => rustgis_data::raster::Crs::Epsg(c)
                 .transformer()
                 .map_err(|e| e.strip_prefix(&format!("{label}: ")).unwrap_or(&e).to_string()),
-            (None, Some(wkt)) => rustgis_data::raster::crs::transformer_of_wkt(wkt),
-            (None, None) => rustgis_data::raster::crs::transformer_of(&def),
+            (None, Some(wkt)) => rustgis_data::raster::crs::transformer_of_wkt(wkt).map(|t| t.marked(&key, || label.to_string())),
+            (None, None) => rustgis_data::raster::crs::transformer_of(&def).map(|t| t.marked(&key, || label.to_string())),
         }
         .map_err(|e| refusal(code, proj, &e))?;
-        let params = t.params().cloned();
+        let params = engine.params().cloned();
         let to_meter = params.as_ref().map_or(1.0, |p| p.to_meter);
         // The prime and central meridians the projection is computed with, so the area of use,
         // the edge and the projection all agree.
@@ -634,9 +670,24 @@ impl Projector {
         let lon0 = params.as_ref().map_or(0.0, |p| finite(p.lon_0)) + pm;
         let lat0 = params.as_ref().map_or(0.0, |p| finite(p.lat_0));
         let domain = Domain::of(preset, &def, (lon0, lat0), pm);
-        let engine = t;
         let to_meter = if to_meter.is_finite() && to_meter > 0.0 { to_meter } else { 1.0 };
         Ok(Projector { engine, to_meter, domain, lon0, edge: std::sync::OnceLock::new(), crs })
+    }
+
+    /// This projector, its conversions not noted: for camera positioning rather than placing data.
+    pub fn unnoted(&self) -> Projector {
+        let edge = std::sync::OnceLock::new();
+        if let Some(e) = self.edge.get() {
+            let _ = edge.set(*e);
+        }
+        Projector {
+            engine: self.engine.clone().unnoted(),
+            to_meter: self.to_meter,
+            domain: self.domain,
+            lon0: self.lon0,
+            edge,
+            crs: self.crs,
+        }
     }
 
     /// The central meridian, in WGS84 longitudes, of a projection that shows the whole world: the
@@ -732,6 +783,12 @@ impl Projector {
             return None;
         }
         self.engine.to_lonlat(m).filter(|c| c.y.abs() <= 90.0 + 1e-9)
+    }
+
+    /// Which way its map coordinates point
+    /// ([`rustgis_data::raster::Transformer::axis_directions`]): east, then north, for most.
+    pub fn axis_directions(&self) -> [(f64, f64); 2] {
+        self.engine.axis_directions()
     }
 
     pub fn to_meter(&self) -> f64 {
@@ -837,6 +894,15 @@ impl Flat {
             }
         }
         Ok(())
+    }
+
+    /// This projection, its conversions not noted: for camera positioning (`Map::fit_lonlat`,
+    /// `place_at`) rather than placing data onto the map.
+    pub fn unnoted(&self) -> Flat {
+        match self {
+            Flat::Mercator => Flat::Mercator,
+            Flat::Custom(p) => Flat::Custom(std::sync::Arc::new(p.unnoted())),
+        }
     }
 
     /// A longitude/latitude geometry in map coordinates, for drawing. Under a world projection it

@@ -49,17 +49,20 @@ pub struct GpuScene {
     pub labels: Vec<PlacedLabel>,
     /// Labels that didn't fit, when the map shows unplaced labels (drawn in red).
     pub unplaced: Vec<PlacedLabel>,
-    /// The credits the map's tile layers ask for.
+    /// The credits the map's tile layers ask for, and its other layers drawn give.
     pub attribution: Vec<String>,
     /// Tiles are still on their way: drawing again later shows more.
     pub tiles_pending: bool,
     /// Streamed layers are still reading the view: drawing again later shows them.
     pub data_pending: bool,
-    /// Tile layers that couldn't be drawn, and why.
+    /// Layers that couldn't be drawn in full, or whose server has none of their tiles in view, and why.
     pub tile_errors: Vec<String>,
+    /// Those of `tile_errors` that say a layer's server has none of its tiles in view: a view drawn
+    /// in parts says one only when every part does.
+    pub absent: Vec<String>,
     /// Raster layers read in place drawn from less than the view needs (a coarser level, tiles
-    /// they couldn't read), by id, their errors among `tile_errors`: an export refuses them.
-    pub partial: Vec<u32>,
+    /// they couldn't read), by id, each with its error (also in `tile_errors`): an export refuses them.
+    pub partial: Vec<(u32, String)>,
     /// Raster layers read in place whose tiles are still on their way, by id: drawn again as
     /// they land; an export that can't wait refuses them.
     pub pending_in_place: Vec<u32>,
@@ -90,11 +93,16 @@ pub struct CmdClip {
     pub depth: [f32; 2],
     /// Point markers standing upright, sized by their distance (see `render::upright_markers`).
     pub upright: bool,
+    /// Its strokes' widths and its markers' sizes, in pixels, are drawn this many times as
+    /// large: a long band is drawn at a lower pixel density (`render::band_view`), and its
+    /// meshes, sized in its pixels, are brought to the view's while drawing, not written, so the
+    /// meshes it keeps (`layer_meshes`) stay shared.
+    pub px: f32,
 }
 
 impl CmdClip {
     /// Every depth, markers as drawn.
-    pub const ALL: CmdClip = CmdClip { depth: [0.0, f32::MAX], upright: false };
+    pub const ALL: CmdClip = CmdClip { depth: [0.0, f32::MAX], upright: false, px: 1.0 };
 }
 
 /// One draw command. `Image` is a CPU-rasterized run (basemap, tiles, rasters, and layers
@@ -137,7 +145,14 @@ pub enum DrawCmd {
     /// cache, for the camera of that frame (see [`crate::tiles::live`]): the scene holds only
     /// which layer, so panning and zooming never draw the scene again for its tiles (#635).
     /// The archive revision binds later live tile acquisition to this scene's credits.
-    LiveTiles { name: String, spec: rustgis_tiles::Spec, opacity: f32, archive_revision: u64 },
+    LiveTiles {
+        name: String,
+        spec: rustgis_tiles::Spec,
+        opacity: f32,
+        archive_revision: u64,
+        /// The open guard the layer kept, which each frame's placing (and fetching) runs under.
+        open_guard: rustgis_data::open_guard::Kept,
+    },
     /// One vector tile layer's tiles as meshes (see `tile_mesh`): the GPU keeps each mesh's
     /// buffers across frames, shows the layers of its runs that show at the camera's zoom and
     /// clips each tile to its square, as MapLibre draws its tiles.
@@ -156,9 +171,13 @@ impl DrawCmd {
             DrawCmd::Points { origin, instances } => DrawCmd::Points { origin: *origin, instances: Arc::clone(instances) },
             DrawCmd::Extrusion { .. } => return None,
             DrawCmd::Tiles { origin, tiles } => DrawCmd::Tiles { origin: *origin, tiles: tiles.clone() },
-            DrawCmd::LiveTiles { name, spec, opacity, archive_revision } => {
-                DrawCmd::LiveTiles { name: name.clone(), spec: spec.clone(), opacity: *opacity, archive_revision: *archive_revision }
-            }
+            DrawCmd::LiveTiles { name, spec, opacity, archive_revision, open_guard } => DrawCmd::LiveTiles {
+                name: name.clone(),
+                spec: spec.clone(),
+                opacity: *opacity,
+                archive_revision: *archive_revision,
+                open_guard: open_guard.clone(),
+            },
             DrawCmd::TileMeshes { tiles } => DrawCmd::TileMeshes { tiles: tiles.clone() },
         })
     }

@@ -1,0 +1,729 @@
+<!DOCTYPE html>
+<html xmlns="http://www.w3.org/1999/xhtml">
+<head>
+  <meta charset="utf-8" />
+  <meta name="generator" content="pandoc 3.13" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=yes" />
+  <title>Expressions</title>
+  <style>
+    /* Default styles provided by pandoc.
+    ** See https://pandoc.org/MANUAL.html#variables-for-html for config info.
+    */
+    span.smallcaps{font-variant: small-caps;}
+    div.columns{display: flex; gap: 1.5em;}
+    div.column{flex: auto;}
+    @media screen {
+    div.columns{gap: min(4vw, 1.5em);}
+    div.column{overflow-x: auto;}
+    }
+    div.hanging-indent{margin-left: 1.5em; text-indent: -1.5em;}
+    /* The extra [class] is a hack that increases specificity enough to
+       override a similar rule in reveal.js */
+    ul.task-list[class]{list-style: none;}
+    ul.task-list li input[type="checkbox"] {
+      font-size: inherit;
+      width: 0.8em;
+      margin: 0 0.8em 0.2em -1.6em;
+      vertical-align: middle;
+    }
+    /* CSS for syntax highlighting */
+    html { -webkit-text-size-adjust: 100%; }
+    pre > code.sourceCode { white-space: pre; position: relative; }
+    pre > code.sourceCode > span { display: inline-block; line-height: 1.25; }
+    pre > code.sourceCode > span:empty { height: 1.2em; }
+    .sourceCode { overflow: visible; }
+    code.sourceCode > span { color: inherit; text-decoration: inherit; }
+    div.sourceCode { margin: 1em 0; }
+    pre.sourceCode { margin: 0; }
+    @media screen {
+    div.sourceCode { overflow: auto; }
+    }
+    @media print {
+    pre > code.sourceCode { white-space: pre-wrap; }
+    pre > code.sourceCode > span { text-indent: -5em; padding-left: 5em; }
+    }
+    pre.numberSource code
+      { counter-reset: source-line 0; }
+    pre.numberSource code > span
+      { position: relative; left: -4em; counter-increment: source-line; }
+    pre.numberSource code > span > a:first-child::before
+      { content: counter(source-line);
+        position: relative; left: -1em; text-align: right; vertical-align: baseline;
+        border: none; display: inline-block;
+        -webkit-touch-callout: none; -webkit-user-select: none;
+        -khtml-user-select: none; -moz-user-select: none;
+        -ms-user-select: none; user-select: none;
+        padding: 0 4px; width: 4em;
+        color: #aaaaaa;
+      }
+    pre.numberSource { margin-left: 3em; border-left: 1px solid #aaaaaa;  padding-left: 4px; }
+    div.sourceCode
+      {   }
+    @media screen {
+    pre > code.sourceCode > span > a:first-child::before { text-decoration: underline; }
+    }
+    code span.al { color: #ff0000; font-weight: bold; } /* Alert */
+    code span.an { color: #60a0b0; font-weight: bold; font-style: italic; } /* Annotation */
+    code span.at { color: #7d9029; } /* Attribute */
+    code span.bn { color: #40a070; } /* BaseN */
+    code span.bu { color: #008000; } /* BuiltIn */
+    code span.cf { color: #007020; font-weight: bold; } /* ControlFlow */
+    code span.ch { color: #4070a0; } /* Char */
+    code span.cn { color: #880000; } /* Constant */
+    code span.co { color: #60a0b0; font-style: italic; } /* Comment */
+    code span.cv { color: #60a0b0; font-weight: bold; font-style: italic; } /* CommentVar */
+    code span.do { color: #ba2121; font-style: italic; } /* Documentation */
+    code span.dt { color: #902000; } /* DataType */
+    code span.dv { color: #40a070; } /* DecVal */
+    code span.er { color: #ff0000; font-weight: bold; } /* Error */
+    code span.ex { } /* Extension */
+    code span.fl { color: #40a070; } /* Float */
+    code span.fu { color: #06287e; } /* Function */
+    code span.im { color: #008000; font-weight: bold; } /* Import */
+    code span.in { color: #60a0b0; font-weight: bold; font-style: italic; } /* Information */
+    code span.kw { color: #007020; font-weight: bold; } /* Keyword */
+    code span.op { color: #666666; } /* Operator */
+    code span.ot { color: #007020; } /* Other */
+    code span.pp { color: #bc7a00; } /* Preprocessor */
+    code span.sc { color: #4070a0; } /* SpecialChar */
+    code span.ss { color: #bb6688; } /* SpecialString */
+    code span.st { color: #4070a0; } /* String */
+    code span.va { color: #19177c; } /* Variable */
+    code span.vs { color: #4070a0; } /* VerbatimString */
+    code span.wa { color: #60a0b0; font-weight: bold; font-style: italic; } /* Warning */
+  </style>
+  <link rel="stylesheet" href="style.css" />
+</head>
+<body>
+<header id="title-block-header">
+<h1 class="title">Expressions</h1>
+</header>
+<nav id="TOC" role="doc-toc">
+<h2 id="toc-title">Contents</h2>
+<ul>
+<li><a href="#expressions" id="toc-expressions">Expressions</a>
+<ul>
+<li><a href="#grammar" id="toc-grammar">Grammar</a></li>
+<li><a href="#values" id="toc-values">Values</a></li>
+<li><a href="#operators" id="toc-operators">Operators</a></li>
+<li><a href="#functions" id="toc-functions">Functions</a></li>
+<li><a href="#limits" id="toc-limits">Limits</a></li>
+<li><a href="#calculate-field" id="toc-calculate-field">Calculate
+Field</a></li>
+</ul></li>
+</ul>
+</nav>
+<h1 id="expressions">Expressions</h1>
+<p>One expression language serves every place that reads values from
+features:</p>
+<ul>
+<li><strong>Select By Attributes</strong>, <strong>Definition
+Query</strong>, display filters, label classes, attribute constraints
+and reports use an expression as a condition (a <code>WHERE</code>
+clause): a feature matches when the expression is true.</li>
+<li><strong>Calculate Field</strong> and calculation attribute rules use
+an expression as a value, stored in the field after conversion to the
+field's type.</li>
+<li><a href="cartography.html#symbols-by-expression">Symbols by
+expression</a> take a value per feature: a marker's size, the fill and
+outline colours, the outline width and a marker's angle.</li>
+<li><a href="cartography.html#labeling">Labels by expression</a> take a
+label class's text, size, colour and angle per feature.</li>
+<li><a href="cartography.html">Unique Values</a> can class features by an
+expression's value instead of a field's.</li>
+</ul>
+<div class="sourceCode" id="cb1"><pre
+class="sourceCode sql"><code class="sourceCode sql"><span id="cb1-1"><a href="#cb1-1" aria-hidden="true" tabindex="-1"></a>pop_est <span class="op">&gt;</span> <span class="dv">100000000</span> <span class="kw">AND</span> continent <span class="op">=</span> <span class="st">&#39;Asia&#39;</span></span>
+<span id="cb1-2"><a href="#cb1-2" aria-hidden="true" tabindex="-1"></a>name <span class="kw">LIKE</span> <span class="st">&#39;S%&#39;</span> <span class="kw">OR</span> iso_a3 <span class="kw">IN</span> (<span class="st">&#39;FRA&#39;</span>, <span class="st">&#39;DEU&#39;</span>, <span class="st">&#39;ITA&#39;</span>)</span>
+<span id="cb1-3"><a href="#cb1-3" aria-hidden="true" tabindex="-1"></a><span class="ot">&quot;name&quot;</span> <span class="op">||</span> <span class="st">&#39; (&#39;</span> <span class="op">||</span> to_string(<span class="fu">round</span>(pop_est <span class="op">/</span> <span class="dv">1</span>e6)) <span class="op">||</span> <span class="st">&#39; M)&#39;</span></span>
+<span id="cb1-4"><a href="#cb1-4" aria-hidden="true" tabindex="-1"></a><span class="cf">CASE</span> <span class="cf">WHEN</span> pop_est <span class="op">&gt;</span> <span class="dv">1</span>e8 <span class="cf">THEN</span> <span class="st">&#39;large&#39;</span> <span class="cf">WHEN</span> pop_est <span class="op">&gt;</span> <span class="dv">1</span>e7 <span class="cf">THEN</span> <span class="st">&#39;medium&#39;</span> <span class="cf">ELSE</span> <span class="st">&#39;small&#39;</span> <span class="cf">END</span></span>
+<span id="cb1-5"><a href="#cb1-5" aria-hidden="true" tabindex="-1"></a>scale_linear(pop_est, <span class="dv">0</span>, <span class="dv">1</span>e9, <span class="dv">2</span>, <span class="dv">12</span>)</span>
+<span id="cb1-6"><a href="#cb1-6" aria-hidden="true" tabindex="-1"></a>area(<span class="st">&#39;ac&#39;</span>) <span class="kw">BETWEEN</span> <span class="dv">1</span> <span class="kw">AND</span> <span class="dv">5</span> <span class="kw">AND</span> zoning <span class="op">=</span> <span class="st">&#39;R-1&#39;</span></span></code></pre></div>
+<p>In Select By Attributes, the Layer Properties Query tab and a label
+class's SQL query, the <strong>Functions</strong> and
+<strong>Variables</strong> menus list the language's catalog in the same
+list the expression box suggests from. The highlighted item's help shows
+beside the list (below it in a narrow window), or the help of the item
+under the pointer: a function's signature, description and example, or a
+variable's description. The list shows ten items at a time and scrolls
+to the rest. Up and Down move the highlight, Page Up and Page Down
+scroll a help longer than its box, Enter or a click appends the item to
+the expression, and Escape, Tab or a click elsewhere closes the list;
+from the keyboard, Tab to the menu and press Enter or Space to open it
+(Space again closes it). While the list is open, shortcuts with Ctrl (⌘)
+still work. A function opens its argument list, or inserts the complete
+call when it takes no arguments.</p>
+<h2 id="grammar">Grammar</h2>
+<p>Keywords and function names are not case sensitive. Rules are listed
+from the loosest binding to the tightest; <code>[ x ]</code> is
+optional, <code>{ x }</code> repeats zero or more times, <code>|</code>
+separates choices.</p>
+<pre class="ebnf"><code>expression = or ;
+or         = and { &quot;OR&quot; and } ;
+and        = not { &quot;AND&quot; not } ;
+not        = &quot;NOT&quot; not | comparison ;
+comparison = concat [ compare_op concat
+                    | &quot;IS&quot; [ &quot;NOT&quot; ] &quot;NULL&quot;
+                    | [ &quot;NOT&quot; ] ( &quot;LIKE&quot; | &quot;ILIKE&quot; ) concat
+                    | [ &quot;NOT&quot; ] &quot;IN&quot; &quot;(&quot; expression { &quot;,&quot; expression } &quot;)&quot;
+                    | [ &quot;NOT&quot; ] &quot;BETWEEN&quot; concat &quot;AND&quot; concat ] ;
+compare_op = &quot;=&quot; | &quot;==&quot; | &quot;&lt;&gt;&quot; | &quot;!=&quot; | &quot;&lt;&quot; | &quot;&lt;=&quot; | &quot;&gt;&quot; | &quot;&gt;=&quot; ;
+concat     = sum { &quot;||&quot; sum } ;
+sum        = product { ( &quot;+&quot; | &quot;-&quot; ) product } ;
+product    = unary { ( &quot;*&quot; | &quot;/&quot; | &quot;%&quot; ) unary } ;
+unary      = ( &quot;-&quot; | &quot;+&quot; ) unary | power ;
+power      = primary [ &quot;^&quot; unary ] ;
+primary    = number | text | &quot;TRUE&quot; | &quot;FALSE&quot; | &quot;NULL&quot;
+           | field | variable | call | case | &quot;(&quot; expression &quot;)&quot; ;
+call       = name &quot;(&quot; [ expression { &quot;,&quot; expression } ] &quot;)&quot; ;
+case       = &quot;CASE&quot; [ expression ]
+             &quot;WHEN&quot; expression &quot;THEN&quot; expression
+             { &quot;WHEN&quot; expression &quot;THEN&quot; expression }
+             [ &quot;ELSE&quot; expression ] &quot;END&quot; ;
+
+number     = digits [ &quot;.&quot; digits ] [ exponent ] | &quot;.&quot; digits [ exponent ] ;
+exponent   = ( &quot;e&quot; | &quot;E&quot; ) [ &quot;+&quot; | &quot;-&quot; ] digits ;
+text       = &quot;&#39;&quot; { character | &quot;&#39;&#39;&quot; } &quot;&#39;&quot; ;
+field      = name | &#39;&quot;&#39; { character | &#39;&quot;&quot;&#39; } &#39;&quot;&#39; | &quot;!&quot; { character } &quot;!&quot; ;
+variable   = &quot;@&quot; name | &quot;$&quot; name ;
+name       = ( letter | digit | &quot;_&quot; ) { letter | digit | &quot;_&quot; } ;   (* not starting with a digit *)</code></pre>
+<p>So <code>a OR b AND c</code> is <code>a OR (b AND c)</code>,
+<code>NOT a = b</code> is <code>NOT (a = b)</code>,
+<code>1 + 2 * 3</code> is 7, <code>-2 ^ 2</code> is −4 and
+<code>2 ^ 3 ^ 2</code> is 512 (<code>^</code> groups from the right). A
+comparison takes one operator: write <code>a &lt; b AND b &lt; c</code>,
+not <code>a &lt; b &lt; c</code>.</p>
+<h2 id="values">Values</h2>
+<table>
+<thead>
+<tr>
+<th>Write</th>
+<th>Meaning</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>42</code>, <code>3.5</code>, <code>1e6</code>,
+<code>.5</code></td>
+<td>Numbers; whole numbers are integers</td>
+</tr>
+<tr>
+<td><code>'text'</code>, <code>'it''s'</code></td>
+<td>Text in single quotes; two quotes stand for one</td>
+</tr>
+<tr>
+<td><code>TRUE</code>, <code>FALSE</code>, <code>NULL</code></td>
+<td>Booleans and the missing value</td>
+</tr>
+<tr>
+<td><code>pop_est</code>, <code>"Pop Est"</code>,
+<code>!Pop Est!</code></td>
+<td>A field, by name, ignoring letter case; quote a name with spaces,
+punctuation or the name of a keyword (<code>"OR"</code>,
+<code>"null"</code>)</td>
+</tr>
+<tr>
+<td><code>@map_scale</code>, <code>$scale</code></td>
+<td>The scale denominator of the map being drawn: set in <a
+href="cartography.html#symbols-by-expression">symbols</a>, <a
+href="cartography.html#labeling">labels</a> and Unique Values classes by
+expression, null in queries and Calculate Field</td>
+</tr>
+<tr>
+<td><code>@page_feature_id</code></td>
+<td>Integer id of the current <a href="layouts.html#map-series">Map
+Series</a> index feature</td>
+</tr>
+<tr>
+<td><code>@page_name</code></td>
+<td>Text shown as the current Map Series page name, with the same
+fallback as <code>{pageName}</code></td>
+</tr>
+<tr>
+<td><code>@page_number</code></td>
+<td>Current Map Series page number as an integer, starting at 1</td>
+</tr>
+<tr>
+<td><code>@row_number</code></td>
+<td>The feature's position in the layer, from 1</td>
+</tr>
+<tr>
+<td><code>$id</code></td>
+<td>The feature's id</td>
+</tr>
+<tr>
+<td><code>$area</code>, <code>$perimeter</code></td>
+<td>A polygon's area in square metres (holes subtract) and the length of
+its rings in metres</td>
+</tr>
+<tr>
+<td><code>$length</code></td>
+<td>A line's length in metres</td>
+</tr>
+</tbody>
+</table>
+<p>The three page variables are available to symbols, labels, definition
+queries and display filters in every map frame on a series page. They
+are null outside a series page, including in the map view, tools and
+Calculate Field, so <code>$id = @page_feature_id</code> matches no
+feature there. A definition query such as
+<code>$id = @page_feature_id</code> therefore hides every feature in the
+map view and the Layers pane; to mark a page's feature, style it with
+Symbols by Expression instead.</p>
+<p>An unknown field, variable or function is an error that names it.</p>
+<h2 id="operators">Operators</h2>
+<table>
+<thead>
+<tr>
+<th>Operator</th>
+<th>Result</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>+ - * /</code></td>
+<td>Arithmetic; <code>/</code> always divides exactly
+(<code>7 / 2</code> is 3.5); null for a division by zero</td>
+</tr>
+<tr>
+<td><code>%</code></td>
+<td>Remainder; null for a division by zero</td>
+</tr>
+<tr>
+<td><code>^</code></td>
+<td>Power; null for a division by zero (<code>0 ^ -1</code>) or a result
+that isn't a finite number (<code>(-8) ^ 0.5</code>)</td>
+</tr>
+<tr>
+<td><code>||</code></td>
+<td>Joins the two values as text; null when either is null</td>
+</tr>
+<tr>
+<td><code>= &lt;&gt; &lt; &lt;= &gt; &gt;=</code></td>
+<td>Comparison; <code>==</code> and <code>!=</code> are also
+accepted</td>
+</tr>
+<tr>
+<td><code>LIKE</code>, <code>ILIKE</code></td>
+<td>Text pattern: <code>%</code> matches any run of characters,
+<code>_</code> one character</td>
+</tr>
+<tr>
+<td><code>IN (…)</code></td>
+<td>Equal to one of the values</td>
+</tr>
+<tr>
+<td><code>BETWEEN a AND b</code></td>
+<td><code>&gt;= a AND &lt;= b</code></td>
+</tr>
+<tr>
+<td><code>IS NULL</code>, <code>IS NOT NULL</code></td>
+<td>Whether the value is missing</td>
+</tr>
+<tr>
+<td><code>AND OR NOT</code></td>
+<td>Logic</td>
+</tr>
+</tbody>
+</table>
+<p>Rules shared by all of them:</p>
+<ul>
+<li><strong>Comparing numbers and text.</strong> A number and text that
+reads as a number compare as numbers (<code>'12' = 12</code> is true).
+Two texts compare as text, ignoring letter case, even when both read as
+numbers (<code>name = 'paris'</code> matches <code>Paris</code>;
+<code>'10' &lt; '9'</code>; <code>LIKE</code> ignores case too).</li>
+<li><strong>Comparing dates.</strong> A date or date-time field compares
+with text that is a full ISO 8601 date
+(<code>issued &gt;= '2026-01-01'</code>,
+<code>seen &lt; '2026-03-05T08:00Z'</code>) as a date. A date is its
+midnight, so <code>seen = '2026-03-05'</code> matches midnight only: use
+a range for the whole day. Date-times with different offsets compare by
+instant, and one without a zone as if it were UTC; a date is its UTC
+midnight, so <code>2026-03-05T01:00+02:00</code> (2026-03-04 at 23:00
+UTC) falls before <code>'2026-03-05'</code>. Converting that date-time
+into a date field keeps the day it shows, 2026-03-05. Text that isn't a
+full date (<code>'2026'</code>) compares as text, against the date's ISO
+text. A date compares only with text or another date: against a number
+(<code>issued &gt;= 20260101</code>, <code>issued &gt; year</code>,
+arithmetic) it's an error, so put the date in quotes, as
+<code>YYYY-MM-DD</code>. A date written without dashes in quotes
+(<code>issued &gt;= '20260101'</code>) is an error too; one that comes
+from a function or a text field (<code>coalesce('20260101')</code>, a
+<code>YYYYMMDD</code> column) compares as text, so write dates with
+dashes. Use <code>||</code> to join text. Arithmetic on a date is an
+error for now, also on one reached through <code>coalesce</code>,
+<code>nullif</code>, <code>if</code> or <code>CASE</code>
+(<code>coalesce(issued) + 1</code>), and so are the number functions
+(<code>abs</code>, <code>round</code>, <code>min</code>, …) given a
+date.</li>
+<li><strong>Arithmetic</strong> reads text as a number when it is one
+(<code>'12' + 1</code> is 13). <code>+</code> joins text that isn't
+(<code>name + ' km'</code>); <code>-</code>, <code>*</code>,
+<code>/</code> on such text give null.</li>
+<li><strong>Nulls.</strong> Arithmetic with a null gives null. A
+comparison with a null is <em>unknown</em>: it matches neither
+<code>pop &gt; 100</code> nor <code>NOT pop &gt; 100</code>;
+<code>IS NULL</code> tests for it. <code>AND</code> is false when either
+side is false and <code>OR</code> true when either side is true,
+whatever the other side is.</li>
+<li><strong>Errors give null</strong>: a division by zero, the square
+root of a negative number, the logarithm of zero or a negative number, a
+result too large to represent, a value that isn't a finite number, text
+that isn't a number in <code>-</code>, <code>*</code>, <code>/</code>,
+<code>%</code> or <code>^</code> or as a number argument, a clamp whose
+low bound is above its high bound. Where the result is stored (Calculate
+Field, calculation attribute rules), a notice says how many rows an
+error made null, which error, and the first three of those rows.</li>
+<li><strong><code>IN</code></strong> compares with each value as
+<code>=</code> does; a <code>NULL</code> in the list matches nothing, so
+<code>x NOT IN (1, NULL)</code> is true for 2.</li>
+<li><strong>As a condition</strong>, a value that isn't true or false
+counts as true when it is a non-zero number or non-empty text.</li>
+</ul>
+<h2 id="functions">Functions</h2>
+<table>
+<thead>
+<tr>
+<th>Function</th>
+<th>Result</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>if(condition, a[, b])</code></td>
+<td><code>a</code> when the condition is true, otherwise <code>b</code>
+(or null)</td>
+</tr>
+<tr>
+<td><code>coalesce(a, b, …)</code></td>
+<td>The first value that isn't null</td>
+</tr>
+<tr>
+<td><code>nullif(a, b)</code></td>
+<td>Null when <code>a</code> equals <code>b</code>, otherwise
+<code>a</code></td>
+</tr>
+<tr>
+<td><code>abs(x)</code></td>
+<td>Absolute value</td>
+</tr>
+<tr>
+<td><code>round(x[, places])</code></td>
+<td>Rounded half away from zero to <code>places</code> decimals (0 by
+default; negative rounds to tens, hundreds…)</td>
+</tr>
+<tr>
+<td><code>floor(x)</code>, <code>ceil(x)</code></td>
+<td>Rounded down, up</td>
+</tr>
+<tr>
+<td><code>sqrt(x)</code>, <code>exp(x)</code>, <code>ln(x)</code>,
+<code>log10(x)</code></td>
+<td>Square root, eˣ, natural and base-10 logarithm; null for a negative
+number (<code>sqrt</code>), when too large to represent
+(<code>exp</code>), for zero or a negative number (<code>ln</code>,
+<code>log10</code>)</td>
+</tr>
+<tr>
+<td><code>pi()</code></td>
+<td>π</td>
+</tr>
+<tr>
+<td><code>min(a, b, …)</code>, <code>max(a, b, …)</code></td>
+<td>The smallest, largest number; values that aren't numbers are
+skipped</td>
+</tr>
+<tr>
+<td><code>clamp(low, x, high)</code></td>
+<td><code>x</code> kept within <code>low</code>…<code>high</code>; null
+when <code>low</code> is above <code>high</code></td>
+</tr>
+<tr>
+<td><code>scale_linear(x, d0, d1, r0, r1)</code></td>
+<td><code>x</code> mapped from the domain
+<code>d0</code>…<code>d1</code> to the range
+<code>r0</code>…<code>r1</code>, clamped to the domain</td>
+</tr>
+<tr>
+<td><code>scale_exp(x, d0, d1, r0, r1, exponent)</code></td>
+<td>As <code>scale_linear</code>, along a curve: 0.5 grows fast then
+slowly, 2 slowly then fast; null with a negative exponent at the
+domain's start</td>
+</tr>
+<tr>
+<td><code>to_string(x)</code></td>
+<td><code>x</code> as text</td>
+</tr>
+<tr>
+<td><code>to_int(x)</code>, <code>to_real(x)</code></td>
+<td><code>x</code> as a whole number (cut toward zero), as a decimal
+number; null if it isn't a number</td>
+</tr>
+<tr>
+<td><code>length(s)</code></td>
+<td>Number of characters</td>
+</tr>
+<tr>
+<td><code>upper(s)</code>, <code>lower(s)</code>,
+<code>trim(s)</code></td>
+<td>Upper case, lower case, without surrounding spaces</td>
+</tr>
+<tr>
+<td><code>substr(s, start[, length])</code></td>
+<td>Part of <code>s</code> from character <code>start</code> (1 is the
+first; negative counts from the end); a negative length leaves that many
+characters off the end</td>
+</tr>
+<tr>
+<td><code>left(s, n)</code>, <code>right(s, n)</code></td>
+<td>The first, last <code>n</code> characters</td>
+</tr>
+<tr>
+<td><code>replace(s, find, with)</code></td>
+<td>Every <code>find</code> in <code>s</code> replaced by
+<code>with</code></td>
+</tr>
+<tr>
+<td><code>concat(a, b, …)</code></td>
+<td>The values joined as text, nulls skipped</td>
+</tr>
+<tr>
+<td><code>color_rgb(r, g, b)</code>,
+<code>color_rgba(r, g, b, a)</code></td>
+<td>A colour as the text <code>'r,g,b'</code> or <code>'r,g,b,a'</code>,
+each channel 0–255</td>
+</tr>
+<tr>
+<td><code>area([unit])</code></td>
+<td>A polygon's area in <code>'m2'</code> (the default),
+<code>'km2'</code>, <code>'ha'</code>, <code>'ac'</code>,
+<code>'ft2'</code> or <code>'mi2'</code></td>
+</tr>
+<tr>
+<td><code>perimeter([unit])</code></td>
+<td>The length of a polygon's rings in <code>'m'</code> (the default),
+<code>'km'</code>, <code>'ft'</code> or <code>'mi'</code></td>
+</tr>
+<tr>
+<td><code>line_length([unit])</code></td>
+<td>A line's length, in the same units as <code>perimeter</code></td>
+</tr>
+</tbody>
+</table>
+<p>Areas and lengths are measured on the WGS 84 ellipsoid, as <a
+href="editing.html">Calculate Geometry</a> in the attribute table measures
+them, whatever the layer's coordinate system (with the same <a
+href="analysis.html#geoprocessing-tools">exception</a> for a ring winding
+around a pole; a ring with a full-turn edge, such as a globe-wide band,
+counts its whole parallels there too). On a feature with no geometry, or
+coordinates that aren't longitudes and latitudes, they are null.
+Measuring another kind of layer (<code>$area</code> on lines), or a unit
+that isn't one of those, is an error. An area expression is also refused
+if the layer contains a ring through both poles whose winding exceeds
+one whole surface. The error counts the affected rings and features; it
+does not store an impossible area or silently replace it with null.
+Perimeter expressions, ordinary polar caps and whole-world rectangles
+still work. Attribute rules check only the edited rows, so an unrelated
+ambiguous feature does not block a clean-row edit. Geometry edits that
+would invalidate a saved area filter, symbol or label expression are
+refused and rolled back.</p>
+<p>Saved display expressions are checked against the layer’s fields
+separately from current area values. When an opened project or refreshed
+layer contains an ambiguous area, the affected features’ area values are
+unavailable and a counted notice explains this; the expressions are
+retained and clean features still evaluate normally. Attribute-only
+edits can retain that existing geometry; new or changed geometry must
+pass the display check. Area constraints also guard archive restoration.
+An unrelated field deletion does not discard a valid area expression or
+rule, and source repair still checks its fields. Unique Values validates
+the rows kept by the definition query. Streamed display expressions
+report affected features once per installed window, with a count scoped
+to the decoded window. Interactive streamed area queries retain clean
+matches and report unavailable areas among decoded features, including
+rows their query omits. Full-resolution streamed exports still stop at
+the first ambiguous decoded chunk and state the scope of that count.</p>
+<p>Report filters are retained when a report is imported or fitted to
+another layer with the required fields. Building a report whose filter
+uses an ambiguous area returns a counted error instead of dropping the
+filter and listing every record.</p>
+<p>Live expression editors check fields and syntax while typing, so a
+retained area clause does not claim that clean features have lost their
+labels. <strong>Check</strong> and <strong>Apply</strong> still validate
+the data and report an ambiguous area.</p>
+<h2 id="limits">Limits</h2>
+<p>A number too large to represent (<code>1e999</code>) is an error. An
+expression is at most 10,000 characters and nests at most 64 levels:
+each parenthesis, function call, <code>NOT</code>, sign before something
+other than a number, <code>^</code> and <code>CASE</code> counts (a
+<code>CASE</code> two). One chain of <code>AND</code>, <code>OR</code>,
+<code>||</code>, <code>+</code>/<code>-</code> or
+<code>*</code>/<code>/</code>/<code>%</code>, and the arms of one
+<code>CASE</code>, take at most 256 terms; a function at most 32
+arguments; an <code>IN</code> list as many as fit. Text an expression
+makes is cut at 64 KiB, and a <code>LIKE</code> pattern longer than
+10,000 characters matches nothing. A <code>LIKE</code> that would take
+more than about 16 million steps to match (a very long text against a
+pattern of many <code>%</code>s) is unknown.</p>
+<h2 id="calculate-field">Calculate Field</h2>
+<p>Calculate Field fills an existing field; it does not create one. If
+the target field is missing, the error points to <strong>Add
+Field</strong> (<code>edit.addField</code>): create the field first,
+then calculate it.</p>
+<p>As the expression is typed, a list under the cursor suggests what can
+go there: the fields (quoted when their name needs it:
+<code>"Pop Est"</code>), the functions, the variables and the keywords
+that start with what's typed, each with its help beside (a function's
+signature, description and example; a field's type). Ctrl+Space opens it
+with nothing typed (on macOS, where Ctrl+Space may switch the input
+source, type the first letter instead). ↑/↓ move through it, Page Up and
+Page Down scroll a help longer than its box, Enter or Tab take the
+highlighted item (Enter doesn't calculate while the list is open) and
+Escape closes it. With a screen reader, each item the highlight moves to
+is read with a short form of its help. Inside a quoted field name
+(<code>"Pop</code>) only fields are suggested. Inside a text compared
+with a text, date or date-time field (<code>name = 'Pa</code>,
+<code>name LIKE '</code>, <code>name IN ('Lima', '</code>), the list
+suggests that field's values that start with what's typed, and the one
+taken is written with its quotes (<code>'Paris'</code>, a <code>'</code>
+in it doubled), over the closing quote. Where a value goes with nothing
+typed (<code>pop &gt; </code>, <code>name IN ('Lima', </code>),
+Ctrl+Space lists the field's values first, numbers as they are. No null,
+true or false is suggested (use <code>IS NULL</code>, <code>TRUE</code>,
+<code>FALSE</code>), nor a value longer than 100 characters, nor after
+<code>LIKE</code> a value with <code>%</code> or <code>_</code> (which
+would match others too), and at most 50 values show at a time: typing
+narrows them. The values are read from up to 10,000 of the layer's
+features, evenly spread, so a value few features hold may be missing; a
+streamed layer's come from the features read for the view. The value's
+help says so when it's either. A function taken from the list comes with
+its brackets, the cursor inside them (after them when it takes no
+arguments). While the list is open the expression isn't checked:
+<code>pop_</code>, with <code>pop_est</code> suggested, is a word still
+being chosen. It is checked once the list closes (an item taken, Escape,
+the cursor moved away, the box left, or nothing matching what's typed),
+and its error shown then if it's still invalid (<code>pop_x</code>: no
+field named 'pop_x'). Once it reads, a line under the box previews what
+the expression gives in the first three selected rows, or the first
+three rows when none is selected, as the chosen field holds it and the
+attribute table shows it, with what writing it loses:
+<code>Preview: 2 (fraction dropped) · &lt;Null&gt; (a division by zero) · 6</code>.
+Only those rows are evaluated, and nothing changes until
+<strong>Calculate</strong> is clicked. On a layer, each previewed row
+also runs the layer's calculation rules and checks (domains, allowed
+combinations of values, constraint rules) as Calculate would. A
+calculation rule that writes the chosen field overwrites Calculate's
+result, so the preview shows the rule's result, as the field holds it,
+with what writing that loses (the later of two rules wins; what
+Calculate's own result lost isn't shown then, though Calculate says it;
+a rule that no longer reads is skipped, as Calculate skips it and says
+so). A row the checks would refuse says so in Calculate's words:
+<code>Preview: 15 · 30 · 45 (refused: 45 isn't allowed in v (its domain))</code>.
+Calculate refuses the whole edit when any of its rows is refused, so
+rows the preview doesn't show can still refuse it. An area the edit
+reads that is ambiguous refuses it too, and the preview doesn't say so,
+even for a row it shows.</p>
+<p>A <code>(</code> typed closes itself, the cursor inside, unless text
+follows it or it's in a text or a field name; so does a <code>'</code>
+or <code>"</code> where a value can start (at the start, after a space,
+<code>(</code>, <code>,</code> or an operator). A <code>)</code> typed
+before a <code>)</code> steps over it, as does a quote typed before the
+one that ends its text or name, and Backspace in an empty
+<code>()</code>, <code>''</code> or <code>""</code> deletes both.
+Pasting adds nothing.</p>
+<p>Inside a function's brackets, its signature floats by the cursor
+while no list is open, with the argument being typed marked
+(<code>round(x[, places])</code>) and what the function gives. A list
+that opens hides it, and it comes back when the list closes; Escape with
+no list open closes it until the cursor leaves that call.</p>
+<p>The same list, signature and closing brackets help in the other
+one-line expression boxes: the <strong>By Expression</strong> boxes of a
+layer's symbol and of a label class, Unique Values'
+<strong>Expression</strong>, a report's <strong>Where</strong>, an
+attribute rule's expression and the ribbon's <strong>Display
+Filters</strong> box (Style › Drawing Effects). Apart from the rule's,
+which <strong>Add</strong> applies, and the display filter's, which
+<strong>Set Filter</strong> applies, those boxes apply what's written
+when they lose focus, and a click in the list keeps the focus, so a
+field taken from it isn't applied half written; while the list is open
+Escape closes it, not the box nor the Display Filters menu.</p>
+<p>Select By Attributes also has a <strong>Values</strong> menu beside
+the field buttons. It lists the distinct values of the field last
+clicked, or the one a value typed at the cursor would be compared with
+(<code>continent = </code> lists <code>continent</code>), in the same
+list. Choosing a value adds what the clause takes there, so it still
+reads: the comparison (<code>continent = 'Asia'</code>, the field in
+double quotes when its name needs them, a <code>'</code> in the value
+doubled) where none is open, or what follows a field button just clicked
+(<code>continent </code> becomes <code>continent = 'Asia'</code>); only
+the value after <code>=</code>, <code>&lt;&gt;</code>,
+<code>&lt;</code>, <code>&gt;</code>, <code>&lt;=</code>,
+<code>&gt;=</code>, <code>LIKE</code>, <code>ILIKE</code> (whatever is
+compared, <code>upper(name) = 'PARIS'</code> too), in a list
+(<code>IN ('Asia', 'Africa')</code>, closed for you) or after
+<code>BETWEEN</code> (which takes the value for both ends, to edit); a
+list of one after <code>IN</code>; and in place of a text begun and left
+open. When the field came from the cursor, the value goes where the
+cursor was and the rest of the clause is kept
+(<code>continent = ▮ AND pop_est &gt; 1</code>). After <code>LIKE</code>
+a value with a <code>%</code> or <code>_</code> isn't added, as the
+suggestions leave it out: it would match more than itself, and the box
+says to use <code>=</code>. Nor is a value that would take the clause
+past its longest length. The values are read as the suggestions' are,
+once when the list is opened and kept while it stays open, and the help
+says when they come from a sample of the layer or, for a streamed layer,
+from the features read for the view, and how many features have a value
+not listed (longer than 100 characters, with a line break or other
+control character, or a number too large to write in full). True and
+false are listed as <code>TRUE</code> and <code>FALSE</code>, and a
+value inside a bracket where one goes is the value alone
+(<code>continent = ('Asia')</code>), each bracket left open closed after
+it. A field with nothing to list (all null, or only values not listed)
+says so under the buttons.</p>
+<p>They help too in the clause boxes of several lines: Select By
+Attributes' <strong>Where</strong>, the Layer Properties
+<strong>Query</strong> tab and a label class's SQL query. There the list
+shows under the cursor's line and the signature over the line of its
+call. While the list is open, Enter takes its item rather than break the
+line or apply the clause, and Escape closes it, not the dialog. In the
+Query tab, Escape with the list or a signature shown closes that and
+keeps the clause typed; the next Escape drops the clause.</p>
+<p>A number goes into a number field as it is: a decimal field keeps
+every digit of <code>1 / 3</code> (a whole number past 2^53 becomes the
+nearest decimal, as a decimal field holds it). A whole-number field
+holds whole numbers, so a decimal result, or text written as one, loses
+its fraction toward zero (<code>2.7</code> is 2, <code>-2.7</code> is
+-2), and one past the 64-bit integer range, or not a number (NaN), is
+left empty. Calculate Field, and a calculation attribute rule on each
+edit it applies to, says how many results lost their fraction, how many
+were past the range and how many weren't numbers. Text that doesn't read
+as a number at all (<code>n/a</code>) is left empty too, for now without
+a notice. A number into a text field is written as RustGIS shows it, to
+six decimal places.</p>
+<p><strong>Compare codes with different spellings.</strong> With zoning
+codes in the <code>current</code> and <code>proposed</code> fields of
+the same parcel layer, add a <strong>Text</strong> field named
+<code>changed</code> and turn editing on. Use this expression in
+<strong>Calculate Field</strong> for <code>changed</code>.</p>
+<div class="sourceCode" id="cb3"><pre
+class="sourceCode sql"><code class="sourceCode sql"><span id="cb3-1"><a href="#cb3-1" aria-hidden="true" tabindex="-1"></a><span class="cf">CASE</span></span>
+<span id="cb3-2"><a href="#cb3-2" aria-hidden="true" tabindex="-1"></a>  <span class="cf">WHEN</span> <span class="kw">current</span> <span class="kw">IS</span> <span class="kw">NULL</span> <span class="kw">OR</span> proposed <span class="kw">IS</span> <span class="kw">NULL</span> <span class="cf">THEN</span> <span class="st">&#39;Unknown&#39;</span></span>
+<span id="cb3-3"><a href="#cb3-3" aria-hidden="true" tabindex="-1"></a>  <span class="cf">WHEN</span> <span class="kw">replace</span>(<span class="kw">current</span>, <span class="st">&#39;-&#39;</span>, <span class="st">&#39;&#39;</span>) <span class="op">=</span> <span class="kw">replace</span>(proposed, <span class="st">&#39;-&#39;</span>, <span class="st">&#39;&#39;</span>) <span class="cf">THEN</span> <span class="st">&#39;No&#39;</span></span>
+<span id="cb3-4"><a href="#cb3-4" aria-hidden="true" tabindex="-1"></a>  <span class="cf">ELSE</span> <span class="st">&#39;Yes&#39;</span></span>
+<span id="cb3-5"><a href="#cb3-5" aria-hidden="true" tabindex="-1"></a><span class="cf">END</span></span></code></pre></div>
+<p>Here <code>N-1</code> and <code>N1</code> both compare as
+<code>N1</code>, while <code>N-1</code> and <code>N2</code> give
+<code>Yes</code>. Strip hyphens only when they have no meaning in the
+coding schemes. Select <code>changed = 'Yes'</code> to find parcels with
+a different proposed code.</p>
+<p>Calculate Field also takes the forms its earlier calculator took: a
+field name with spaces written bare (<code>Pop Est * 2</code>) still
+works when the text isn't a valid expression, and on a layer with a
+field named <code>true</code>, <code>false</code> or <code>null</code>
+such forms keep reading it as the field (in other expressions, quote it:
+<code>"null"</code>). Text that starts and ends with a quote but holds
+more quotes now reads as an expression: <code>'it''s'</code> is
+<em>it's</em> and <code>'a' || 'b'</code> is <em>ab</em>, where both
+were taken as the text between the outer quotes.</p>
+</body>
+</html>
