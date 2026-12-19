@@ -556,6 +556,7 @@ Apply Style	应用样式
 Apply to layers	应用到图层
 Apply to the selected layer	应用于所选图层
 Apply…	应用…
+Approval: {c}	审图号：{c}
 Approve agents' actions without asking	无需询问即批准智能体的操作
 Approximate local-distance selection. The retained geographic prefilter can exclude features near the outline.	基于局部近似距离进行选择。保留的地理预筛选可能会排除轮廓附近的要素。
 Approximate · click centre or drag	近似 · 单击中心或拖动
