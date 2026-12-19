@@ -46,10 +46,9 @@ pub struct TableState {
     menu: Option<rowmenu::Opened>,
     /// The cell the arrow keys move and Enter edits.
     current: Option<cursor::Current>,
-    /// Where a Shift-click range starts: the row as it was shown when a plain click last landed on
-    /// it, in the view it was clicked in. A sort or a filter between two clicks keeps the anchor
-    /// where it was, and an anchor of another view is no anchor at all.
-    anchor: Option<(ViewKey, usize)>,
+    /// Where a Shift-click range starts: the feature a plain or Ctrl/Cmd click last landed on,
+    /// bound to its view and standalone table instance.
+    anchor: Option<Anchor>,
     /// The frame's cell keys, taken as it began ([`take_keys`]) for [`show`] to act on.
     keys: Vec<egui::Key>,
     /// Whether the next frame scrolls the current cell into view.
@@ -81,6 +80,57 @@ impl TableSelection {
     /// Whether these rows are still `table`'s, unchanged.
     fn fits(&self, table: &rustgis_engine::project::Table) -> bool {
         self.instance == table.instance_id() && self.source.ptr_eq(&table.dataset.features.allocation_key())
+    }
+}
+
+/// Where a Shift-click range starts: the feature a plain or Ctrl/Cmd click last landed on,
+/// bound to its view and standalone table instance. Follows the feature through sorts, filters
+/// and edits to other rows; cleared when its table is replaced or its feature is deleted.
+struct Anchor {
+    view: ViewKey,
+    /// Which standalone table it is of: another can take its id.
+    table_instance: Option<u64>,
+    /// The feature's id, so edits or deletions of other rows still find it and deleting it drops
+    /// the anchor.
+    fid: u64,
+    /// The feature's row in the dataset when last checked, with its allocation key so `ds` is
+    /// scanned only after a change to the rows.
+    row: usize,
+    source: Weak<rustgis_engine::data::Table>,
+}
+
+impl Anchor {
+    fn new(view: ViewKey, table_instance: Option<u64>, ds: &Dataset, row: usize) -> Option<Self> {
+        let fid = ds.features.row(row)?.id();
+        Some(Self { view, table_instance, fid, row, source: ds.features.allocation_key() })
+    }
+
+    /// Keeps up with `ds`. False when the view or standalone table instance changed, or the
+    /// anchored feature no longer exists in `ds`.
+    fn follow(&mut self, view: ViewKey, table_instance: Option<u64>, ds: &Dataset) -> bool {
+        if self.view != view || self.table_instance != table_instance {
+            return false;
+        }
+        let source = ds.features.allocation_key();
+        if !self.source.ptr_eq(&source) {
+            if ds.features.row(self.row).is_none_or(|r| r.id() != self.fid) {
+                let Some(row) = ds.features.rows().position(|r| r.id() == self.fid) else {
+                    return false;
+                };
+                self.row = row;
+            }
+            self.source = source;
+        }
+        self.row < ds.features.len()
+    }
+
+    /// The anchored row's place among the rows currently shown, or None when hidden by a filter
+    /// or Selected only.
+    fn place(&self, rows: Option<&[usize]>, row_count: usize) -> Option<usize> {
+        match rows {
+            None => (self.row < row_count).then_some(self.row),
+            Some(rows) => rows.iter().position(|&r| r == self.row),
+        }
     }
 }
 
@@ -405,6 +455,18 @@ pub(crate) fn prune_views(app: &mut RustGisApp) {
             || matches!(r.view, ViewKey::Table(id) if project.table(id).is_none_or(|t| Some(t.instance_id()) != r.table_instance))
     }) {
         app.table.renaming = None;
+    }
+    // The anchored row is gone, or its layer or standalone table was replaced.
+    if app.table.anchor.as_mut().is_some_and(|a| match a.view {
+        ViewKey::Layer(instance) => project
+            .maps
+            .iter()
+            .flat_map(|m| &m.layers)
+            .find(|l| l.instance_id() == instance)
+            .is_none_or(|l| !a.follow(a.view, None, &l.dataset)),
+        ViewKey::Table(id) => project.table(id).is_none_or(|t| !a.follow(a.view, Some(t.instance_id()), &t.dataset)),
+    }) {
+        app.table.anchor = None;
     }
 }
 
@@ -917,28 +979,35 @@ fn contents(app: &mut RustGisApp, ui: &mut Ui, keys: Vec<egui::Key>, layer_id: O
         }
     };
     // The range's start, as this frame began: a click this frame moves it for the next one.
-    let anchor = app.table.anchor.filter(|(seen, _)| *seen == key).map(|(_, at)| at);
+    if app.table.anchor.as_mut().is_some_and(|a| !a.follow(key, table_instance, ds)) {
+        app.table.anchor = None;
+    }
+    let anchor = app.table.anchor.as_ref();
     // A row is in the selection: a layer's isn't kept sorted, a standalone table's is.
     let is_selected = |row: &usize| if is_layer { selection.contains(row) } else { selection.binary_search(row).is_ok() };
     // What a click on the row shown at `shown` (`row` in the data) asks of the selection:
     // the rows to select, how, and the row it leaves as the range's anchor. Shift takes the
-    // anchor and every row shown between it and the click — a range over the rows on
-    // screen, so a sort or a filter keeps to what is seen, and it adds to what is selected
-    // (Shift never takes a row out; Ctrl and ⌘ toggle one).
-    let clicked_rows = |mods: egui::Modifiers, shown: usize, row: usize| -> (Vec<usize>, &'static str, Option<usize>) {
-        if let (true, Some(from)) = (mods.shift, anchor) {
+    // anchor and every row shown between it and the click (a range over the rows on screen,
+    // so a sort or a filter keeps to what is seen), and it adds to what is selected (Shift
+    // never takes a row out; Ctrl and Cmd toggle one).
+    let clicked_rows = |mods: egui::Modifiers, shown: usize, row: usize| -> (Vec<usize>, &'static str, Option<Anchor>) {
+        if mods.shift
+            && let Some(from) = anchor.and_then(|a| a.place(rows, row_count))
+        {
             let (lo, hi) = if from <= shown { (from, shown) } else { (shown, from) };
+            let hi = hi.min(row_count.saturating_sub(1));
             let picked: Vec<usize> = (lo..=hi).filter_map(|p| rows.map_or(Some(p), |rows| rows.get(p).copied())).collect();
             return (picked, "add", None);
         }
-        let mode = if mods.command { if is_selected(&row) { "remove" } else { "add" } } else { "new" };
-        // This row becomes the anchor: Ctrl or ⌘ too, so a Shift range that follows starts
+        // Shift without a shown anchor acts as a plain click, even when Ctrl/Cmd is also held.
+        let mode = if !mods.shift && mods.command { if is_selected(&row) { "remove" } else { "add" } } else { "new" };
+        // This row becomes the anchor: Ctrl or Cmd too, so a Shift range that follows starts
         // from the row last clicked rather than from an older one.
-        (vec![row], mode, Some(shown))
+        (vec![row], mode, Anchor::new(key, table_instance, ds, row))
     };
     // The place and field of the cell clicked.
     let mut pressed: Option<(usize, Option<usize>)> = None;
-    let mut clicked: Option<(Vec<usize>, &'static str, Option<usize>)> = None;
+    let mut clicked: Option<(Vec<usize>, &'static str, Option<Anchor>)> = None;
     let mut commits: Vec<(u64, usize, String, String)> = Vec::new();
     // Whether the cell being typed in was laid out (its row scrolled into view).
     let mut drawn = false;
@@ -1345,10 +1414,10 @@ fn contents(app: &mut RustGisApp, ui: &mut Ui, keys: Vec<egui::Key>, layer_id: O
         }
     }
     if let Some((rows, mode, anchor)) = clicked {
-        // A plain or a Ctrl/⌘ click moves the range's anchor; Shift keeps it, so a second
+        // A plain or a Ctrl/Cmd click moves the range's anchor; Shift keeps it, so a second
         // Shift-click extends from where the range started rather than from its far end.
-        if let Some(at) = anchor {
-            app.table.anchor = Some((key, at));
+        if let Some(a) = anchor {
+            app.table.anchor = Some(a);
         }
         match key {
             ViewKey::Layer(_) => {
@@ -1865,6 +1934,7 @@ mod tests {
         h.run_steps(2);
         let view = ViewKey::Layer(h.state().session.map().layer(id).unwrap().instance_id());
         let selected = |app: &RustGisApp| app.session.map().layer(id).unwrap().selection.clone();
+        let anchor_row = |app: &RustGisApp| app.table.anchor.as_ref().map(|a| (a.view, a.row));
 
         // No anchor yet: a Shift-click is a plain click.
         h.get_by_label("Pear").click_modifiers(egui::Modifiers::SHIFT);
@@ -1875,25 +1945,25 @@ mod tests {
         h.get_by_label("Banana").click();
         h.run_steps(3);
         assert_eq!(selected(h.state()), [3]);
-        assert_eq!(h.state().table.anchor, Some((view, 3)));
+        assert_eq!(anchor_row(h.state()), Some((view, 3)));
 
         // Shift-click Fig (row 5): the rows between are Cherry (4) and Fig.
         h.get_by_label("Fig").click_modifiers(egui::Modifiers::SHIFT);
         h.run_steps(3);
         assert_eq!(selected(h.state()), [3, 4, 5], "the anchor, the row clicked and the rows between");
-        assert_eq!(h.state().table.anchor, Some((view, 3)), "the anchor stays where the range started");
+        assert_eq!(anchor_row(h.state()), Some((view, 3)), "the anchor stays where the range started");
 
         // Shift-click Apple (row 1), the other way: the range runs from Banana again.
         h.get_by_label("Apple").click_modifiers(egui::Modifiers::SHIFT);
         h.run_steps(3);
         assert_eq!(selected(h.state()), [1, 2, 3, 4, 5]);
-        assert_eq!(h.state().table.anchor, Some((view, 3)), "not from Fig, where the last Shift-click was");
+        assert_eq!(anchor_row(h.state()), Some((view, 3)), "not from Fig, where the last Shift-click was");
 
         // Ctrl-click takes a row out, and moves the anchor to it (Pear, row 2).
         h.get_by_label("Pear").click_modifiers(egui::Modifiers::COMMAND);
         h.run_steps(3);
         assert_eq!(selected(h.state()), [1, 3, 4, 5], "Ctrl-click removes its row");
-        assert_eq!(h.state().table.anchor, Some((view, 2)));
+        assert_eq!(anchor_row(h.state()), Some((view, 2)));
 
         // Shift-click Mango (row 0): the range starts at Pear (2), where the Ctrl-click was, so Pear
         // is back in; started at Apple (1), it would stay out.
@@ -1903,18 +1973,93 @@ mod tests {
 
         // A plain click starts over. Sorted by name, the rows show as Apple, Banana, Cherry, Fig,
         // Mango, Pear (rows 1, 3, 4, 5, 0, 2): the rows between Cherry and Mango are Cherry, Fig and
-        // Mango (4, 5, 0), not the rows stored between them (0 to 4).
+        // Mango (4, 5, 0), not the rows stored between them (0 to 4). Even without re-clicking
+        // Cherry after sorting, the anchor follows Cherry to its displayed position.
         h.get_by_label("Cherry").click();
         h.run_steps(3);
         assert_eq!(selected(h.state()), [4]);
         h.state_mut().table.sort = Some((0, true));
         h.run_steps(3);
-        h.get_by_label("Cherry").click();
-        h.run_steps(3);
-        assert_eq!(h.state().table.anchor, Some((view, 2)), "the anchor is the row's place on screen");
+        assert_eq!(anchor_row(h.state()), Some((view, 4)), "the anchor stays on Cherry across the sort");
         h.get_by_label("Mango").click_modifiers(egui::Modifiers::SHIFT);
         h.run_steps(3);
         assert_eq!(selected(h.state()), [0, 4, 5], "after a sort, the range is the rows shown between the two clicks");
+
+        // When a filter hides the anchored row, Shift-click falls back to a plain click.
+        h.state_mut().table.filter = "a".into();
+        h.run_steps(3);
+        h.get_by_label("Pear").click_modifiers(egui::Modifiers::SHIFT);
+        h.run_steps(3);
+        assert_eq!(selected(h.state()), [2], "a Shift-click with a hidden anchor acts as a plain click");
+        assert_eq!(anchor_row(h.state()), Some((view, 2)));
+    }
+
+    /// Deleting the anchored row clears the Shift-click anchor, and Ctrl/Cmd+Shift-clicking an
+    /// already-selected row with no anchor acts as a plain click rather than toggling it off.
+    #[test]
+    fn shift_click_anchor_clears_on_delete_and_cmd_shift_fallback() {
+        use egui::Modifiers;
+        let (mut app, id) = places();
+        app.session.table_layer = Some(id);
+        let mut h = egui_kittest::Harness::builder().with_size(vec2(1400.0, 1000.0)).build_ui_state(
+            |ui, app: &mut RustGisApp| {
+                app.logic(&ui.ctx().clone());
+                show(app, ui);
+            },
+            app,
+        );
+        h.run_steps(2);
+        let selected = |app: &RustGisApp| app.session.map().layer(id).unwrap().selection.clone();
+
+        // Pre-select row 0 without setting an anchor, then Ctrl/Cmd+Shift-click it:
+        // Shift without an anchor must act as a plain click ("new"), not toggle it off.
+        h.state_mut().run("select.rows", json!({"layer": id, "rows": [0], "mode": "new"})).unwrap();
+        h.run_steps(2);
+        assert!(h.state().table.anchor.is_none());
+        let first_name = h.state().session.map().layer(id).unwrap().dataset.value(0, 0).to_string();
+        h.get_by_label(&first_name).click_modifiers(Modifiers::SHIFT | Modifiers::COMMAND);
+        h.run_steps(3);
+        assert_eq!(selected(h.state()), [0], "Ctrl/Cmd+Shift with no anchor selects the clicked row");
+
+        // Deleting the anchored row invalidates the anchor so the next Shift-click picks only
+        // the clicked row.
+        let last_row = h.state().session.map().layer(id).unwrap().dataset.features.len() - 1;
+        let last_name = h.state().session.map().layer(id).unwrap().dataset.value(last_row, 0).to_string();
+        h.get_by_label(&last_name).click();
+        h.run_steps(3);
+        assert!(h.state().table.anchor.is_some());
+        h.state_mut().run("edit.enable", json!({"on": true})).unwrap();
+        h.state_mut().run("edit.delete", serde_json::Value::Null).unwrap();
+        h.run_steps(3);
+        assert!(h.state().table.anchor.is_none(), "deleting the anchored row clears the anchor");
+        h.get_by_label(&first_name).click_modifiers(Modifiers::SHIFT);
+        h.run_steps(3);
+        assert_eq!(selected(h.state()), [0], "Shift-click after deleting anchor acts as a plain click");
+    }
+
+    /// Replacing an open standalone table under the same id clears the Shift-click anchor so
+    /// the next Shift-click selects only the clicked row instead of a stale range.
+    #[test]
+    fn replacing_a_standalone_table_clears_its_shift_click_anchor() {
+        use egui::Modifiers;
+        let (mut app, _id) = places();
+        let added = app.run("layer.addDataText", json!({"fileName": "sites.csv", "text": "Name\nEcho\nFoxtrot\nGolf\nHotel\n"})).unwrap();
+        let table = added["id"].as_u64().and_then(|t| u32::try_from(t).ok()).unwrap();
+        app.session.table_layer = None;
+        app.session.table_standalone = Some(table);
+        let mut h = window(app);
+
+        h.get_by_label("Echo").click();
+        h.run_steps(3);
+        assert!(h.state().table.anchor.is_some());
+        let data = h.state().session.project.table(table).unwrap().dataset.clone();
+        assert_eq!(h.state_mut().session.project.put_table(data), table);
+        h.run_steps(3);
+        assert!(h.state().table.anchor.is_none(), "replacing a standalone table clears its anchor");
+        h.get_by_label("Hotel").click_modifiers(Modifiers::SHIFT);
+        h.run_steps(3);
+        let tb_selected = crate::table::shown_table_selection(h.state()).map(|(_, rows)| rows.to_vec()).unwrap_or_default();
+        assert_eq!(tb_selected, [3], "Shift-click in a replaced table selects only the clicked row");
     }
 
     /// A Shift-click ranges over the rows shown in a standalone table too, from the row last
@@ -1935,7 +2080,11 @@ mod tests {
         h.get_by_label("Hotel").click_modifiers(Modifiers::SHIFT);
         h.run_steps(3);
         assert_eq!(selected(&h), [1, 2, 3], "the rows shown from Foxtrot to Hotel");
-        assert_eq!(h.state().table.anchor, Some((ViewKey::Table(table), 1)), "the anchor stays where the range started");
+        assert_eq!(
+            h.state().table.anchor.as_ref().map(|a| (a.view, a.row)),
+            Some((ViewKey::Table(table), 1)),
+            "the anchor stays where the range started"
+        );
         let depth = h.state().session.undo_depth();
         h.get_by_label("Echo").click_modifiers(Modifiers::SHIFT);
         h.run_steps(3);
