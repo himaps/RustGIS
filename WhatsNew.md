@@ -9,6 +9,23 @@
 
 ---
 
+## v0.11.0-fork3（2026-12-19）
+
+### 地图右下角「审图号」中文标注
+
+中文界面下地图右下角 credit 行的前缀从英文回退 `Approval:` 改为法定标注 `审图号：`
+（读作 `审图号：GS(2026)4921号 · 自然资源部标准地图服务系统`），英文界面保持 `Approval:`。
+一行中文目录（`zh.tsv`）改动；关闭「中国标准地图」组时该行整条消失，行为不变。
+
+### Web 包：页面品牌 PandaGIS、描述性文字中文
+
+- `index.html`：apple 应用标题、加载文案、"需要 Web 服务器"提示、更新提示等品牌位
+  全部 RustGIS → PandaGIS，描述性文字译为中文（`lang="zh-CN"`）；不再指向上游的
+  web.rustgis.app 在线服务与自托管文档链接（本发行版无对应在线服务）。
+- `manifest.webmanifest`（PWA 安装信息）：description 译为中文、`lang` 改 zh-CN
+  （name / short_name 原本已是 PandaGIS）。
+- `oauth-callback.html`（ArcGIS 登录中转页）：标题、正文品牌替换并译中。
+
 ## v0.11.0-fork2（2026-12-19）
 
 ### 麒麟：景嘉微 JM9 系显卡（JM9100M / mwv207）启动卡屏适配（待物理机验证）
