@@ -1,5 +1,5 @@
 <!DOCTYPE html>
-<html lang="en">
+<html lang="zh-CN">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, user-scalable=no, viewport-fit=cover">
@@ -19,7 +19,7 @@
   <meta name="apple-mobile-web-app-capable" content="yes">
   <meta name="mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-status-bar-style" content="default">
-  <meta name="apple-mobile-web-app-title" content="RustGIS">
+  <meta name="apple-mobile-web-app-title" content="PandaGIS">
   <link data-trunk rel="rust" data-bin="rustgis-web" data-cargo-profile="web" data-wasm-opt="z" data-weak-refs />
   <style>
     html, body { margin: 0; padding: 0; width: 100%; height: 100%; overflow: hidden; background: #e4e8ee; }
@@ -47,17 +47,17 @@
 </head>
 <body>
   <canvas id="rustgis_canvas"></canvas>
-  <div id="rustgis_loading"><img src="icons/logo.png" alt=""><div>Loading RustGIS&hellip;</div></div>
+  <div id="rustgis_loading"><img src="icons/logo.png" alt=""><div>正在加载 PandaGIS&hellip;</div></div>
   <div id="rustgis_local" role="alert" hidden><div>
-    <h1>RustGIS needs a web server</h1>
-    <p>Browsers do not let a page opened as a local file start the app. In this folder, run:</p>
+    <h1>PandaGIS 需要一个 Web 服务器</h1>
+    <p>浏览器不允许从本地文件页启动应用。请在本目录运行：</p>
     <code>python3 -m http.server 8080</code>
-    <p>Then open <a href="http://localhost:8080/">http://localhost:8080/</a>. Or use RustGIS at <a href="https://web.rustgis.app">web.rustgis.app</a>; there is <a href="https://rustgis.app/installation/#self-host-the-static-build">more on self-hosting</a> in the documentation.</p>
+    <p>然后用浏览器打开 <a href="http://localhost:8080/">http://localhost:8080/</a>。</p>
   </div></div>
   <div id="rustgis_update" role="status" hidden>
-    <span>A new version of RustGIS is available.</span>
-    <button type="button" class="reload">Reload</button>
-    <button type="button" class="dismiss" aria-label="Dismiss">&times;</button>
+    <span>PandaGIS 有新版本可用。</span>
+    <button type="button" class="reload">重新加载</button>
+    <button type="button" class="dismiss" aria-label="关闭">&times;</button>
   </div>
   <script>
     // Browsers block the app's module and WebAssembly from file:// pages, which would leave the
