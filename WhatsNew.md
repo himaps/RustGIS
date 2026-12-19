@@ -9,6 +9,26 @@
 
 ---
 
+## v0.11.0-fork2（2026-12-19）
+
+### 麒麟：景嘉微 JM9 系显卡（JM9100M / mwv207）启动卡屏适配（待物理机验证）
+
+物理机显卡为景嘉微 JM9100M（内核模块 `jmgpu`，驱动包 `mwv207`）：其自带 GLVND EGL
+（`/usr/share/glvnd/egl_vendor.d/10_mwv207.json`，排在 Mesa 之前）正是 wgpu GL 后端走的那条链，
+在这张卡上呈现链首帧后冻结、表现为打开即卡屏；而 `LIBGL_ALWAYS_SOFTWARE` 是 Mesa 的开关，
+厂商库不读它，所以 JM72 系（mwv206）的旧标记在这张卡上不生效。
+
+- **安装器（postinst）**：检测到 `/dev/jmgpu` 或 `jmgpu` / `mwv207` 内核模块时，写
+  `/etc/rustgis/gpu-env`（把 GLX / EGL vendor 指回 Mesa、选定 GL 后端、开 Mesa 软渲染；
+  `50_mesa.json` 缺失时打印警示）；旧的 mwv206 标记逻辑不变，两套并存。
+- **程序（apps/rustgis）**：启动早期的 `apply_gpu_env()`（原 `restart_on_software_render_for_mwv206`
+  的推广）读 `/etc/rustgis/gpu-env` 与旧标记，带变量 re-exec 一次；`RUSTGIS_GPU_ENV_APPLIED`
+  防循环，用户已设的同名变量不覆盖。
+- **卸载（postrm）**：一并删除 `/etc/rustgis/gpu-env` 与旧标记。
+- 物理机现场止血（免重装）与验收矩阵见源码仓 `design/景嘉威JM9100M显卡适配/`（不随包发行）：
+  现有 deb 可把 `rustgis-start.sh` 放到 `/usr/local/bin` 并改 `.desktop` 的 Exec 临时生效。
+  删除 `/etc/rustgis/gpu-env` 即回到硬件渲染。
+
 ## v0.11.0-fork1（2026-12-14）
 
 ### 同步上游 0.10.0 与 0.11.0
