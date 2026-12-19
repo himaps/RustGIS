@@ -83,45 +83,32 @@ impl TableSelection {
     }
 }
 
-/// Where a Shift-click range starts: the feature a plain or Ctrl/Cmd click last landed on,
-/// bound to its view and standalone table instance. Follows the feature through sorts, filters
-/// and edits to other rows; cleared when its table is replaced or its feature is deleted.
+/// Where a Shift-click range starts: the row a plain or Ctrl/Cmd click last landed on, bound to
+/// its view, standalone table instance, and row allocation (`source`). Any change to the rows
+/// (delete, add, edit, or table replacement) clears the anchor, as [`TableSelection`] does, while
+/// sorts and filters keep it following the row on screen.
 struct Anchor {
     view: ViewKey,
     /// Which standalone table it is of: another can take its id.
     table_instance: Option<u64>,
-    /// The feature's id, so edits or deletions of other rows still find it and deleting it drops
-    /// the anchor.
-    fid: u64,
-    /// The feature's row in the dataset when last checked, with its allocation key so `ds` is
-    /// scanned only after a change to the rows.
+    /// The row's index in the dataset.
     row: usize,
+    /// The rows it was picked in: a weak key that stops matching after any change to them without
+    /// keeping the old rows alive.
     source: Weak<rustgis_engine::data::Table>,
 }
 
 impl Anchor {
     fn new(view: ViewKey, table_instance: Option<u64>, ds: &Dataset, row: usize) -> Option<Self> {
-        let fid = ds.features.row(row)?.id();
-        Some(Self { view, table_instance, fid, row, source: ds.features.allocation_key() })
+        (row < ds.features.len()).then(|| Self { view, table_instance, row, source: ds.features.allocation_key() })
     }
 
-    /// Keeps up with `ds`. False when the view or standalone table instance changed, or the
-    /// anchored feature no longer exists in `ds`.
-    fn follow(&mut self, view: ViewKey, table_instance: Option<u64>, ds: &Dataset) -> bool {
-        if self.view != view || self.table_instance != table_instance {
-            return false;
-        }
-        let source = ds.features.allocation_key();
-        if !self.source.ptr_eq(&source) {
-            if ds.features.row(self.row).is_none_or(|r| r.id() != self.fid) {
-                let Some(row) = ds.features.rows().position(|r| r.id() == self.fid) else {
-                    return false;
-                };
-                self.row = row;
-            }
-            self.source = source;
-        }
-        self.row < ds.features.len()
+    /// Whether the anchor still belongs to `view`, `table_instance`, and the exact rows of `ds`.
+    fn fits(&self, view: ViewKey, table_instance: Option<u64>, ds: &Dataset) -> bool {
+        self.view == view
+            && self.table_instance == table_instance
+            && self.source.ptr_eq(&ds.features.allocation_key())
+            && self.row < ds.features.len()
     }
 
     /// The anchored row's place among the rows currently shown, or None when hidden by a filter
@@ -456,15 +443,15 @@ pub(crate) fn prune_views(app: &mut RustGisApp) {
     }) {
         app.table.renaming = None;
     }
-    // The anchored row is gone, or its layer or standalone table was replaced.
-    if app.table.anchor.as_mut().is_some_and(|a| match a.view {
+    // The anchored rows changed, or their layer or standalone table was replaced.
+    if app.table.anchor.as_ref().is_some_and(|a| match a.view {
         ViewKey::Layer(instance) => project
             .maps
             .iter()
             .flat_map(|m| &m.layers)
             .find(|l| l.instance_id() == instance)
-            .is_none_or(|l| !a.follow(a.view, None, &l.dataset)),
-        ViewKey::Table(id) => project.table(id).is_none_or(|t| !a.follow(a.view, Some(t.instance_id()), &t.dataset)),
+            .is_none_or(|l| !a.fits(a.view, None, &l.dataset)),
+        ViewKey::Table(id) => project.table(id).is_none_or(|t| !a.fits(a.view, Some(t.instance_id()), &t.dataset)),
     }) {
         app.table.anchor = None;
     }
@@ -979,7 +966,7 @@ fn contents(app: &mut RustGisApp, ui: &mut Ui, keys: Vec<egui::Key>, layer_id: O
         }
     };
     // The range's start, as this frame began: a click this frame moves it for the next one.
-    if app.table.anchor.as_mut().is_some_and(|a| !a.follow(key, table_instance, ds)) {
+    if app.table.anchor.as_ref().is_some_and(|a| !a.fits(key, table_instance, ds)) {
         app.table.anchor = None;
     }
     let anchor = app.table.anchor.as_ref();
@@ -2035,6 +2022,34 @@ mod tests {
         h.get_by_label(&first_name).click_modifiers(Modifiers::SHIFT);
         h.run_steps(3);
         assert_eq!(selected(h.state()), [0], "Shift-click after deleting anchor acts as a plain click");
+
+        // Deleting the anchored last row and adding a new row before the next UI frame reuses the
+        // deleted feature's id, yet the row allocation changes so the anchor must still clear.
+        let last_row = h.state().session.map().layer(id).unwrap().dataset.features.len() - 1;
+        let last_fid = h.state().session.map().layer(id).unwrap().dataset.features.row(last_row).unwrap().id();
+        let last_name = h.state().session.map().layer(id).unwrap().dataset.value(last_row, 0).to_string();
+        h.get_by_label(&last_name).click();
+        h.run_steps(3);
+        assert!(h.state().table.anchor.is_some());
+        h.state_mut().session.run("edit.delete", &serde_json::Value::Null).unwrap();
+        h.state_mut()
+            .session
+            .run(
+                "edit.addFeature",
+                &json!({
+                    "layer": id,
+                    "geometry": {"type": "Point", "coordinates": [99.0, 0.0]},
+                    "attributes": {"Name": "Replacement"},
+                }),
+            )
+            .unwrap();
+        let reused_fid = h.state().session.map().layer(id).unwrap().dataset.features.row(last_row).unwrap().id();
+        assert_eq!(reused_fid, last_fid, "the replacement feature reused the deleted row's id");
+        h.run_steps(3);
+        assert!(h.state().table.anchor.is_none(), "delete + add reusing the same fid clears the anchor");
+        h.get_by_label(&first_name).click_modifiers(Modifiers::SHIFT);
+        h.run_steps(3);
+        assert_eq!(selected(h.state()), [0], "Shift-click after delete + add acts as a plain click");
     }
 
     /// Replacing an open standalone table under the same id clears the Shift-click anchor so
