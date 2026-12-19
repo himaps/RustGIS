@@ -892,20 +892,61 @@ fn unified_titlebar() -> bool {
     std::env::var("RUSTGIS_UNIFIED_TITLEBAR").map(|v| v != "0").unwrap_or(true)
 }
 
-/// A Jingjiwei mwv206 (JM72 series) has no Vulkan and its GL presentation freezes after the
-/// first frame under wgpu; the installer leaves a marker on such machines and the run restarts
-/// itself once with Mesa's software rendering, which draws correctly (the marker check keeps the
-/// re-exec from looping). design/景嘉威7201显卡适配/ has the analysis.
+/// 图形环境的重启：景嘉微两代卡（JM72 系 mwv206、JM9 系 JM9100M/mwv207）的 GL 呈现链在
+/// wgpu 下都会首帧后冻结。安装器按卡型留下环境文件或标记，这里读出来换一套 GL 栈重跑一次
+/// （靠 `RUSTGIS_GPU_ENV_APPLIED` 防循环；用户已设同名变量时以用户为准）。
+/// design/景嘉威7201显卡适配/ 与 design/景嘉威JM9100M显卡适配/ 有各自的分析。
+///
+/// 两个来源：
+/// - `/etc/rustgis/gpu-env`：`KEY=VALUE` 行，安装器按卡型写入。景嘉微 JM9 系（JM9100M，
+///   mwv207/jmgpu）走这条：`LIBGL_ALWAYS_SOFTWARE` 是 Mesa 的开关，厂商 EGL 根本不读它，
+///   所以必须用 `__EGL_VENDOR_LIBRARY_FILENAMES` 把 EGL vendor 指名到 Mesa 的
+///   `50_mesa.json`，软渲染那一路才真正生效；
+/// - `/etc/rustgis/gpu-env-mwv206`：景嘉微 JM72 系（mwv206）的老标记，
+///   等价于一行 `LIBGL_ALWAYS_SOFTWARE=1`，保留兼容。
 #[cfg(target_os = "linux")]
-fn restart_on_software_render_for_mwv206() {
-    const MARKER: &str = "/etc/rustgis/gpu-env-mwv206";
-    if !std::path::Path::new(MARKER).exists() || std::env::var_os("LIBGL_ALWAYS_SOFTWARE").is_some() {
+fn apply_gpu_env() {
+    const APPLIED: &str = "RUSTGIS_GPU_ENV_APPLIED";
+    const ENV_FILE: &str = "/etc/rustgis/gpu-env";
+    const LEGACY_MARKER: &str = "/etc/rustgis/gpu-env-mwv206";
+
+    if std::env::var_os(APPLIED).is_some() {
         return;
     }
+    let legacy = std::path::Path::new(LEGACY_MARKER).exists();
+    let file = std::fs::read_to_string(ENV_FILE).ok();
+    if !legacy && file.is_none() {
+        return;
+    }
+
+    let mut pairs: Vec<(String, String)> = Vec::new();
+    if legacy && std::env::var_os("LIBGL_ALWAYS_SOFTWARE").is_none() {
+        pairs.push(("LIBGL_ALWAYS_SOFTWARE".to_string(), "1".to_string()));
+    }
+    for line in file.as_deref().unwrap_or("").lines() {
+        let line = line.trim();
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        let Some((key, value)) = line.split_once('=') else { continue };
+        let (key, value) = (key.trim(), value.trim());
+        if key.is_empty() || std::env::var_os(key).is_some() {
+            continue;
+        }
+        pairs.push((key.to_string(), value.to_string()));
+    }
+    if pairs.is_empty() {
+        return;
+    }
+
     use std::os::unix::process::CommandExt;
     let exe = std::env::current_exe().unwrap_or_else(|_| std::path::PathBuf::from("rustgis"));
-    let err = std::process::Command::new("/usr/bin/env").arg("LIBGL_ALWAYS_SOFTWARE=1").arg(exe).args(std::env::args_os().skip(1)).exec();
-    eprintln!("rustgis: 软渲染重启失败 ({err})；继续以硬件路径运行（景嘉微显卡可能首帧后冻结）");
+    let mut cmd = std::process::Command::new("/usr/bin/env");
+    for (key, value) in &pairs {
+        cmd.arg(format!("{key}={value}"));
+    }
+    let err = cmd.arg(format!("{APPLIED}=1")).arg(exe).args(std::env::args_os().skip(1)).exec();
+    eprintln!("rustgis: 图形环境重启失败 ({err})；继续以现有环境运行（景嘉微显卡可能首帧后冻结）");
 }
 
 /// The log on standard error, when `RUSTGIS_LOG` asks for it. The desktop installs no logger
@@ -972,7 +1013,7 @@ fn main() -> eframe::Result {
     // must happen before any EGL/GPU initialization, the gate's window included — it is the first
     // wgpu instance in the process, and its card would freeze it the same — which is why it re-execs.
     #[cfg(target_os = "linux")]
-    restart_on_software_render_for_mwv206();
+    apply_gpu_env();
     // The offline gate, before anything a window could load (the spec's §9): an open trial or
     // an activation lets on; otherwise the gate window waits for 先试用 or the code, and a
     // closed gate quits the app.

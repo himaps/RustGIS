@@ -42,6 +42,29 @@ if command -v lsmod >/dev/null 2>&1 && lsmod 2>/dev/null | grep -q mwv206; then
   : > /etc/rustgis/gpu-env-mwv206
 fi
 
+# 景嘉微 JM9 系（JM9100M，mwv207 / 内核模块 jmgpu）是另一套驱动：厂商自带 GLVND EGL
+# （/usr/share/glvnd/egl_vendor.d/10_mwv207.json，优先级在 Mesa 之前），wgpu 的 GL 后端
+# 正是经 EGL 建上下文与交换链，于是首帧之后卡在厂商的呈现链上，表现为打开即卡屏。
+# LIBGL_ALWAYS_SOFTWARE 是 Mesa 的开关，够不到厂商 EGL，mwv206 那套标记在这里无效；
+# 必须把 EGL vendor 指名回 Mesa，软渲染那一路才生效。写 /etc/rustgis/gpu-env，
+# 由应用启动时的 apply_gpu_env() 读取并 re-exec（apps/rustgis/src/main.rs）。
+# 删掉该文件即可回到硬件渲染。
+if [ -e /dev/jmgpu ] || { command -v lsmod >/dev/null 2>&1 && lsmod 2>/dev/null | grep -qE '^(jmgpu|mwv207)'; }; then
+  mkdir -p /etc/rustgis
+  MESA_EGL=/usr/share/glvnd/egl_vendor.d/50_mesa.json
+  {
+    echo "# 由 rustgis 的 postinst 写入（检测到景嘉微 JM9 系 / jmgpu）。删掉本文件即回到硬件渲染。"
+    echo "LIBGL_ALWAYS_SOFTWARE=1"
+    echo "__GLX_VENDOR_LIBRARY_NAME=mesa"
+    echo "WGPU_BACKEND=gl"
+    if [ -f "$MESA_EGL" ]; then
+      echo "__EGL_VENDOR_LIBRARY_FILENAMES=$MESA_EGL"
+    else
+      echo "# 未找到 $MESA_EGL：EGL 仍会先拉到厂商 vendor，软渲染可能不生效" >&2
+    fi
+  } > /etc/rustgis/gpu-env
+fi
+
 # dpkg 全程持锁：延迟 10 秒在锁外补装缺失依赖；结果: journalctl -u rustgis-deps
 # systemd-run 不可用（无 systemd / 容器 / 单元名占用）时回退为打印手动命令。
 if command -v systemd-run >/dev/null 2>&1; then
