@@ -1,9 +1,9 @@
 //! The offline activation gate, run before the main window is created (the spec's §9 and §10).
 //!
-//! An open trial or an activation lets the app start; everything else — an un-started trial, a
-//! finished one, a rolled-back clock, a machine identifier this system can't read — only opens
-//! through 先试用 or an activation code. There is deliberately no read-only or export way in
-//! (spec §6, §10): closing the gate window quits the app.
+//! An activation — the code entered here, or a license file imported from disk — lets the app
+//! start; everything else, including a trial an older build left on file — only opens through
+//! the activation. There is no trial in this distribution and no read-only way in (spec §6,
+//! §10): closing the gate window quits the app.
 //!
 //! The window follows the design prototype (`design/注册与激活设计/RustGIS 离线激活 —— 界面设计
 //! 原型.html`): a 600 px card centred on the dark base, never stretched by a maximized window;
@@ -48,8 +48,6 @@ const FAINT: egui::Color32 = egui::Color32::from_rgb(0x5E, 0x73, 0x70);
 const GOOD: egui::Color32 = egui::Color32::from_rgb(0x4F, 0xBF, 0x8B);
 /// Error (`--red`).
 const BAD: egui::Color32 = egui::Color32::from_rgb(0xE2, 0x58, 0x5E);
-/// The gold trial date inside the footer meta (`#C39A55`).
-const META_DATE: egui::Color32 = egui::Color32::from_rgb(0xC3, 0x9A, 0x55);
 /// A chip's near-black fill (the prototype's `rgba(11,27,29,.72)`).
 fn chip_fill() -> egui::Color32 {
     egui::Color32::from_rgba_unmultiplied(0x0B, 0x1B, 0x1D, 184)
@@ -77,8 +75,6 @@ const GHOST_TEXT: egui::Color32 = egui::Color32::from_rgb(0xC6, 0xD3, 0xCF);
 
 /// The card's fixed width: a maximized window centres it, never stretches it.
 const CARD_W: f32 = 600.0;
-/// The trial's allowance, said in three places.
-const TRIAL: &str = "14";
 
 /// The graphics configuration every window of the process opens with, the gate's window and the
 /// main one alike, so the backends are decided once (`backends`, in main) and no window can fall
@@ -100,9 +96,9 @@ pub fn graphics(rs: &eframe::egui_wgpu::RenderState) -> String {
     format!("{:?} adapter {} ({:?}), driver {} {}", info.backend, info.name, info.device_type, info.driver, info.driver_info)
 }
 
-/// Show the gate when the license does not allow the app to open, waiting for 先试用 or a
-/// successful activation. Returns once the app may open; a closed gate window (no 先试用, no
-/// activation) has already quit the process.
+/// Show the gate when the license does not allow the app to open, waiting for a successful
+/// activation. Returns once the app may open; a closed gate window (no activation, no import)
+/// has already quit the process.
 ///
 /// `gpu` is the graphics backends the process opens with, the main window's too: this window is
 /// the process's first wgpu instance ([`wgpu_configuration`]).
@@ -224,17 +220,6 @@ impl GateApp {
     fn activate(&mut self, ctx: &egui::Context) {
         match activation::verify(&self.input) {
             Ok(_) => {
-                self.done = true;
-                ctx.send_viewport_cmd(egui::ViewportCommand::Close);
-            }
-            Err(e) => self.live = Live::Fail(error_text(&e)),
-        }
-    }
-
-    /// The 先试用 button: start the 14-day trial and let the app open.
-    fn trial(&mut self, ctx: &egui::Context) {
-        match activation::begin_trial() {
-            Ok(()) => {
                 self.done = true;
                 ctx.send_viewport_cmd(egui::ViewportCommand::Close);
             }
@@ -379,58 +364,17 @@ impl GateApp {
         });
     }
 
-    /// The header: the shield brand mark, the title over its tagline, the trial pill.
+    /// The header: the shield brand mark and the title.
     fn card_head(&mut self, ui: &mut egui::Ui) {
-        // Measure the title before the row opens: `set_width` would inflate `min_rect` and
-        // the gap after the title would compute to zero.
         let title = tl!("Activate RustGIS").to_string();
-        let title_w = ui.painter().layout_no_wrap(title.clone(), egui::FontId::proportional(17.0), TEXT).size().x;
-        let pill = self.pill_text();
-        let pill_w = 11.0 + 5.0 + 7.0 + ui.painter().layout_no_wrap(pill.clone(), egui::FontId::proportional(11.5), TEXT).size().x + 11.0;
-        let gap = (CARD_W - 24.0 - 38.0 - 13.0 - title_w - pill_w - 24.0).max(0.0);
         ui.horizontal(|ui| {
             ui.set_width(CARD_W);
             ui.add_space(24.0);
             brand_mark(ui);
             ui.add_space(13.0);
             ui.label(egui::RichText::new(title).size(17.0).strong().color(TEXT));
-            ui.add_space(gap);
-            self.trial_pill(ui);
             ui.add_space(24.0);
         });
-    }
-
-    /// The pill's text for the current trial phase (the head measures it before drawing).
-    fn pill_text(&self) -> String {
-        match &self.status {
-            activation::Status::Trial { left_days, not_started: false, .. } => {
-                i18n::fmt("In trial: {n} days left", &[("n", &left_days.to_string())])
-            }
-            _ => i18n::fmt("A {n}-day free trial is available", &[("n", TRIAL)]),
-        }
-    }
-
-    /// The trial status pill beside the title: grey 可免费试用, gold 试用中 while it runs.
-    fn trial_pill(&mut self, ui: &mut egui::Ui) {
-        let (color, line, fill, text) = match &self.status {
-            activation::Status::Trial { left_days, not_started: false, .. } => {
-                let label = i18n::fmt("In trial: {n} days left", &[("n", &left_days.to_string())]);
-                (GOLD, gold_line(), gold_dim(), label)
-            }
-            _ => {
-                let label = i18n::fmt("A {n}-day free trial is available", &[("n", TRIAL)]);
-                (egui::Color32::from_rgb(0x9D, 0xB0, 0xAC), line_soft(), egui::Color32::from_white_alpha(10), label)
-            }
-        };
-        let galley = ui.painter().layout_no_wrap(text, egui::FontId::proportional(11.5), color);
-        let width = 11.0 + 5.0 + 7.0 + galley.size().x + 11.0;
-        let (rect, _) = ui.allocate_exact_size(egui::vec2(width, 26.0), egui::Sense::hover());
-        let painter = ui.painter();
-        painter.rect_filled(rect, 13.0, fill);
-        painter.rect_stroke(rect, 13.0, egui::Stroke::new(1.0, line), egui::StrokeKind::Inside);
-        let middle = rect.center().y;
-        painter.circle_filled(egui::pos2(rect.left() + 11.0 + 2.5, middle), 2.5, color);
-        painter.galley(egui::pos2(rect.left() + 11.0 + 12.0, middle - galley.size().y / 2.0), galley, color);
     }
 
     /// The body's two columns: the machine code as word chips, the activation entry beside it.
@@ -571,27 +515,13 @@ impl GateApp {
     /// The two buttons in one centred row: 试用 14 天 beside 激活, both 150×40. 激活 is
     /// disabled while the box is empty or the machine is unreadable; while the trial runs, its
     /// left neighbour shows the countdown and cannot be clicked again.
+    /// The one centred 激活 button: it is disabled while the box is empty or the machine is
+    /// unreadable. There is no trial in this distribution — the app opens only on activation.
     fn card_actions(&mut self, ui: &mut egui::Ui) {
         let unusable = self.machine_code.is_err();
         let enabled = !unusable && !self.input.trim().is_empty();
-        let trying = matches!(
-            &self.status,
-            activation::Status::Trial { left_days, not_started: false, .. } if *left_days > 0
-        );
         ui.horizontal(|ui| {
-            ui.add_space((CARD_W - (150.0 * 2.0 + 12.0)) / 2.0);
-            if trying {
-                let label = match &self.status {
-                    activation::Status::Trial { left_days, .. } => i18n::fmt("In trial: {n} days left", &[("n", &left_days.to_string())]),
-                    _ => String::new(),
-                };
-                ghost_button(ui, &label, false);
-            } else {
-                if ghost_button(ui, &i18n::fmt("Try it for {n} days", &[("n", TRIAL)]), true).clicked() {
-                    self.trial(ui.ctx());
-                }
-            }
-            ui.add_space(12.0);
+            ui.add_space((CARD_W - 150.0) / 2.0);
             ui.add_enabled_ui(enabled, |ui| {
                 let (fill, text) = if enabled { (BUTTON, ON_GOLD) } else { (DISABLED, DISABLED_TEXT) };
                 if ui
@@ -602,24 +532,14 @@ impl GateApp {
                     self.activate(ui.ctx());
                 }
             });
+            ui.add_space(0.0);
         });
         ui.add_space(12.0);
     }
 
-    /// The footer: the running trial's 试用截至 line and the centred link bar.
+    /// The footer: the centred link bar.
     fn card_footer(&mut self, ui: &mut egui::Ui) {
         ui.add_space(10.0);
-        // The trial's last day, aligned with the buttons above it.
-        if let activation::Status::Trial { ends_date: Some(date), not_started: false, .. } = &self.status {
-            ui.horizontal(|ui| {
-                ui.add_space(144.0 + 22.0);
-                ui.label(egui::RichText::new(tl!("Trial ends")).size(11.0).color(MUTED));
-                ui.label(egui::RichText::new(date.as_str()).size(11.0).color(META_DATE));
-                ui.label(
-                    egui::RichText::new(tl!(", enter an activation code any time to turn it into a full license")).size(11.0).color(FAINT),
-                );
-            });
-        }
         ui.add_space(8.0);
         // The link bar, centred: measured, then pushed to the middle of the card.
         let labels = [
@@ -675,9 +595,9 @@ impl GateApp {
                 ui.label(egui::RichText::new(tl!("The trial has ended")).size(19.0).strong().color(TEXT));
                 ui.add_space(8.0);
                 let detail = if clock_anomaly {
-                    tl!("The system clock was rolled back: the trial ended. Set the correct time, then activate.").to_string()
+                    tl!("The system clock was rolled back: the trial an earlier version started ended. Set the correct time, then activate.").to_string()
                 } else {
-                    tl!("The 14-day trial is over; without an activation the software cannot open. The license costs 0 yuan — contact the developer for an activation code; existing projects are unaffected.").to_string()
+                    tl!("The trial an earlier version started has ended; without an activation the software cannot open. The license costs 0 yuan — contact the developer for an activation code; existing projects are unaffected.").to_string()
                 };
                 ui.label(egui::RichText::new(detail).size(12.5).color(MUTED));
             });
@@ -790,20 +710,6 @@ fn price_card(ui: &mut egui::Ui, hot: bool, name: String, per: String, detail: S
             ui.label(egui::RichText::new(detail).size(11.0).color(FAINT));
         });
     });
-}
-
-/// A ghost button (the 先试用 / 联系开发者 style): light fill, faint border, 34–44 tall.
-fn ghost_button(ui: &mut egui::Ui, label: &str, enabled: bool) -> egui::Response {
-    // Drawn by hand: the widget Button's own frame overrides the fill with the theme's, so
-    // the paint here is the paint the prototype gets.
-    let (fill, text) =
-        if enabled { (ghost_fill(), GHOST_TEXT) } else { (egui::Color32::from_rgba_unmultiplied(9, 22, 24, 5), DISABLED_TEXT) };
-    let (rect, response) = ui.allocate_exact_size(egui::vec2(150.0, 40.0), egui::Sense::click());
-    let painter = ui.painter();
-    painter.rect_filled(rect, 10.0, fill);
-    painter.rect_stroke(rect, 10.0, egui::Stroke::new(1.0, ghost_line()), egui::StrokeKind::Inside);
-    painter.text(rect.center(), egui::Align2::CENTER_CENTER, label, egui::FontId::proportional(14.0), text);
-    response.on_hover_cursor(egui::CursorIcon::PointingHand)
 }
 
 fn ghost_sized(ui: &mut egui::Ui, label: &str, size: [f32; 2], text_size: f32) -> egui::Response {

@@ -76,6 +76,10 @@ image = { workspace = true, features = ["gif"] }
 [target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]
 postgres = { workspace = true }
 rustls = { workspace = true }
+# Writing the ArcGIS packages the Add Data tests open (#4159).
+sevenz-rust2 = { version = "0.28", default-features = false, features = ["compress"] }
+# The RSA key of the fake service account key `ee.signIn` signs in with (#3368).
+aws-lc-rs = { version = "1", default-features = false, features = ["aws-lc-sys", "prebuilt-nasm"] }
 
 # The Windows registry behind the activation's machine id (`HKLM\...\Cryptography\MachineGuid`).
 [target.'cfg(windows)'.dependencies]

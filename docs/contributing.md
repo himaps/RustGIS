@@ -5,11 +5,15 @@ for the conventions.
 
 1. Fork the repository and create a branch.
 2. Make your change with tests. Engine behaviour is a command in `crates/engine/src/cmd/`;
-   UI-only commands (`ui.*`) live in `crates/ui-egui/src/lib.rs`.
+   UI-only commands (`ui.*`) live in `crates/ui-egui/src/lib.rs`. See each new or changed test fail:
+   for a fix, run it without the fix and quote the failure in the pull request's Testing section;
+   for a new check, name a change that breaks what it checks and say the test then fails.
 3. Run `cargo xtask ci` and `pre-commit run --all-files`.
 4. Open a pull request. Rust CI runs on Linux by default. A maintainer can label it `ci:windows`,
    `ci:macos` or `ci:full` to test those platforms before merging (`ci:windows` tests Windows x64
-   and ARM64); pushes to `main` test them all. `ci:full` also builds the release apps.
+   and ARM64); pushes to `main` test them all. `ci:full` also builds the release apps. The nightly
+   workflow tests and release-builds them all when there are new commits, and opens an issue on
+   failure.
 5. The docs workflow builds a site preview when a pull request changes the docs, and the web app
    in it too when a maintainer adds the `preview` label. A fork's preview needs a maintainer to
    add `preview` or re-run the workflow, for each new commit. Previews share one origin, so the
@@ -17,7 +21,8 @@ for the conventions.
 
 Pull requests merge through a merge queue: the queue tests each one merged with `main` and the
 pull requests ahead of it, and squash-merges it only if that passes, so two changes that pass apart
-but break together never reach `main`. A maintainer's `automerge` label approves a pull request and
+but break together never reach `main`. The queue runs CI's Linux jobs; the Python package, Docker
+images and the phone apps are tested by the push to `main` after the merge. A maintainer's `automerge` label approves a pull request and
 adds it to the queue after its required checks pass. Pushing again removes the label and disables auto-merge; removing the label also
 disables it.
 
@@ -111,7 +116,7 @@ Other workspace tasks:
 | `cargo xtask test-hygiene` | Check tests for documented timer waits (`// test-wait:`), `#[ignore = "..."]` reasons and tautological assertions |
 | `cargo xtask attribution` | Check that every image and font file has a row in `ATTRIBUTION.md` (its path, a directory above it or a pattern in backticks; a bare name covers a file at the repository root) |
 | `cargo xtask rows [--update]` | Check that direct `Feature` row accesses outside `rustgis-data` stay within `xtask/row-uses.txt`; `--update` writes a lower count |
-| `cargo xtask memory` | Measure peak memory of representative CLI workflows against `xtask/memory-limits.txt` (Linux) |
+| `cargo xtask memory` | Measure peak memory of representative CLI workflows against `xtask/memory-limits.txt` (Linux); `--formats` only reports what each file format takes once read, as a multiple of its size on disk |
 | `cargo xtask commands` | Refresh `crates/engine/command-surface.txt` after adding, removing or renaming a registered command or parameter |
 | `cargo xtask schema [--check]` | Regenerate `schema/project.schema.json` from the saved project types, or verify it is up to date (`--check`) |
 | `cargo xtask notices` | Regenerate the shipped `THIRD-PARTY-LICENSES.txt` files after changing dependencies, or after adding code or data from another project to `INCLUDED` in `xtask/src/notices.rs` (with its licence text in `third-party/`); requires `cargo-about` |
@@ -411,30 +416,24 @@ pane (see [AI Assistant](user-guide/assistant.md#choosing-a-model)).
    requests.
 2. Bump `version` in the workspace `Cargo.toml` and merge it.
 3. Refresh third-party notices if dependencies changed (`cargo xtask notices`).
-4. Push a tag `v<version>` (the tag must match `Cargo.toml`). The **Release** workflow builds
-   when the tag is pushed and attaches to that tag's release page:
-   - `RustGIS-<version>-windows-x86_64-setup.exe` - the NSIS installer for Windows x64;
-   - `RustGIS-<version>-kylin-v10-sp1-aarch64-glibc2.31-offline.deb` - the self-contained
-     offline package for 银河麒麟桌面 V10 SP1 (glibc 2.31) aarch64; its runtime dependency
-     closure ships inside and fills a fully offline system without ever upgrading one of the
-     system's own packages ([packaging/kylin/README.md](../packaging/kylin/README.md));
-   - `SHA256SUMS` - the digests of the two installers.
+4. Run the **Release dry run** workflow, which checks the version and builds the desktop/CLI
+   packages without publishing anything:
+   `gh workflow run release-dry-run.yml -R opengeos/RustGIS --ref main -f version=<version>`
+5. When it passes, publish a GitHub release tagged `v<version>` (the tag must match `Cargo.toml`).
 
-To try the Windows packaging locally:
+The **Release** workflow then builds and attaches the Windows installers, zip and MSIX, the
+macOS DMGs, the Linux tarballs, `.deb` and `.rpm` packages and AppImages, the MCP bundles
+(`.mcpb`) and `SHA256SUMS`.
+The **Docker images** workflow publishes the web app and command line images for the release, then
+lists its version in the MCP Registry (**MCP Registry** workflow, from `server.json` plus the
+release's MCP bundles, which it waits for; not for pre-releases). Nothing needs doing for that; if
+the listing fails, rerun the failed job, or run
+`gh workflow run mcp-registry.yml -R opengeos/RustGIS --ref main -f version=<version>`, which
+publishes the `server.json` of that release's tag. The listing records each bundle's checksum, so
+don't replace a `.mcpb` on a release once it's listed: clients would refuse the new file. Fix it in
+a new release instead. To try the packaging locally:
 
 ```sh
 cargo build --release --locked -p rustgis -p rustgis-cli
-PKG_ONLY=setup packaging/package.sh <version>  # writes dist/ for the host platform
+packaging/package.sh <version>  # writes dist/ for the host platform
 ```
-
-The Kylin package is built by the reusable workflow
-[`.github/workflows/kylin-arm64-build.yml`](../.github/workflows/kylin-arm64-build.yml)
-(参照 himaps/ZCode 的 aarch64 流水线设置：x64 上收闭包与组装，GitHub 的 ARM64 runner 上
-编译，ARM runner 或 QEMU 上验证). To dry-run that whole aarch64 pipeline without
-publishing a release:
-
-```sh
-gh workflow run kylin-arm64-build.yml -R opengeos/RustGIS --ref main
-```
-
-See [packaging/kylin/README.md](../packaging/kylin/README.md).

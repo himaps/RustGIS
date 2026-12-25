@@ -11,11 +11,12 @@
 //! (`rustgis-data::dirs::config_dir`), 0600 on Unix. The `RUSTGIS_LICENSE_FILE` variable names
 //! another file (tests, and a portable install that keeps the license beside the app).
 //!
-//! The trial is 14 days from its start date, and a clock rolled back more than an hour past
-//! the file's last-seen time ends it; a finished trial has no path to be extended or reopened.
+//! The trial an older build wrote into a license file is still read and judged (its days, its
+//! clock-rollback end), but it no longer lets the app open: the gate is registration-only —
+//! only an activation code, or the license file it writes (or an import of one), lets on.
 //!
 //! This module is the only place that reads or writes the license file: the GUI and the CLI
-//! call [`status`], [`verify`] and [`begin_trial`], never the file itself. The gate runs in
+//! call [`status`] and [`verify`], never the file itself. The gate runs in
 //! the desktop app's start-up path only; `rustgis-cli` and the browser build are not gated.
 
 use std::path::{Path, PathBuf};
@@ -130,10 +131,10 @@ pub struct License {
 pub enum Status {
     /// Activated: the license is on file and its machine code is this machine's.
     Activated { license: License },
-    /// A trial with `left_days` days remaining; `not_started` when the license file has not
-    /// named a start date yet — the trial begins when the user chooses 先试用, and a not
-    /// started trial does not let the app open. `ends_date` is the trial's last day,
-    /// `YYYY-MM-DD` UTC, for the gate's 试用截至 line.
+/// A trial an older build wrote: `left_days` remaining as of now, `not_started` when the
+/// license file has not named a start date yet (no license at all), `ends_date` the trial's
+/// last day, `YYYY-MM-DD` UTC. Judged for the gate's display only — it never lets the app
+/// open (the distribution is registration-only, [`Status::allowed`]).
     Trial { left_days: i64, not_started: bool, ends_date: Option<String> },
     /// The trial is finished, or the clock was rolled back; no path back from here.
     Expired { clock_anomaly: bool },
@@ -142,14 +143,12 @@ pub enum Status {
 }
 
 impl Status {
-    /// Whether the gate lets the app open: activated, or a trial that has started with days
-    /// left. A not-started trial opens through 先试用 or activation.
+    /// Whether the gate lets the app open: only an activation (the license is on file and its
+    /// machine code is this machine's). The distribution has no trial: a trial started by an
+    /// older build (or the not-started state a missing file judges as) opens the app no more —
+    /// the gate offers the activation code and a license import, and nothing else.
     pub fn allowed(&self) -> bool {
-        match self {
-            Self::Activated { .. } => true,
-            Self::Trial { not_started, .. } => !not_started,
-            Self::Expired { .. } | Self::MachineIdUnavailable => false,
-        }
+        matches!(self, Self::Activated { .. })
     }
 }
 
@@ -366,25 +365,8 @@ fn import_license_into(id: &str, text: &str, file: Option<&Path>) -> Result<Lice
     Ok(license)
 }
 
-/// Start the 14-day trial (the gate's 先试用 button): today's UTC date becomes the trial
-/// start. A trial already on file, or an activation, is left as it is — there is no path to
-/// extend or reopen a trial.
-pub fn begin_trial() -> Result<(), ActivationError> {
-    begin_trial_into(license_file().as_deref())
-}
-fn begin_trial_into(file: Option<&Path>) -> Result<(), ActivationError> {
-    let existing = read_license_file(file).unwrap_or_default();
-    if existing.activation_code.is_some() || existing.trial_start.is_some() {
-        return Ok(());
-    }
-    let now = now_unix_secs();
-    let license = License { trial_start: Some(format_date(now)), last_seen_secs: Some(now), ..License::default() };
-    write_license(file, &license)?;
-    Ok(())
-}
-
 /// Remove this machine's license (the settings panel's 移除本机授权): the product goes back to
-/// the un-started trial. Only a file this product's own marker names is removed; a missing or
+/// the un-activated state. Only a file this product's own marker names is removed; a missing or
 /// a corrupt file is left as it is (spec §5).
 pub fn remove_license() -> Result<(), ActivationError> {
     remove_license_into(license_file().as_deref())
@@ -402,8 +384,9 @@ fn remove_license_into(file: Option<&Path>) -> Result<(), ActivationError> {
     Ok(())
 }
 
-/// The gate's decision, from the license file and the clock: activated, a trial with its
-/// days left, an ended trial (with or without a clock anomaly), or no machine identifier.
+/// The gate's decision, from the license file and the clock: activated, a trial an older build
+/// left on file (judged, but not letting the app open any more — see [`Status::allowed`]), an
+/// ended trial (with or without a clock anomaly), or no machine identifier.
 pub fn status() -> Status {
     status_at(license_file().as_deref())
 }
@@ -846,10 +829,11 @@ mod tests {
     }
 
     #[test]
-    fn a_missing_file_judges_as_a_trial_not_yet_started() {
+    fn a_missing_file_judges_as_not_activated_and_no_trial_opens_the_app() {
         assert_eq!(status_at(Some(&scratch("absent"))), Status::Trial { left_days: TRIAL_DAYS, not_started: true, ends_date: None });
         assert!(!Status::Trial { left_days: TRIAL_DAYS, not_started: true, ends_date: None }.allowed());
-        assert!(Status::Trial { left_days: 3, not_started: false, ends_date: Some("2026-12-18".into()) }.allowed());
+        // Registration-only: a trial started by an older build opens the app no more.
+        assert!(!Status::Trial { left_days: 3, not_started: false, ends_date: Some("2026-12-18".into()) }.allowed());
     }
 
     #[test]
@@ -862,22 +846,6 @@ mod tests {
         std::fs::write(&file, "# zcode\n").unwrap();
         assert!(remove_license_into(Some(&file)).is_err());
         assert_eq!(std::fs::read_to_string(&file).unwrap(), "# zcode\n");
-        let _ = std::fs::remove_file(&file);
-    }
-
-    #[test]
-    fn begin_trial_creates_the_file_once_and_never_reopens_a_trial() {
-        let file = scratch("trial-once");
-        begin_trial_into(Some(&file)).unwrap();
-        let first = std::fs::read_to_string(&file).unwrap();
-        assert!(first.contains("- 试用起点: "), "the trial start is recorded: {first}");
-        begin_trial_into(Some(&file)).unwrap();
-        assert_eq!(std::fs::read_to_string(&file).unwrap(), first, "a second 先试用 changes nothing");
-        // An activation is left alone too: no trial start appears.
-        let id = machine_id().unwrap_or_else(|_| "test-machine-001".to_string());
-        let _ = verify_into(&render(activation_indices(machine_indices(&id))).unwrap(), Some(&file)).unwrap();
-        begin_trial_into(Some(&file)).unwrap();
-        assert!(std::fs::read_to_string(&file).unwrap().contains("- 激活码: "), "activation stays");
         let _ = std::fs::remove_file(&file);
     }
 

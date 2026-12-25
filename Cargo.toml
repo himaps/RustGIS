@@ -5,8 +5,8 @@ default-members = ["crates/*", "apps/rustgis", "apps/rustgis-cli", "xtask"]
 
 [workspace.package]
 # This fork's release is the upstream version with the fork marker as a pre-release (semver
-# pre-releases use a hyphen: cargo's "0.11.0-fork1", the tag "v0.11.0-fork1"); the app reports it.
-version = "0.11.0-fork3"
+# pre-releases use a hyphen: cargo's "0.12.0-fork1", the tag "v0.12.0-fork1"); the app reports it.
+version = "0.12.0-fork1"
 edition = "2024"
 license = "Apache-2.0"
 rust-version = "1.95"
@@ -27,6 +27,7 @@ rustgis-plugins = { path = "crates/plugins" }
 rustgis-tiles = { path = "crates/tiles" }
 rustgis-assistant = { path = "crates/assistant" }
 rustgis-keychain = { path = "crates/keychain" }
+rustgis-cli = { path = "apps/rustgis-cli" }
 
 # foundation
 thiserror = "2"
@@ -88,8 +89,9 @@ weezl = "0.2"
 # The tests' Zstandard-compressed GeoTIFFs (the version the tiff crate decodes with).
 zstd = { version = "0.14", default-features = false }
 # Coordinate systems and transformations: EPSG, ESRI and IAU tables, datum shifts and grids, in pure
-# Rust (opengeos/RustGIS#2032).
-terrio-crs = { version = "0.3.0", default-features = false }
+# Rust (opengeos/RustGIS#2032). From opengeos/terrio until a release after terrio-crs 0.3.3 carries
+# `SpatialRef::vertical_axis` (opengeos/terrio#1910), for heights (opengeos/RustGIS#726).
+terrio-crs = { git = "https://github.com/opengeos/terrio", rev = "a9ff7e1e00a3f169000a730d3adcfb74ceefdd2a", default-features = false }
 base64 = "0.23"
 # Deflate for PDF image streams.
 miniz_oxide = "0.9"
@@ -117,7 +119,7 @@ arrow-schema = { version = "60", default-features = false }
 bytes = "1"
 flatgeobuf = { version = "7.1", default-features = false }
 geozero = { version = "0.15", default-features = false, features = ["with-wkb"] }
-rusqlite = { version = "0.43", features = ["bundled", "functions", "hooks", "limits"] }
+rusqlite = { version = "0.44", features = ["bundled", "functions", "hooks", "limits"] }
 # PostgreSQL/PostGIS, in pure Rust: the client, and TLS through rustls (ring, as ureq has it).
 postgres = { version = "0.19", default-features = false }
 tokio-postgres-rustls = { version = "0.14", default-features = false, features = ["ring"] }

@@ -24,6 +24,14 @@ root, which builds the web app into an image to host yourself (see
 [Installation](../docs/installation.md#self-host-the-web-app-with-docker)),
 and `cli.Dockerfile`, the command line's image.
 
+`mcpb/manifest.json` describes the MCP bundle (`rustgis-mcp-<version>-<os>-<arch>.mcpb`) that
+`package.sh` makes on every platform: `rustgis-cli` with that manifest, which clients such as
+Claude Desktop install as an MCP server (see [MCP Server](../docs/mcp.md)); its Data folder
+setting is passed as `--folder`. `package.sh` fills in
+its `@VERSION@`, `@PLATFORM@` and `@EXE@`. The bundles carry no signature of their own (`mcpb
+sign`), so clients show them as unsigned; the macOS `rustgis-cli` inside is signed and
+notarized like the CLI tarball.
+
 `package.sh` also packages the other shapes a host can build - the Linux
 tarball, .deb, .rpm and AppImage, the macOS .dmg, and the Windows .msi and
 .msix (the portable zip and the NSIS installer are the Release pipeline's
