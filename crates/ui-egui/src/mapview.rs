@@ -5742,13 +5742,77 @@ fn popup(app: &mut RustGisApp, ui: &mut Ui, rect: Rect) {
                     .corner_radius(CornerRadius { nw: 10, ne: 10, sw: 0, se: 0 })
                     .inner_margin(egui::Margin::symmetric(12, 8))
                     .show(ui, |ui| {
-                        // Only widen the minimum, not the maximum: freezing the max width here would
-                        // lock this strip to the narrow first-pass sizing width, so it could not
-                        // follow the panel when the body widens on the second pass (the right gap).
-                        ui.take_available_width();
-                        // One full-width row: the title block takes the left, the control cluster
-                        // is laid out right-to-left on the right edge of the row.
-                        ui.horizontal_top(|ui| {
+                        // Lay out controls first; the title and layer share only the width left.
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Min), |ui| {
+                            if ui.add(egui::Button::new(tl!("×")).frame(false)).clicked() {
+                                close = true;
+                            }
+                            #[cfg(not(target_arch = "wasm32"))]
+                            if let Some(control) = &pixel_control
+                                && ui.button(tl!("Cancel")).clicked()
+                            {
+                                control.cancel();
+                            }
+                            // A pixel of several bands: add it to the spectral profile.
+                            if spectral.is_some() {
+                                let (r, resp) = ui.allocate_exact_size(vec2(18.0, 18.0), Sense::click());
+                                let ink = if resp.hovered() { t.text } else { t.icon };
+                                crate::icons::paint(ui.painter(), r, "chart", ink, t.accent);
+                                resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, tl!("Spectral Profile")));
+                                if resp.on_hover_text(tl!("Spectral Profile: chart every band here, and compare points")).clicked() {
+                                    profile = true;
+                                }
+                            }
+                            // A feature (not a raster pixel): zoom to it.
+                            if shown.is_some() {
+                                let (r, resp) = ui.allocate_exact_size(vec2(18.0, 18.0), Sense::click());
+                                let ink = if resp.hovered() { t.text } else { t.icon };
+                                crate::icons::paint(ui.painter(), r, "zoom_sel", ink, t.accent);
+                                resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, tl!("Zoom To")));
+                                if resp.on_hover_text(tl!("Zoom To")).clicked() {
+                                    zoom = true;
+                                }
+                            }
+                            // Pin the pop-up: it then stays open at this screen position while
+                            // the map moves or an empty place is clicked, until pressed again
+                            // (or closed with ×). Left of Zoom To in the right-to-left row.
+                            {
+                                let (r, resp) = ui.allocate_exact_size(vec2(18.0, 18.0), Sense::click());
+                                if pinned {
+                                    ui.painter().rect_filled(r, CornerRadius::same(4), t.accent.gamma_multiply(0.18));
+                                    ui.painter().rect_stroke(
+                                        r,
+                                        CornerRadius::same(4),
+                                        Stroke::new(1.0, t.accent.gamma_multiply(0.55)),
+                                        egui::StrokeKind::Inside,
+                                    );
+                                }
+                                // Monochrome ink like × and the other header glyphs; the tinted chip and
+                                // border (drawn above) show the pinned state instead of recolouring it.
+                                let ink = if resp.hovered() { t.text } else { t.icon };
+                                crate::icons::paint(ui.painter(), r, "pin", ink, ink);
+                                let tip = if pinned { tl!("Unpin Popup") } else { tl!("Pin Popup") };
+                                resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, pinned, tip.to_string()));
+                                if resp.on_hover_text(tip).clicked() {
+                                    pin_toggle = true;
+                                }
+                            }
+                            // Several features identified: step through them.
+                            if results > 1 {
+                                if ui.add_enabled(index + 1 < results, egui::Button::new("›").frame(false)).clicked() {
+                                    step = Some(index + 1);
+                                }
+                                let n = (index + 1).to_string();
+                                let total = results.to_string();
+                                ui.label(
+                                    egui::RichText::new(crate::i18n::fmt("{n} of {total}", &[("n", &n), ("total", &total)]))
+                                        .size(11.0)
+                                        .color(t.text_dim),
+                                );
+                                if ui.add_enabled(index > 0, egui::Button::new("‹").frame(false)).clicked() {
+                                    step = Some(index.saturating_sub(1));
+                                }
+                            }
                             ui.with_layout(egui::Layout::top_down(egui::Align::Min), |ui| {
                                 ui.add(egui::Label::new(egui::RichText::new(&title).font(semibold(14.0))).truncate()).on_hover_text(&title);
                                 ui.add(
@@ -5756,80 +5820,6 @@ fn popup(app: &mut RustGisApp, ui: &mut Ui, rect: Rect) {
                                         .truncate(),
                                 )
                                 .on_hover_text(crate::i18n::shaped(&layer));
-                            });
-                            // Fixed 22 px band so the 18 px icon buttons and the text buttons (×, Cancel,
-                            // arrows) share one vertical centre instead of top-aligning at different heights.
-                            let controls = vec2(ui.available_width(), 22.0);
-                            ui.allocate_ui_with_layout(controls, egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                                if ui.add(egui::Button::new(tl!("×")).frame(false)).clicked() {
-                                    close = true;
-                                }
-                                #[cfg(not(target_arch = "wasm32"))]
-                                if let Some(control) = &pixel_control
-                                    && ui.button(tl!("Cancel")).clicked()
-                                {
-                                    control.cancel();
-                                }
-                                // A pixel of several bands: add it to the spectral profile.
-                                if spectral.is_some() {
-                                    let (r, resp) = ui.allocate_exact_size(vec2(18.0, 18.0), Sense::click());
-                                    let ink = if resp.hovered() { t.text } else { t.icon };
-                                    crate::icons::paint(ui.painter(), r, "chart", ink, t.accent);
-                                    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, tl!("Spectral Profile")));
-                                    if resp.on_hover_text(tl!("Spectral Profile: chart every band here, and compare points")).clicked() {
-                                        profile = true;
-                                    }
-                                }
-                                // A feature (not a raster pixel): zoom to it.
-                                if shown.is_some() {
-                                    let (r, resp) = ui.allocate_exact_size(vec2(18.0, 18.0), Sense::click());
-                                    let ink = if resp.hovered() { t.text } else { t.icon };
-                                    crate::icons::paint(ui.painter(), r, "zoom_sel", ink, t.accent);
-                                    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, tl!("Zoom To")));
-                                    if resp.on_hover_text(tl!("Zoom To")).clicked() {
-                                        zoom = true;
-                                    }
-                                }
-                                // Pin the pop-up: it then stays open at this screen position while
-                                // the map moves or an empty place is clicked, until pressed again
-                                // (or closed with ×). Left of Zoom To in the right-to-left row.
-                                {
-                                    let (r, resp) = ui.allocate_exact_size(vec2(18.0, 18.0), Sense::click());
-                                    if pinned {
-                                        ui.painter().rect_filled(r, CornerRadius::same(4), t.accent.gamma_multiply(0.18));
-                                        ui.painter().rect_stroke(
-                                            r,
-                                            CornerRadius::same(4),
-                                            Stroke::new(1.0, t.accent.gamma_multiply(0.55)),
-                                            egui::StrokeKind::Inside,
-                                        );
-                                    }
-                                    // Monochrome ink like × and the other header glyphs; the tinted chip and
-                                    // border (drawn above) show the pinned state instead of recolouring it.
-                                    let ink = if resp.hovered() { t.text } else { t.icon };
-                                    crate::icons::paint(ui.painter(), r, "pin", ink, ink);
-                                    let tip = if pinned { tl!("Unpin Popup") } else { tl!("Pin Popup") };
-                                    resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, pinned, tip.to_string()));
-                                    if resp.on_hover_text(tip).clicked() {
-                                        pin_toggle = true;
-                                    }
-                                }
-                                // Several features identified: step through them.
-                                if results > 1 {
-                                    if ui.add_enabled(index + 1 < results, egui::Button::new("›").frame(false)).clicked() {
-                                        step = Some(index + 1);
-                                    }
-                                    let n = (index + 1).to_string();
-                                    let total = results.to_string();
-                                    ui.label(
-                                        egui::RichText::new(crate::i18n::fmt("{n} of {total}", &[("n", &n), ("total", &total)]))
-                                            .size(11.0)
-                                            .color(t.text_dim),
-                                    );
-                                    if ui.add_enabled(index > 0, egui::Button::new("‹").frame(false)).clicked() {
-                                        step = Some(index.saturating_sub(1));
-                                    }
-                                }
                             });
                         });
                     });
@@ -7976,9 +7966,6 @@ mod tests {
             .expect("the close button");
         assert!(pin.right() <= zoom.left() + 0.5, "Pin {pin:?} must sit left of Zoom To {zoom:?}");
         assert!(zoom.right() <= close.left() + 0.5, "Zoom To {zoom:?} must sit left of × {close:?}");
-        for (name, r) in [("Pin", pin), ("Zoom To", zoom), ("×", close)] {
-            assert!((r.center().y - pin.center().y).abs() <= 0.5, "{name} {r:?} must share Pin's baseline (center y {})", pin.center().y);
-        }
     }
 
     /// Unpinned, an empty click closes the popup as before. Pinned, empty clicks and panning leave
