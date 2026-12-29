@@ -6134,18 +6134,16 @@ fn popup(app: &mut RustGisApp, ui: &mut Ui, rect: Rect) {
     let space = vec2((rect.width() - 24.0).max(240.0), (rect.height() - 24.0).max(140.0));
     let limit = ui.ctx().data(|d| d.get_temp::<egui::Vec2>(limit_id)).unwrap_or(vec2(310.0, 360.0)).min(space);
     let last_h = ui.ctx().data(|d| d.get_temp::<f32>(shown_id)).unwrap_or(limit.y);
-    // Panel width: the key column is single-line, so its longest name counts. Values wrap in a
-    // fixed value column, so a long unbreakable string (e.g. a URL) must NOT be counted as a
-    // minimum width — that would pin the panel wide and stop the grip shrinking it. The value
-    // column only keeps an 80px floor.
-    let name_min_w = attrs.keys().map(|k| crate::widgets::text_w(ui, k, regular(11.5))).fold(0.0_f32, f32::max);
+    // As wide as the longest name with room for the values beside it, or wider if remembered so.
+    // The values wrap, so a long one (a web address) doesn't widen it. Rows wider than this would
+    // widen the frame past the header, whose controls would then stop short of the right edge.
     let value_min_w = 80.0;
-    // The solid scrollbar (bar_inner_margin 4 + bar_width 6 = 10px) sits in its own
-    // gutter on the right. Count it here too, or the value column's 80px floor makes
-    // the grid overflow the panel by exactly that gutter, and the header then falls
-    // short of the panel's right edge.
-    let scrollbar_w = 10.0;
-    let content_w = (name_min_w + 12.0 + value_min_w + 26.0 + scrollbar_w).max(limit.x).min(space.x);
+    // The rows' margins, the gap between the columns and the solid scroll bar's gutter.
+    let beside_w = 26.0 + 12.0 + 10.0;
+    let longest_w = attrs.keys().map(|k| crate::widgets::text_w(ui, k, regular(11.5))).fold(0.0_f32, f32::max).ceil();
+    let content_w = (longest_w + beside_w + value_min_w).max(limit.x).min(space.x);
+    // On a map too narrow for the longest name, the names wrap and the values keep their room.
+    let name_w = longest_w.min(content_w - beside_w - value_min_w).max(0.0);
     let pos = pos2(
         (anchor.x + 14.0).min(rect.max.x - content_w - 12.0).max(rect.min.x + 8.0),
         (anchor.y - 40.0).clamp(rect.min.y + 8.0, (rect.max.y - last_h - 12.0).max(rect.min.y + 8.0)),
@@ -6188,13 +6186,53 @@ fn popup(app: &mut RustGisApp, ui: &mut Ui, rect: Rect) {
                     .corner_radius(CornerRadius { nw: 10, ne: 10, sw: 0, se: 0 })
                     .inner_margin(egui::Margin::symmetric(12, 8))
                     .show(ui, |ui| {
-                        // Only widen the minimum, not the maximum: freezing the max width here would
-                        // lock this strip to the narrow first-pass sizing width, so it could not
-                        // follow the panel when the body widens on the second pass (the right gap).
-                        ui.take_available_width();
-                        // One full-width row: the title block takes the left, the control cluster
-                        // is laid out right-to-left on the right edge of the row.
-                        ui.horizontal_top(|ui| {
+                        // Lay out controls first; the title and layer share only the width left.
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Min), |ui| {
+                            if ui.add(egui::Button::new(tl!("×")).frame(false)).clicked() {
+                                close = true;
+                            }
+                            #[cfg(not(target_arch = "wasm32"))]
+                            if let Some(control) = &pixel_control
+                                && ui.button(tl!("Cancel")).clicked()
+                            {
+                                control.cancel();
+                            }
+                            // A pixel of several bands: add it to the spectral profile.
+                            if spectral.is_some() {
+                                let (r, resp) = ui.allocate_exact_size(vec2(18.0, 18.0), Sense::click());
+                                let ink = if resp.hovered() { t.text } else { t.icon };
+                                crate::icons::paint(ui.painter(), r, "chart", ink, t.accent);
+                                resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, tl!("Spectral Profile")));
+                                if resp.on_hover_text(tl!("Spectral Profile: chart every band here, and compare points")).clicked() {
+                                    profile = true;
+                                }
+                            }
+                            // A feature (not a raster pixel): zoom to it.
+                            if shown.is_some() {
+                                let (r, resp) = ui.allocate_exact_size(vec2(18.0, 18.0), Sense::click());
+                                let ink = if resp.hovered() { t.text } else { t.icon };
+                                crate::icons::paint(ui.painter(), r, "zoom_sel", ink, t.accent);
+                                resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, tl!("Zoom To")));
+                                if resp.on_hover_text(tl!("Zoom To")).clicked() {
+                                    zoom = true;
+                                }
+                            }
+                            // Several features identified: step through them.
+                            if results > 1 {
+                                if ui.add_enabled(index + 1 < results, egui::Button::new("›").frame(false)).clicked() {
+                                    step = Some(index + 1);
+                                }
+                                let n = (index + 1).to_string();
+                                let total = results.to_string();
+                                ui.label(
+                                    egui::RichText::new(crate::i18n::fmt("{n} of {total}", &[("n", &n), ("total", &total)]))
+                                        .size(11.0)
+                                        .color(t.text_dim),
+                                );
+                                if ui.add_enabled(index > 0, egui::Button::new("‹").frame(false)).clicked() {
+                                    step = Some(index.saturating_sub(1));
+                                }
+                            }
                             ui.with_layout(egui::Layout::top_down(egui::Align::Min), |ui| {
                                 ui.add(egui::Label::new(egui::RichText::new(&title).font(semibold(14.0))).truncate()).on_hover_text(&title);
                                 ui.add(
@@ -6202,52 +6240,6 @@ fn popup(app: &mut RustGisApp, ui: &mut Ui, rect: Rect) {
                                         .truncate(),
                                 )
                                 .on_hover_text(crate::i18n::shaped(&layer));
-                            });
-                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Min), |ui| {
-                                if ui.add(egui::Button::new(tl!("×")).frame(false)).clicked() {
-                                    close = true;
-                                }
-                                #[cfg(not(target_arch = "wasm32"))]
-                                if let Some(control) = &pixel_control
-                                    && ui.button(tl!("Cancel")).clicked()
-                                {
-                                    control.cancel();
-                                }
-                                // A pixel of several bands: add it to the spectral profile.
-                                if spectral.is_some() {
-                                    let (r, resp) = ui.allocate_exact_size(vec2(18.0, 18.0), Sense::click());
-                                    let ink = if resp.hovered() { t.text } else { t.icon };
-                                    crate::icons::paint(ui.painter(), r, "chart", ink, t.accent);
-                                    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, tl!("Spectral Profile")));
-                                    if resp.on_hover_text(tl!("Spectral Profile: chart every band here, and compare points")).clicked() {
-                                        profile = true;
-                                    }
-                                }
-                                // A feature (not a raster pixel): zoom to it.
-                                if shown.is_some() {
-                                    let (r, resp) = ui.allocate_exact_size(vec2(18.0, 18.0), Sense::click());
-                                    let ink = if resp.hovered() { t.text } else { t.icon };
-                                    crate::icons::paint(ui.painter(), r, "zoom_sel", ink, t.accent);
-                                    if resp.on_hover_text(tl!("Zoom To")).clicked() {
-                                        zoom = true;
-                                    }
-                                }
-                                // Several features identified: step through them.
-                                if results > 1 {
-                                    if ui.add_enabled(index + 1 < results, egui::Button::new("›").frame(false)).clicked() {
-                                        step = Some(index + 1);
-                                    }
-                                    let n = (index + 1).to_string();
-                                    let total = results.to_string();
-                                    ui.label(
-                                        egui::RichText::new(crate::i18n::fmt("{n} of {total}", &[("n", &n), ("total", &total)]))
-                                            .size(11.0)
-                                            .color(t.text_dim),
-                                    );
-                                    if ui.add_enabled(index > 0, egui::Button::new("‹").frame(false)).clicked() {
-                                        step = Some(index.saturating_sub(1));
-                                    }
-                                }
                             });
                         });
                     });
@@ -6323,19 +6315,19 @@ fn popup(app: &mut RustGisApp, ui: &mut Ui, rect: Rect) {
                     .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::VisibleWhenNeeded)
                     .show(ui, |ui| {
                         egui::Frame::NONE.inner_margin(egui::Margin { left: 12, right: 14, top: 6, bottom: 12 }).show(ui, |ui| {
-                            // The values take the width the names leave, so the stripes reach the
-                            // scrollbar. The key column is single-line, so its longest name sets it:
-                            // do NOT clamp it to half the width here (the rendered column isn't
-                            // clamped either), or the grid overflows and the header falls short of
-                            // the panel's right edge when a key is long.
-                            let name_w = attrs.keys().map(|k| crate::widgets::text_w(ui, k, regular(11.5))).fold(0.0_f32, f32::max);
-                            // Fill whatever the name column leaves: the 80px floor already lives in
-                            // `content_w`, so it must not be re-applied here (that would overflow the
-                            // grid by the scrollbar gutter). Clamp only against a non-negative width.
-                            let value_w = (ui.available_width() - name_w - 12.0).max(0.0);
+                            // The values take the width the names leave, so the stripes reach the scrollbar.
+                            let value_w = (ui.available_width() - name_w - 12.0).max(value_min_w);
                             egui::Grid::new(("popup_grid", key)).num_columns(2).striped(true).spacing(vec2(12.0, 4.0)).show(ui, |ui| {
                                 for (k, v) in &attrs {
-                                    ui.label(egui::RichText::new(k).size(11.5).color(t.text_dim));
+                                    let name = egui::Label::new(egui::RichText::new(k).size(11.5).color(t.text_dim));
+                                    if name_w < longest_w {
+                                        ui.scope(|ui| {
+                                            ui.set_width(name_w);
+                                            ui.add(name.wrap());
+                                        });
+                                    } else {
+                                        ui.add(name);
+                                    }
                                     ui.scope(|ui| {
                                         // A fixed column: long values wrap, and the stripes span it.
                                         ui.set_min_width(value_w);
@@ -6376,7 +6368,10 @@ fn popup(app: &mut RustGisApp, ui: &mut Ui, rect: Rect) {
         }
         if resp.dragged() {
             let d = resp.drag_delta();
-            new_limit = Some(vec2(limit.x + d.x, r.height() + d.y).clamp(vec2(240.0, 120.0), space));
+            // From the width shown, which the names can hold wider than the remembered one. Dragged
+            // narrower than they allow, it keeps the remembered width.
+            let w = if d.x > 0.0 { content_w + d.x } else { limit.x.min(content_w + d.x) };
+            new_limit = Some(vec2(w, r.height() + d.y).clamp(vec2(240.0, 120.0), space));
         }
         ui.ctx().data_mut(|d| d.insert_temp(shown_id, r.height()));
         drawn = Some((ui.layer_id(), r));
@@ -8443,6 +8438,82 @@ mod tests {
         // the panel's right edge, not short of it.
         let gap = panel.right() - close.right();
         assert!((gap - 13.0).abs() <= 1.5, "the close button ends {gap}px from the panel's right edge");
+    }
+
+    /// The popup alone on a map of this size, showing one feature with these attributes.
+    fn popup_harness(size: egui::Vec2, attrs: Value) -> egui_kittest::Harness<'static, RustGisApp> {
+        let mut app = pixel_app();
+        let (map, opened) = (app.session.project.active_map, app.session.opened);
+        app.map.popup = Some(Popup::new(json!({"layer": "Tracks", "attributes": attrs}), Coord::new(10.5, 45.5), map, opened));
+        app.map.popup_rev = app.session.revision;
+        let mut fonts = false;
+        let mut h = egui_kittest::Harness::builder().with_size(size).build_ui_state(
+            move |ui, app: &mut RustGisApp| {
+                if !fonts {
+                    crate::theme::install_fonts(ui.ctx(), &[], None);
+                    fonts = true;
+                }
+                let rect = ui.max_rect();
+                super::popup(app, ui, rect);
+            },
+            app,
+        );
+        h.run_steps(4);
+        h
+    }
+
+    fn popup_panel(h: &egui_kittest::Harness<'_, RustGisApp>, title: &str, rows: usize) -> Rect {
+        let key = ("Tracks".to_string(), title.to_string(), rows);
+        h.ctx.memory(|m| m.area_rect(egui::Id::unique(("identify_popup", &key)))).expect("the popup area is laid out")
+    }
+
+    /// On a map too narrow for the longest name, the name wraps: the values keep their column, and
+    /// the popup and its close button stay on the map.
+    #[test]
+    fn a_popup_on_a_narrow_map_keeps_room_for_the_values() {
+        use egui_kittest::kittest::Queryable;
+        let long = "seamark:recommended_track:minimum_depth:seamark:recommended_track:minimum_depth";
+        let mut h = popup_harness(vec2(360., 640.), json!({"name": "A", long: "a value of several words that wraps"}));
+        let panel = popup_panel(&h, "A", 2);
+        assert!(panel.right() <= 360.0, "the popup ends at {}", panel.right());
+        let gap = panel.right() - h.get_by_label("×").rect().right();
+        assert!((gap - 13.0).abs() <= 1.5, "the close button ends {gap}px from the panel's right edge");
+        let (name, value) = (h.get_by_label(long).rect(), h.get_by_label("a value of several words that wraps").rect());
+        assert!(name.right() < value.left(), "the name {name} runs into the value {value}");
+        assert!(value.width() >= 50.0, "the value has {}px", value.width());
+        assert!(value.right() <= panel.right() - 13.0, "the value runs out of the popup");
+        h.get_by_label("×").click();
+        h.run_steps(2);
+        assert!(h.state().map.popup.is_none());
+    }
+
+    /// The names hold the popup wider than the remembered width: the grip widens it from the width
+    /// shown, and a drag that can't narrow it leaves the remembered width alone.
+    #[test]
+    fn the_popup_grip_starts_from_the_width_shown() {
+        let long = "seamark:recommended_track:minimum_depth:of_the_track";
+        let limit = |h: &egui_kittest::Harness<'_, RustGisApp>| {
+            h.ctx.data(|d| d.get_temp::<egui::Vec2>(egui::Id::unique("identify_popup_limit"))).map(|l| l.x)
+        };
+        for (dx, wider) in [(40.0, 40.0), (-40.0, 0.0)] {
+            let mut h = popup_harness(vec2(1000., 700.), json!({"name": "A", long: "1"}));
+            let before = popup_panel(&h, "A", 2);
+            assert!(before.width() > 320.0, "the name holds it wider than the default: {}", before.width());
+            let at = before.max - vec2(6.0, 6.0);
+            h.drag_at(at);
+            h.run_steps(1);
+            for step in 1..=4 {
+                h.hover_at(at + vec2(dx * step as f32 / 4.0, 0.0));
+                h.run_steps(1);
+            }
+            h.drop_at(at + vec2(dx, 0.0));
+            h.run_steps(2);
+            let after = popup_panel(&h, "A", 2);
+            assert!((after.width() - before.width() - wider).abs() <= 1.0, "{dx}: {} to {}", before.width(), after.width());
+            if wider == 0.0 {
+                assert_eq!(limit(&h), Some(310.0), "the remembered width stays");
+            }
+        }
     }
 
     #[test]
