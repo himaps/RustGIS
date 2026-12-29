@@ -172,6 +172,9 @@ pub struct Popup {
     /// The project it was opened on (`Session::opened`): answers still on their way when another
     /// project opens are dropped.
     pub opened: u64,
+    /// While the Identify popup is pinned, the screen point the panel stays at: the map can pan or
+    /// zoom under it without moving or hiding it. `None` until the pinned pop-up is first drawn.
+    pin_pos: Option<Pos2>,
     /// Weak identity stamps for vector layers shown in this popup when it opened, so reloads or
     /// edits refresh or close stale attributes without holding a strong `Arc` copy of the table (#2643).
     layer_stamps: Option<Vec<LayerStamp>>,
@@ -260,6 +263,7 @@ impl Popup {
             index: 0,
             map,
             opened,
+            pin_pos: None,
             layer_stamps: None,
             asks,
             since: web_time::Instant::now(),
@@ -612,6 +616,10 @@ pub struct MapView {
     /// The magnifying lens follows the pointer.
     pub magnifier: bool,
     pub popup: Option<Popup>,
+    /// Whether the Identify popup is pinned: it stays open (at a fixed screen position) while the
+    /// map moves or an empty place is clicked, until the Pin button is pressed again. Kept for the
+    /// session, like the popup's size.
+    pub popup_pinned: bool,
     /// The session revision the popup was last checked against the map at ([`follow_popup`]).
     popup_rev: u64,
     /// A map or layout waiting for the user to confirm its deletion.
@@ -793,6 +801,7 @@ impl Default for MapView {
             sketch_full_said: false,
             magnifier: false,
             popup: None,
+            popup_pinned: false,
             popup_rev: 0,
             deleting: None,
             pointer_lonlat: None,
@@ -855,6 +864,15 @@ impl Default for MapView {
 }
 
 impl MapView {
+    /// Closes the Identify popup from a map-view gesture (pan, wheel/double-click zoom, an empty
+    /// click, a navigation button). A pinned popup stays open; only the user's ×, another map or
+    /// project, or stale data closes it.
+    pub(crate) fn dismiss_popup(&mut self) {
+        if !self.popup_pinned {
+            self.popup = None;
+        }
+    }
+
     pub(crate) fn cancel_rotated_box_drag(&mut self) {
         if matches!(self.drag, Some((_, DragKind::BoxEdit))) {
             self.drag = None;
@@ -4183,7 +4201,7 @@ fn interact(app: &mut RustGisApp, ui: &mut Ui, resp: &egui::Response, rect: Rect
             zoom(app, f, (p.x - rect.min.x) as f64, (p.y - rect.min.y) as f64, w, h);
             app.map.last_interaction = time;
             app.map.camera_moved = true;
-            app.map.popup = None;
+            app.map.dismiss_popup();
         }
     }
     // First-person navigation: W A S D walk, Q and E fly up and down.
@@ -4468,7 +4486,7 @@ fn interact(app: &mut RustGisApp, ui: &mut Ui, resp: &egui::Response, rect: Rect
         if !label_pending {
             app.map.drag = Some((p, kind));
         }
-        app.map.popup = None;
+        app.map.dismiss_popup();
         if kind == DragKind::Sketch {
             app.map.cancel_sketch();
             if let Some(c) = screen_to_lonlat(app, rect, p) {
@@ -4851,7 +4869,7 @@ fn interact(app: &mut RustGisApp, ui: &mut Ui, resp: &egui::Response, rect: Rect
             zoom(app, 2.0, (p.x - rect.min.x) as f64, (p.y - rect.min.y) as f64, w, h);
             app.map.last_interaction = time;
             app.map.camera_moved = true;
-            app.map.popup = None;
+            app.map.dismiss_popup();
         }
         return;
     }
@@ -4860,7 +4878,7 @@ fn interact(app: &mut RustGisApp, ui: &mut Ui, resp: &egui::Response, rect: Rect
     {
         let Some(c) = screen_to_lonlat(app, rect, p) else {
             // A click off the globe.
-            app.map.popup = None;
+            app.map.dismiss_popup();
             return;
         };
         // A plugin's pick waiting for the map takes the click.
@@ -4942,18 +4960,18 @@ fn interact(app: &mut RustGisApp, ui: &mut Ui, resp: &egui::Response, rect: Rect
                 let params = json!({"lon": c.x, "lat": c.y, "tolerancePx": 5});
                 let ahead = rustgis_engine::cmd::reads::read_ahead(&mut app.session, "identify", &params);
                 let r = ahead.as_ref().map(|a| a.identify_candidates().cloned().unwrap_or(Value::Null));
-                app.map.popup = match r {
-                    Ok(v) if !v.is_null() => {
-                        select_first_found(app, &v);
-                        let mut popup = Popup::new(v, c, app.session.project.active_map, app.session.opened);
-                        popup.capture_layers(app.session.map());
-                        Some(popup)
-                    }
-                    _ => {
-                        clear_selection_quietly(app);
-                        None
-                    }
-                };
+                let found = r.as_ref().ok().filter(|v| !v.is_null());
+                if let Some(v) = found {
+                    select_first_found(app, v);
+                    let mut popup = Popup::new(v.clone(), c, app.session.project.active_map, app.session.opened);
+                    popup.capture_layers(app.session.map());
+                    app.map.popup = Some(popup);
+                } else if !app.map.popup_pinned || app.map.popup.is_none() {
+                    // An empty place closes the pop-up; while pinned it stays open with what it shows
+                    // selected.
+                    clear_selection_quietly(app);
+                    app.map.popup = None;
+                }
                 match ahead {
                     Ok(ahead) => start_pixel_read(app, ahead),
                     Err(error) => app.session.notify(error, true),
@@ -5677,7 +5695,7 @@ fn navigation(app: &mut RustGisApp, ui: &mut Ui, p: &egui::Painter, rect: Rect, 
         icons::paint(p, r.shrink(7.0), icon, t.icon, t.accent);
         if resp.on_hover_text(tl!(tip)).clicked() {
             let _ = app.run(id, Value::Null);
-            app.map.popup = None;
+            app.map.dismiss_popup();
         }
         y += NAVIGATION_STEP;
     }
@@ -6042,10 +6060,14 @@ fn popup(app: &mut RustGisApp, ui: &mut Ui, rect: Rect) {
     let Some(pp) = &app.map.popup else { return };
     let t = Tokens::get(ui.ctx());
     let at = pp.at;
-    let Some(anchor) = lonlat_to_screen(app, rect, pp.at) else { return };
-    if !rect.contains(anchor) {
+    let pinned = app.map.popup_pinned;
+    // A pinned pop-up stays on screen where it was pinned even when its feature leaves the view;
+    // unpinned, it is drawn only while its anchor is in view.
+    let anchor_visible = lonlat_to_screen(app, rect, pp.at).filter(|a| rect.contains(*a));
+    if !pinned && anchor_visible.is_none() {
         return;
     }
+    let mut pin_pos = pp.pin_pos;
     // Waiting for the WMS layers' answers, it shows none of the results yet.
     let asking = pp.asking();
     #[cfg(not(target_arch = "wasm32"))]
@@ -6128,8 +6150,10 @@ fn popup(app: &mut RustGisApp, ui: &mut Ui, rect: Rect) {
         }
     };
     let p = ui.painter();
-    p.circle_filled(anchor, 6.0, Color32::from_rgb(0x00, 0xE5, 0xFF).gamma_multiply(0.5));
-    p.circle_stroke(anchor, 6.0, Stroke::new(2.0, Color32::from_rgb(0x00, 0xA8, 0xC0)));
+    if let Some(anchor) = anchor_visible {
+        p.circle_filled(anchor, 6.0, Color32::from_rgb(0x00, 0xE5, 0xFF).gamma_multiply(0.5));
+        p.circle_stroke(anchor, 6.0, Stroke::new(2.0, Color32::from_rgb(0x00, 0xA8, 0xC0)));
+    }
     // The popup is as tall as its rows, up to a limit; the corner grip sets the width and that
     // limit, and both are remembered for the next popup.
     let limit_id = egui::Id::unique("identify_popup_limit");
@@ -6147,11 +6171,25 @@ fn popup(app: &mut RustGisApp, ui: &mut Ui, rect: Rect) {
     let content_w = (longest_w + beside_w + value_min_w).max(limit.x).min(space.x);
     // On a map too narrow for the longest name, the names wrap and the values keep their room.
     let name_w = longest_w.min(content_w - beside_w - value_min_w).max(0.0);
-    let pos = pos2(
-        (anchor.x + 14.0).min(rect.max.x - content_w - 12.0).max(rect.min.x + 8.0),
-        (anchor.y - 40.0).clamp(rect.min.y + 8.0, (rect.max.y - last_h - 12.0).max(rect.min.y + 8.0)),
-    );
+    let clamp_pos = |p: Pos2| {
+        pos2(
+            p.x.clamp(rect.min.x + 8.0, (rect.max.x - content_w - 12.0).max(rect.min.x + 8.0)),
+            p.y.clamp(rect.min.y + 8.0, (rect.max.y - last_h - 12.0).max(rect.min.y + 8.0)),
+        )
+    };
+    let anchored_pos = || {
+        let a = anchor_visible.unwrap_or(rect.center());
+        clamp_pos(pos2(a.x + 14.0, a.y - 40.0))
+    };
+    let pos = if pinned {
+        let p = clamp_pos(pin_pos.unwrap_or_else(anchored_pos));
+        pin_pos = Some(p);
+        p
+    } else {
+        anchored_pos()
+    };
     let mut close = false;
+    let mut pin_toggle = false;
     let mut new_limit = None;
     // Keyed by the feature: egui remembers an area's (and a scroll area's and grid's) size, and
     // the next popup mustn't start from the last one's.
@@ -6218,6 +6256,30 @@ fn popup(app: &mut RustGisApp, ui: &mut Ui, rect: Rect) {
                                 resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, tl!("Zoom To")));
                                 if resp.on_hover_text(tl!("Zoom To")).clicked() {
                                     zoom = true;
+                                }
+                            }
+                            // Pin the pop-up: it then stays open at this screen position while
+                            // the map moves or an empty place is clicked, until pressed again
+                            // (or closed with ×). Left of Zoom To in the right-to-left row.
+                            {
+                                let (r, resp) = ui.allocate_exact_size(vec2(18.0, 18.0), Sense::click());
+                                if pinned {
+                                    ui.painter().rect_filled(r, CornerRadius::same(4), t.accent.gamma_multiply(0.18));
+                                    ui.painter().rect_stroke(
+                                        r,
+                                        CornerRadius::same(4),
+                                        Stroke::new(1.0, t.accent.gamma_multiply(0.55)),
+                                        egui::StrokeKind::Inside,
+                                    );
+                                }
+                                // Monochrome ink like × and the other header glyphs; the tinted chip and
+                                // border (drawn above) show the pinned state instead of recolouring it.
+                                let ink = if resp.hovered() { t.text } else { t.icon };
+                                crate::icons::paint(ui.painter(), r, "pin", ink, ink);
+                                let tip = if pinned { tl!("Unpin Popup") } else { tl!("Pin Popup") };
+                                resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, pinned, tip.to_string()));
+                                if resp.on_hover_text(tip).clicked() {
+                                    pin_toggle = true;
                                 }
                             }
                             // Several features identified: step through them.
@@ -6406,6 +6468,17 @@ fn popup(app: &mut RustGisApp, ui: &mut Ui, rect: Rect) {
     }
     if let (true, Some(id)) = (profile, spectral) {
         crate::spectralui::from_identify(app, id, at);
+    }
+    if pinned && let Some(pp) = &mut app.map.popup {
+        pp.pin_pos = pin_pos;
+    }
+    if pin_toggle {
+        let now = !app.map.popup_pinned;
+        app.map.popup_pinned = now;
+        if let Some(pp) = &mut app.map.popup {
+            // Pin where the panel is now (not at its anchor); unpinned it follows the anchor again.
+            pp.pin_pos = if now { Some(pos) } else { None };
+        }
     }
     if close {
         app.map.popup = None;
@@ -8441,6 +8514,240 @@ mod tests {
         // the panel's right edge, not short of it.
         let gap = panel.right() - close.right();
         assert!((gap - 13.0).abs() <= 1.5, "the close button ends {gap}px from the panel's right edge");
+    }
+
+    /// Just the popup, in a bare harness: fonts are installed once, then `popup` draws each frame.
+    fn bare_popup_harness(app: RustGisApp) -> egui_kittest::Harness<'static, RustGisApp> {
+        let mut fonts = false;
+        let mut h = egui_kittest::Harness::builder().with_size(vec2(1000.0, 700.0)).build_ui_state(
+            move |ui, app: &mut RustGisApp| {
+                if !fonts {
+                    crate::theme::install_fonts(ui.ctx(), &[], None);
+                    fonts = true;
+                    return;
+                }
+                let rect = ui.max_rect();
+                super::popup(app, ui, rect);
+            },
+            app,
+        );
+        h.run_steps(4);
+        h
+    }
+
+    /// A long feature title must yield to the header controls instead of painting underneath
+    /// them: the controls are laid out first, and the title gets only the width left beside them.
+    #[test]
+    fn popup_long_title_leaves_room_for_pin_and_other_controls() {
+        use egui_kittest::kittest::Queryable;
+        let mut app = pixel_app();
+        let title = "DITO Batangas Super Core Data Center";
+        let info = json!({
+            "layer": "datacenters_enriched",
+            "layerId": 0,
+            "fid": 0,
+            "attributes": {
+                "name": title,
+                "address": "Amber Street, 4200 Batangas, Philippines",
+                "city": "Batangas",
+            },
+        });
+        let (map, opened) = (app.session.project.active_map, app.session.opened);
+        app.map.popup = Some(Popup::new(info, Coord::new(10.5, 45.5), map, opened));
+        app.map.popup_rev = app.session.revision;
+        let h = bare_popup_harness(app);
+        // The title also appears as the value in the attribute rows; the header one is top-most.
+        let title_rect =
+            h.query_all_by_label(title).map(|n| n.rect()).min_by(|a, b| a.top().total_cmp(&b.top())).expect("the header title");
+        assert!(title_rect.width() > 40.0, "the header title gets real leftover width, not a collapsed strip: {title_rect:?}");
+        let pin = h.get_by_label("Pin Popup").rect();
+        let zoom = h.get_by_label("Zoom To").rect();
+        let close = h.get_by_label("×").rect();
+        assert!(title_rect.right() <= pin.left() + 0.5, "the long title {title_rect:?} must end before the Pin button {pin:?}");
+        assert!(pin.right() <= zoom.left() + 0.5, "Pin {pin:?} must sit left of Zoom To {zoom:?}");
+        assert!(zoom.right() <= close.left() + 0.5, "Zoom To {zoom:?} must sit left of × {close:?}");
+    }
+
+    /// The Pin button sits immediately left of Zoom To in the popup header.
+    #[test]
+    fn pin_button_sits_left_of_zoom_to_in_the_popup_header() {
+        use egui_kittest::kittest::Queryable;
+        let mut h = selection_harness();
+        h.state_mut().run("tool.set", json!({"tool": "explore"})).unwrap();
+        for _ in 0..4 {
+            h.step();
+        }
+        selection_click(&mut h, [0.5, 0.5]);
+        for _ in 0..4 {
+            h.step();
+        }
+        assert!(h.state().map.popup.is_some(), "the point opened a feature popup");
+        let pin = h.get_by_label("Pin Popup").rect();
+        // The selection ribbon also has a Zoom To button; take the one in the popup header,
+        // nearest the Pin button's row.
+        let zoom = h
+            .query_all_by_label("Zoom To")
+            .map(|n| n.rect())
+            .min_by(|a, b| (a.center().y - pin.center().y).abs().total_cmp(&(b.center().y - pin.center().y).abs()))
+            .expect("a Zoom To button");
+        let close = h
+            .query_all_by_label("×")
+            .map(|n| n.rect())
+            .filter(|r| r.left() > pin.right())
+            .min_by(|a, b| (a.center().y - pin.center().y).abs().total_cmp(&(b.center().y - pin.center().y).abs()))
+            .expect("the close button");
+        assert!(pin.right() <= zoom.left() + 0.5, "Pin {pin:?} must sit left of Zoom To {zoom:?}");
+        assert!(zoom.right() <= close.left() + 0.5, "Zoom To {zoom:?} must sit left of × {close:?}");
+    }
+
+    /// Unpinned, an empty click closes the popup as before. Pinned, empty clicks and panning leave
+    /// it open at the same screen position; clicking another feature replaces what it shows and
+    /// keeps it pinned; pressing Pin again restores the old behaviour.
+    #[test]
+    fn pinned_popup_stays_on_screen_through_blank_clicks_and_panning() {
+        use egui_kittest::kittest::Queryable;
+        let mut h = selection_harness();
+        h.state_mut().run("tool.set", json!({"tool": "explore"})).unwrap();
+        for _ in 0..4 {
+            h.step();
+        }
+        selection_click(&mut h, [0.5, 0.5]);
+        for _ in 0..3 {
+            h.step();
+        }
+        assert!(h.state().map.popup.is_some(), "clicking a point identifies it");
+        selection_click(&mut h, [3.5, 3.5]);
+        h.step();
+        assert!(h.state().map.popup.is_none(), "an empty click closes an unpinned popup");
+
+        selection_click(&mut h, [0.5, 0.5]);
+        for _ in 0..3 {
+            h.step();
+        }
+        h.get_by_label("Pin Popup").click();
+        h.run_steps(2);
+        assert!(h.state().map.popup_pinned, "clicking Pin activates the mode");
+        assert!(h.query_by_label("Unpin Popup").is_some(), "the active pin names its undo action");
+        let pinned_pos = h.state().map.popup.as_ref().unwrap().pin_pos.expect("pinned popup remembers its screen place");
+        selection_click(&mut h, [3.5, 3.5]);
+        for _ in 0..2 {
+            h.step();
+        }
+        assert!(h.state().map.popup.is_some(), "a pinned popup stays open on an empty click");
+
+        let camera = h.state().session.map().camera.center;
+        let blank = selection_screen(&h, [3.5, 3.5]);
+        let end = blank + vec2(60., -30.);
+        selection_pointer(&mut h, blank, Some(true), egui::Modifiers::NONE);
+        selection_pointer(&mut h, end, None, egui::Modifiers::NONE);
+        selection_pointer(&mut h, end, Some(false), egui::Modifiers::NONE);
+        for _ in 0..3 {
+            h.step();
+        }
+        assert_ne!(h.state().session.map().camera.center, camera, "dragging panned the map");
+        assert!(h.state().map.popup.is_some(), "a pinned popup stays open while the map pans");
+        let after = h.state().map.popup.as_ref().unwrap().pin_pos.unwrap();
+        assert!(
+            (after.x - pinned_pos.x).abs() < 0.01 && (after.y - pinned_pos.y).abs() < 0.01,
+            "the pinned popup moved from {pinned_pos:?} to {after:?}"
+        );
+
+        selection_click(&mut h, [2.0, 2.0]);
+        for _ in 0..3 {
+            h.step();
+        }
+        let pp = h.state().map.popup.as_ref().expect("still open after clicking another feature");
+        assert!((pp.at.x - 2.0).abs() < 0.2 && (pp.at.y - 2.0).abs() < 0.2, "clicking another feature replaced the popup");
+        assert!(h.state().map.popup_pinned, "clicking another feature keeps the mode");
+
+        h.get_by_label("Unpin Popup").click();
+        h.run_steps(2);
+        assert!(!h.state().map.popup_pinned);
+        selection_click(&mut h, [3.5, 3.5]);
+        for _ in 0..2 {
+            h.step();
+        }
+        assert!(h.state().map.popup.is_none(), "unpinned, an empty click closes it again");
+    }
+
+    /// × closes the popup but keeps the sticky pin mode, so the next popup opens pinned at its own
+    /// anchor; Unpin restores anchor-following. Pin sits in the header, left of ×.
+    #[test]
+    fn pin_toggle_is_remembered_across_popups_and_x_keeps_the_mode() {
+        use egui_kittest::kittest::Queryable;
+        let make = |app: &RustGisApp, name: &str| {
+            Popup::new(
+                json!({"layer": "layer", "attributes": {"name": name}}),
+                Coord::new(10.5, 45.5),
+                app.session.project.active_map,
+                app.session.opened,
+            )
+        };
+        let mut app = pixel_app();
+        app.map.popup = Some(make(&app, "First"));
+        app.map.popup_rev = app.session.revision;
+        let mut h = bare_popup_harness(app);
+        let pin = h.get_by_label("Pin Popup").rect();
+        let close = h.get_by_label("×").rect();
+        assert!(pin.right() <= close.left() + 1.0, "Pin {pin:?} sits left of × {close:?}");
+        h.get_by_label("Pin Popup").click();
+        h.run_steps(2);
+        assert!(h.state().map.popup_pinned, "clicking Pin activates the mode");
+        assert!(h.query_by_label("Unpin Popup").is_some());
+        let fixed = h.state().map.popup.as_ref().unwrap().pin_pos.expect("pinned popup keeps its screen position");
+        h.run_steps(3);
+        let again = h.state().map.popup.as_ref().unwrap().pin_pos.unwrap();
+        assert!((again.x - fixed.x).abs() < 0.01 && (again.y - fixed.y).abs() < 0.01, "position is stable");
+
+        h.get_by_label("×").click();
+        h.run_steps(2);
+        assert!(h.state().map.popup.is_none(), "× closes the popup");
+        assert!(h.state().map.popup_pinned, "× keeps the pin mode for the next popup");
+
+        let (map, opened) = {
+            let a = h.state();
+            (a.session.project.active_map, a.session.opened)
+        };
+        let info = json!({"layer": "layer", "attributes": {"name": "Second"}});
+        let app = h.state_mut();
+        app.map.popup = Some(Popup::new(info, Coord::new(10.5, 45.5), map, opened));
+        app.map.popup_rev = app.session.revision;
+        h.run_steps(3);
+        assert!(h.state().map.popup_pinned);
+        assert!(h.state().map.popup.as_ref().unwrap().pin_pos.is_some(), "the new popup is pinned at its own anchor");
+        assert!(h.query_by_label("Unpin Popup").is_some());
+        h.get_by_label("Unpin Popup").click();
+        h.run_steps(2);
+        assert!(!h.state().map.popup_pinned);
+        assert!(h.state().map.popup.as_ref().unwrap().pin_pos.is_none(), "unpinned, the popup follows its anchor again");
+    }
+
+    /// Map-view gestures (pan, zoom, empty click, navigation) close an unpinned popup through
+    /// `dismiss_popup`; a pinned popup stays open, while another map still closes it.
+    #[test]
+    fn pinned_popup_ignores_map_view_dismissals_only() {
+        let mut app = pixel_app();
+        let fresh = |app: &RustGisApp| {
+            Popup::new(
+                json!({"layer": "layer", "attributes": {"name": "Pinned"}}),
+                Coord::new(10.5, 45.5),
+                app.session.project.active_map,
+                app.session.opened,
+            )
+        };
+        app.map.popup = Some(fresh(&app));
+        app.map.dismiss_popup();
+        assert!(app.map.popup.is_none(), "an unpinned popup closes on map gestures");
+        app.map.popup = Some(fresh(&app));
+        app.map.popup_pinned = true;
+        for _ in 0..3 {
+            app.map.dismiss_popup();
+        }
+        assert!(app.map.popup.is_some(), "a pinned popup survives view gestures");
+        app.map.popup.as_mut().unwrap().map = app.session.project.active_map + 1;
+        app.map.popup_rev = app.session.revision.wrapping_add(1);
+        follow_popup(&mut app);
+        assert!(app.map.popup.is_none(), "another map closes the popup even while pinned");
     }
 
     /// The popup alone on a map of this size, showing one feature with these attributes.

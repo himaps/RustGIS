@@ -4463,6 +4463,7 @@ Picture unavailable: {format} pictures aren't supported	图片不可用：不支
 Picture unavailable: {reason}	图片不可用：{reason}
 Picture unavailable: {w} × {h} pixels is larger than {max} × {max}	图片不可用：{w} × {h} 像素大于 {max} × {max}
 Pictures	图片
+Pin Popup	固定弹窗
 Pictures, attachments and chart	图片、附件和图表
 Pie	饼形
 Pie Chart	饼图
@@ -7142,6 +7143,7 @@ Unknown shortcut command.	未知的快捷键命令。
 unknown tab: give general, source, display, query or time	未知选项卡：请使用 general、source、display、query 或 time
 UNKNOWN TOOL	未知工具
 Unload the GeoLibre tools and stop loading them when RustGIS starts.	卸载 GeoLibre 工具，并在 RustGIS 启动时不再加载。
+Unpin Popup	取消固定
 Unsaved changes	未保存的更改
 Unsplit Line	合并分割线
 Unsplit Lines	合并线
