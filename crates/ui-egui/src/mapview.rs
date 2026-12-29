@@ -8570,6 +8570,39 @@ mod tests {
         h
     }
 
+    /// A long feature title must yield to the header controls instead of painting underneath
+    /// them: the controls are laid out first, and the title gets only the width left beside them.
+    #[test]
+    fn popup_long_title_leaves_room_for_pin_and_other_controls() {
+        use egui_kittest::kittest::Queryable;
+        let mut app = pixel_app();
+        let title = "DITO Batangas Super Core Data Center";
+        let info = json!({
+            "layer": "datacenters_enriched",
+            "layerId": 0,
+            "fid": 0,
+            "attributes": {
+                "name": title,
+                "address": "Amber Street, 4200 Batangas, Philippines",
+                "city": "Batangas",
+            },
+        });
+        let (map, opened) = (app.session.project.active_map, app.session.opened);
+        app.map.popup = Some(Popup::new(info, Coord::new(10.5, 45.5), map, opened));
+        app.map.popup_rev = app.session.revision;
+        let h = bare_popup_harness(app);
+        // The title also appears as the value in the attribute rows; the header one is top-most.
+        let title_rect =
+            h.query_all_by_label(title).map(|n| n.rect()).min_by(|a, b| a.top().total_cmp(&b.top())).expect("the header title");
+        assert!(title_rect.width() > 40.0, "the header title gets real leftover width, not a collapsed strip: {title_rect:?}");
+        let pin = h.get_by_label("Pin Popup").rect();
+        let zoom = h.get_by_label("Zoom To").rect();
+        let close = h.get_by_label("×").rect();
+        assert!(title_rect.right() <= pin.left() + 0.5, "the long title {title_rect:?} must end before the Pin button {pin:?}");
+        assert!(pin.right() <= zoom.left() + 0.5, "Pin {pin:?} must sit left of Zoom To {zoom:?}");
+        assert!(zoom.right() <= close.left() + 0.5, "Zoom To {zoom:?} must sit left of × {close:?}");
+    }
+
     /// The Pin button sits immediately left of Zoom To in the popup header.
     #[test]
     fn pin_button_sits_left_of_zoom_to_in_the_popup_header() {
