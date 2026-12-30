@@ -119,11 +119,23 @@ fn unique_values_are_categories_with_their_labels_and_a_null_branch() {
         keep_order: false,
         off: Default::default(),
         other_off: false,
+        heading: None,
     };
     let (st, loss) = styled(l);
     let want = case("polygon_categorized");
     assert_eq!((paint(&st), st.style_config.clone().unwrap()), (want["paint"].clone(), want["style_config"].clone()));
     assert!(loss.is_empty(), "{loss:?}");
+
+    // A heading over the classes (#2549) has no place in GeoLens's style: said, the rest the same.
+    let headed = |l: &mut rustgis_map::Layer, text: Option<&str>| {
+        let Renderer::Unique { heading, .. } = &mut l.renderer else { panic!() };
+        *heading = text.map(str::to_string);
+    };
+    headed(l, Some("Land use"));
+    let (with_heading, loss) = styled(l);
+    assert_eq!((paint(&with_heading), with_heading.style_config), (paint(&st), st.style_config));
+    assert_eq!(kinds(&loss), [("symbol_style", "the heading over its classes is left out")]);
+    headed(l, None);
 
     // A null class of its own is the null branch's colour; a decimal value can't be matched.
     if let Renderer::Unique { classes, .. } = &mut l.renderer {
@@ -160,6 +172,9 @@ fn unique_values_are_categories_with_their_labels_and_a_null_branch() {
         kinds(&loss),
         [("rule_style", "6 classes by the expression upper(land_use) are drawn in one colour: GeoLens matches classes on a field")]
     );
+    headed(l, Some("Land use"));
+    let (_, loss) = styled(l);
+    assert_eq!(kinds(&loss).get(1), Some(&("symbol_style", "the heading over its classes is left out")));
 }
 
 #[test]
@@ -312,6 +327,19 @@ fn a_strokes_own_colour_replaces_the_symbols_opacity() {
         l.line_strokes = vec![LineStroke { color, ..Default::default() }];
         assert_eq!(paint(&styled(l).0)["line-opacity"], opacity, "{color:?}");
     }
+
+    // A gradient of one colour is that colour, with nothing to say.
+    let gradient = Some(rustgis_map::LineGradient { from: rgb("ff0000"), to: rgb("ff0000") });
+    l.line_strokes = vec![LineStroke { gradient, ..Default::default() }];
+    let (st, loss) = styled(l);
+    assert_eq!((paint(&st)["line-color"].clone(), kinds(&loss)), (json!("#ff0000"), vec![]));
+
+    // A gradient along the line has no counterpart: its middle colour, said.
+    let gradient = Some(rustgis_map::LineGradient { from: rgb("ff0000"), to: rgb("0000ff") });
+    l.line_strokes = vec![LineStroke { gradient, ..Default::default() }];
+    let (st, loss) = styled(l);
+    assert_eq!(paint(&st)["line-color"], json!("#800080"));
+    assert_eq!(kinds(&loss), [("symbol_style", "a colour gradient along the line is drawn in its middle colour")]);
 }
 
 /// The scale denominator that is MapLibre zoom `z`, by GeoLens's publishing constant.
@@ -357,6 +385,7 @@ fn effects_and_stacks_geolens_has_no_setting_for_are_loss_items() {
     let (_, clean) = styled(l);
     assert!(clean.is_empty(), "{clean:?}");
     l.blend = rustgis_map::effects::Blend::Multiply;
+    l.feature_blend = rustgis_map::effects::Blend::Add;
     l.fill_layers = vec![Default::default(), Default::default()];
     l.extrusion = Some(rustgis_map::effects::Extrusion { field: Some("density".into()), factor: 2.0, ..Default::default() });
     let (st, loss) = styled(l);
@@ -366,7 +395,10 @@ fn effects_and_stacks_geolens_has_no_setting_for_are_loss_items() {
     );
     assert_eq!(
         kinds(&loss),
-        [("symbol_style", "2 stacked fills are drawn as the symbol's fill colour"), ("symbol_style", "not published: Multiply blending")]
+        [
+            ("symbol_style", "2 stacked fills are drawn as the symbol's fill colour"),
+            ("symbol_style", "not published: Multiply blending, Additive blending of its features"),
+        ]
     );
 }
 

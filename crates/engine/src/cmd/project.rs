@@ -689,6 +689,9 @@ fn reset_with_reports(s: &mut Session, mut p: Project, report_views: bool, set_a
     s.table_standalone = None;
     // The layout open when it was saved; one the file doesn't have is the map view (#3446).
     s.active_layout = s.project.saved_open_layout();
+    s.active_report = None;
+    s.active_presentation = None;
+    s.active_notebook = None;
     s.tool = Tool::Explore;
     s.clear_history();
     // Drop any cached network graph whose owning layer left with the replaced project or its undo history.
@@ -1151,7 +1154,7 @@ pub(crate) fn database_needs_open(layer: &rustgis_map::Layer) -> bool {
 fn new(s: &mut Session, p: &Value) -> CmdResult {
     let mut project = Project::new(super::ps(p, "name").unwrap_or("Untitled"));
     if let Some(basemap) = s.new_map_basemap {
-        project.map_mut().basemap = basemap;
+        super::navigate::set_new_look(project.map_mut(), basemap, s.new_map_paper);
     }
     reset(s, project)?;
     s.path = None;
@@ -1910,7 +1913,7 @@ pub(crate) fn take_first_layer_system(s: &mut Session, FirstLayerWatch { opened,
                             continue;
                         }
                         if projection == rustgis_map::Projection::Engineering {
-                            let tiles = super::navigate::ready_map(m, true);
+                            let tiles = super::navigate::ready_drawing_map(m);
                             if tiles > 0 {
                                 removed_tiles.push((m.name.clone(), tiles));
                             }
@@ -2317,11 +2320,6 @@ mod conversion_loss_tests {
         Note::tallied(code, Tally::new(Finder::Gdal, Counted::OtherGeometryType, count))
     }
 
-    fn zm(layer: &str, count: u64) -> Note {
-        Note::loss(LossCode::DroppedZm, format!("GDAL: '{layer}' contains Z or M coordinates on {count} source feature(s)"))
-            .with_tally(Tally::new(Finder::Gdal, Counted::ZmDropped, Some(count)))
-    }
-
     fn texts(notes: &[Note]) -> Vec<&str> {
         notes.iter().map(|n| n.text.as_str()).collect()
     }
@@ -2341,13 +2339,6 @@ mod conversion_loss_tests {
         assert_eq!(
             ConversionLoss::new("First", other(Some(3)), Some(3), false).notice().text,
             "First: GDAL: 3 features of another geometry type were left out"
-        );
-
-        let mut loss = ConversionLoss::new("First", zm("a", 3), Some(3), false);
-        loss.add(Some(5), Some(LossCode::DroppedZm));
-        assert_eq!(
-            loss.notice().text,
-            "2 layers: GDAL: 8 source feature(s) had Z or M coordinates; conversion keeps only XY coordinates; first: First"
         );
     }
 
@@ -2408,14 +2399,14 @@ mod conversion_loss_tests {
                     .into_iter()
                     .zip(1u64..)
                     .map(|(name, n)| {
-                        let notes: Notes = [other(Some(n)), zm(name, n * 10), crs(name), duckdb(n)].into_iter().map(reworded).collect();
+                        let notes: Notes = [other(Some(n)), crs(name), duckdb(n)].into_iter().map(reworded).collect();
                         (name.to_string(), notes)
                     })
                     .collect::<Vec<_>>()
             };
         let said = conversion_notices(layers(false));
         let reworded = conversion_notices(layers(true));
-        assert_eq!(said.len(), 4, "{:?}", texts(&said));
+        assert_eq!(said.len(), 3, "{:?}", texts(&said));
         assert_eq!(said, reworded, "grouped notices are said from their tallies");
         assert!(texts(&said).contains(&"3 layers: GDAL: 6 features of another geometry type were left out; first: A"));
         assert!(texts(&said).contains(&"3 layers: DuckDB: 6 rows of another geometry type were left out; first: A"));

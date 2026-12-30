@@ -1122,9 +1122,9 @@ fn main() -> eframe::Result {
     // Installed plugins, before the first session lists commands and tools.
     let plugin_errors = rustgis_engine::cmd::plugins::load_installed();
     // An unreadable argument was still an attempted file: start blank as for one that fails to open.
-    let mut app = if args.iter().any(|a| a == "--sample") || (files.is_empty() && unreadable_arguments.is_empty()) {
+    let mut app = if args.iter().any(|a| a == "--sample") {
         RustGisApp::with_sample()
-    } else if files.is_empty() {
+    } else if files.is_empty() && unreadable_arguments.is_empty() {
         // A plain launch opens the distribution's own map: the bundled standard map over the
         // ocean, when the installation carries it, the sample otherwise.
         RustGisApp::with_startup_default()

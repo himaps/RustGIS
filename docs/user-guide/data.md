@@ -10,7 +10,7 @@ Formats](data-formats.md).
 | GeoJSON (`.geojson`, `.json`) | Yes | Yes |
 | Delimited text (`.csv`, `.tsv`, `.txt`, recognised `.dat`; also UTF-8 gzip-compressed text) with x/y columns in a supported coordinate system, or WKT geometry | Yes | CSV |
 | Shapefile (`.shp` + `.dbf`, or zipped in a `.zip`) | Yes (the web app also accepts sidecar files picked or dropped together) | Yes (`share.exportLayer`) |
-| GeoPackage (`.gpkg`, feature tables) | Yes | Yes (desktop) |
+| GeoPackage (`.gpkg`, feature and attribute tables) | Yes | Yes (desktop) |
 | GeoParquet (`.parquet`, `.geoparquet`, WKB geometry) | Yes | Yes |
 | FlatGeobuf (`.fgb`) | Yes | Yes (`share.exportLayer`) |
 | KML/KMZ (with their styles), GPX | Yes | Yes |
@@ -66,18 +66,25 @@ Geodatabase that RustGIS reads itself, with layers of several geometry types, ad
 first and its points last, so its points are drawn on top (in a geodatabase with feature
 datasets, within each dataset), and a KML's ground overlays go under them. A name given goes to the
 first map layer added, the bottom one (a standalone table only gets it when the file has no map
-layer). A GeoPackage adds its tables in name order, and a file read
+layer). A GeoPackage adds its feature tables, then its rasters and
+attribute tables, each in name order, and a file read
 through GDAL keeps its layers in the file's order and orders only the types within each layer.
-GeoPackage attribute-only tables are not supported. Adding a whole file reports their count in one
-notice. Tile and other unsupported GeoPackage contents are also counted by type. The omission counts
-cover catalog entries without a registered geometry column; unknown content types are combined into
-one counted "other" group. Only contents registered in `gpkg_contents` are considered; arbitrary
-unregistered SQLite tables are ignored. Desktop uploads add their first feature table, with the
-existing note naming how many feature tables the file contains. Browser uploads with virtual
+GeoPackage attribute tables and views (`attributes` in `gpkg_contents`) are added as standalone
+tables, after the feature and raster tables and within the same 32 (the web app reads tables,
+not views). An attribute view needs no column of different integers: without one, its rows are
+numbered as they are read. One that can't be read is left out with a notice, and
+the rest are added. QGIS's `layer_styles` table, which holds its layer styles rather than data, is
+neither listed nor added with the file, which a notice says; `"layer"` still picks it. Tile and
+other unsupported GeoPackage contents are counted by type in one notice. The omission counts cover
+catalog entries without a registered geometry column; unknown content types are combined into one
+counted "other" group. Only contents registered in `gpkg_contents` are considered; arbitrary
+unregistered SQLite tables are ignored. Desktop uploads add their first feature table (with the
+existing note naming how many feature tables the file contains), then raster and attribute tables
+within the 32-table limit. Browser uploads with virtual
 generated `table_name` or `data_type` catalog columns cannot be evaluated and are refused with an
-explanation; materialize these columns or select a feature table explicitly. A file containing only
-attribute or tile tables is refused with the count. Selecting a feature table explicitly adds only
-that table.
+explanation; materialize these columns or select a table explicitly. A file containing only tile
+tables that can't be read is refused with the count. Selecting a table explicitly adds only that
+table.
 
 One layer of a GPX, KML, KMZ or GeoRSS file picked with `"layer"` brings the notices of what that
 layer lost, and of what no layer holds, such as a feed's items with no place. What the other layers
@@ -169,6 +176,8 @@ geometry, and EWKT's `SRID=`). With no projected coordinate system or explicit c
 RustGIS compares complete longitude/latitude and X/Y pairs regardless of column order.
 X/Y includes planar aliases such as easting/northing. RustGIS counts in-range, non-0,0 positions
 for each pair, preferring longitude/latitude when the counts are equal and nonzero.
+A comma in X or Y could group thousands of metres, so that row does not count towards X/Y
+when the pairs compete. X/Y is still used if it has numbers and longitude/latitude is empty.
 That pair is used for the whole file. Automatic detection keeps X/Y and longitude/latitude
 separate. If it finds candidate names for both axes but no matching pair or WKT column,
 the file opens as a table with a notice naming the candidates so you can choose x and y.
@@ -201,9 +210,17 @@ the table's name beside it (`input_name`). The **XY Table To Point** tool
 ([Geoprocessing](analysis.md), and a table's right-click menu) makes points of a table already in
 the project, from two fields of coordinates and their coordinate system. The points keep the table's
 numbers, held in that system, which exports use by default; a row whose numbers have no place in
-longitude/latitude gets no point. In a coordinate field of text, XY Table To Point reads a single
-comma as the decimal separator (`1,234` is 1.234) and never reads thousands separators; that is
-separate from how a delimited-text file's columns are read, below.
+longitude/latitude gets no point.
+
+Add Data places points from the same field values as XY Table To Point. In a numeric column,
+the grouping rules below apply. For example, with `1.5` in the column, `1,234` means 1234.
+With `12,5` in the column, `1,234` means 1.234.
+
+When the field stays text, both accept a decimal point or a single decimal comma. In text,
+`1,234` means 1.234 and `1,234.5` gives no point. If commas separate the columns, quote the
+cell (`"1,234"`). When a column with grouped-looking values stays text, a notice names the
+column and counts the cells whose commas were read as decimal marks to place points. XY Table To
+Point counts them too. A comma that can only be a decimal mark (`-18,48261`) isn't counted.
 
 **Numbers written with thousands separators.** A delimited-text column whose values are all
 plain numbers or grouped numbers (`"12,345"`, `"1,234,567.5"`, or `"1.234.567,5"` with `.` as the
@@ -438,6 +455,28 @@ are measured, and the exception for polar rings, are under
 See [Editing](editing.md) for field
 calculations and data-design rules. Streamed layers must first be loaded with **Load All
 Features**.
+
+**Joins kept on a layer.** `layer.addJoin` adds the fields of a standalone table, or of another layer
+of the map, to a feature layer by a key, one row to one (the first row of a repeated key), without
+making a new layer:
+
+```bash
+rustgis-cli run --data areas.geojson --data census.csv \
+  --cmd 'layer.addJoin={"layer":"areas","field":"code","joinTable":"census"}'
+```
+
+The fields are named `census.people` and are read-only; quote the name in an expression
+(`"census.people" > 100`). The join is saved with the project, its values follow changes to the keys,
+the layer's rows and the joined side, and an export keeps the values as fields of its own. Saving to the layer's source
+leaves them out. `layer.removeJoin` and `layer.removeAllJoins` take them away. Layers read in place,
+and layers edited in a GeoPackage or PostGIS table, can't have joins. A saved project keeps which
+table or layer is joined, so a rename, or another layer given its name, changes nothing. A layer
+file or a layer copied elsewhere finds the joined side by its name, among tables for a join of a
+table and among layers for a join of a layer. A map imported from a project (`.rgis`) or a saved map
+(`.rgismap`) reads a joined layer that comes with it, and finds a joined table by name. A layer copied,
+saved in a group file or taken offline together with the layer it joins reads that copy.
+A definition query or display filter that can no longer read a joined field, as after that column is
+deleted, filters nothing, and a notice says so.
 
 **Codes for missing values.** Some published tables write a missing value as a number, such as
 -99997, which then counts in means, sums and class breaks. When a layer or table added from a file
@@ -1901,14 +1940,15 @@ feature count takes, when that alone is too much, or about what the part it read
 the whole file. When it can't determine total memory, the cap is given up to 4 GiB. The web app allows
 caps up to 1,024 MiB to leave space for the rest of the app. The preference is kept with the
 app's settings.
-Several tables of a database added at once (PostGIS, MySQL, MariaDB, SQL Server or a DuckDB file)
-also share one allowance for the rows loaded into memory: three-quarters of the computer's memory
+Several tables of a database (PostGIS, MySQL, MariaDB, SQL Server or a DuckDB file) or of a
+GeoPackage added at once also share one allowance for the rows loaded into memory: three-quarters of the computer's memory
 less what RustGIS already holds, and no more than is free less a margin, but at least 256 MiB; 4 GiB
 when total memory is unknown; or the custom cap when that is less. A table that doesn't fit beside
 those loaded before it is left out whole. A notice
 ([`dropped.table-limit`](loss-codes.md#dropped.table-limit)) counts these tables and names the first
 few, and the command's result lists them in `skipped`: add one by name with `"layer"`, when it may use the
-whole budget, or read them in place with `"stream": true`.
+whole budget, or read them in place with `"stream": true` (not a GeoPackage's attribute tables or
+local engineering drawings, which are always copied). A GeoPackage's feature tables are read before its attribute tables.
 
 For a command-line invocation, use `--read-budget-mib N`. In Python use
 `rustgis.Session(read_budget_mib=N)`, or `s.run("gp.readBudget", mib=N)` for an existing session.

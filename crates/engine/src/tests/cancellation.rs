@@ -117,6 +117,7 @@ pub(super) fn long_commands(boundaries: bool, shard: usize, shards: usize) {
         ("raster.project", json!({"layer": dem, "crs": 32632, "cellSize": 200, "extent": "Squares", "resampling": "mode"})),
         ("raster.rasterize", json!({"layer": "Squares", "field": "name", "cellSize": 0.0005, "path": out("burned.tif")})),
         ("raster.mosaic", json!({"inputs": ["dem_later", out("tile.tif"), dem], "path": out("mosaic.tif")})),
+        ("raster.mosaic", json!({"inputs": ["dem_later", dem], "operator": "mean"})),
         ("stac.addMosaic", json!({"path": out("tiles.json")})),
         (
             "dl.classify",
@@ -185,6 +186,7 @@ pub(super) fn long_commands(boundaries: bool, shard: usize, shards: usize) {
     }
 
     let stac = super::serve_stac_items(&["a", "b"]).0;
+    let atlas = super::extract_session(session(&s), &super::serve_ranges(super::extract_fixture()).0);
     let exports = [
         ("data.convert", json!({"layer": "Cities", "format": "geojson", "path": out("converted.geojson")})),
         ("share.exportLayer", json!({"layer": "Cities", "path": out("cities.geojson")})),
@@ -203,6 +205,7 @@ pub(super) fn long_commands(boundaries: bool, shard: usize, shards: usize) {
         ("share.exportMap", json!({"path": out("map.pdf"), "width": 64, "height": 48})),
         ("map.exportOrbit", json!({"path": out("orbit.zip"), "frames": 3, "width": 64, "height": 64, "dpi": 48})),
         ("map.exportBlock", json!({"path": out("block.glb"), "texture": 256})),
+        ("map.extractTiles", json!({"name":"Atlas","bounds":[0,0,12,45],"minZoom":1,"maxZoom":1,"path":out("east.pmtiles")})),
         ("animation.export", json!({"path": out("animation.zip"), "fps": 2, "width": 64, "height": 64})),
         ("layout.export", json!({"path": out("layout.pdf"), "dpi": 36})),
         ("report.export", json!({"path": out("report.pdf"), "dpi": 36})),
@@ -321,7 +324,9 @@ pub(super) fn long_commands(boundaries: bool, shard: usize, shards: usize) {
         if block {
             s.run("map.terrain", &json!({"layer": dem, "block": {}})).unwrap();
         }
-        let input = if *command == "offline.package" {
+        let input = if *command == "map.extractTiles" {
+            &atlas
+        } else if *command == "offline.package" {
             &field
         } else if p["band"] == "all" {
             &bands
@@ -564,12 +569,24 @@ pub(super) fn long_commands(boundaries: bool, shard: usize, shards: usize) {
     }
     // Original TIFF headers share the read queue and both cancellation sweeps.
     read(&s, "raster.imageGrid", &json!({"layer": dem}));
-    // Check Fit and Compare All of the Georeference pane are made ahead on a thread, a Cancel stopping them.
+    // The fit and Compare All of the Georeference pane are made ahead on a thread, a Cancel stopping them.
     read(
         &s,
         "raster.gcpFit",
         &json!({"compare": true, "points": [[0, 0, 10.0, 45.0], [10, 0, 10.01, 45.0], [0, 10, 10.0, 44.99], [10, 10, 10.01, 44.99]]}),
     );
+    // A search area widened is made ahead on a thread, a Cancel stopping it between the buffer's pieces (#5956).
+    {
+        let line: Vec<[f64; 2]> = (0..40).map(|i| [10.0 + f64::from(i) * 0.001, 45.0 + f64::from(i % 2) * 0.001]).collect();
+        let shape = json!({"type": "LineString", "coordinates": line});
+        read(&s, "stac.exportScript", &json!({"as": "bash", "intersects": shape, "buffer": 50}));
+        std::fs::write(out("search-area.geojson"), shape.to_string()).unwrap();
+        read(&s, "stac.area", &json!({"path": out("search-area.geojson"), "buffer": 50}));
+        // A search asks its server on the same thread, and a static catalog's documents a few at a time (#6339).
+        let base = super::stac_catalog(100_000);
+        read(&s, "stac.search", &json!({"url": format!("{base}/v1"), "intersects": shape, "buffer": 50}));
+        read(&s, "stac.search", &json!({"url": format!("{base}/c/catalog.json")}));
+    }
     // A warp of a raster through its control points is made ahead on a thread, a Cancel reaching its rows.
     read(
         &s,
@@ -1333,7 +1350,8 @@ fn history(s: &Session) -> (Vec<StepSnap>, Vec<StepSnap>, Value) {
             })
             .collect::<Vec<_>>()
     };
-    let state = json!([s.state(), s.dirty(), s.active_layer, s.active_layout, s.pending.len(), s.plugin_runs.len(), s.raster_runs.len()]);
+    let state =
+        json!([s.state(), s.dirty(), s.active_layer, s.active_layout, s.pending.len(), s.plugin_runs.len(), s.work.raster_runs.len()]);
     (steps_of(&s.undo), steps_of(&s.redo), state)
 }
 

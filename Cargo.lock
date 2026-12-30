@@ -3227,6 +3227,12 @@ dependencies = [
 ]
 
 [[package]]
+name = "jpeg-decoder"
+version = "0.3.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "00810f1d8b74be64b13dbf3db89ac67740615d6c891f0e7b6179326533011a07"
+
+[[package]]
 name = "js-sys"
 version = "0.3.106"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -5335,7 +5341,7 @@ dependencies = [
 
 [[package]]
 name = "rustgis"
-version = "0.13.0-fork1"
+version = "0.14.0-fork1"
 dependencies = [
  "eframe",
  "egui",
@@ -5362,7 +5368,7 @@ dependencies = [
 
 [[package]]
 name = "rustgis-analysis"
-version = "0.13.0-fork1"
+version = "0.14.0-fork1"
 dependencies = [
  "a5",
  "foldhash 0.2.0",
@@ -5380,7 +5386,7 @@ dependencies = [
 
 [[package]]
 name = "rustgis-assistant"
-version = "0.13.0-fork1"
+version = "0.14.0-fork1"
 dependencies = [
  "base64 0.23.1",
  "crc32fast",
@@ -5402,7 +5408,7 @@ dependencies = [
 
 [[package]]
 name = "rustgis-cli"
-version = "0.13.0-fork1"
+version = "0.14.0-fork1"
 dependencies = [
  "image",
  "rustgis-assistant",
@@ -5415,7 +5421,7 @@ dependencies = [
 
 [[package]]
 name = "rustgis-data"
-version = "0.13.0-fork1"
+version = "0.14.0-fork1"
 dependencies = [
  "arrow-array",
  "arrow-schema",
@@ -5465,6 +5471,7 @@ dependencies = [
  "shapefile",
  "sysinfo",
  "tempfile",
+ "terrio",
  "terrio-crs",
  "thiserror 2.0.24",
  "tiberius",
@@ -5486,7 +5493,7 @@ dependencies = [
 
 [[package]]
 name = "rustgis-engine"
-version = "0.13.0-fork1"
+version = "0.14.0-fork1"
 dependencies = [
  "aws-lc-rs",
  "base64 0.23.1",
@@ -5522,7 +5529,7 @@ dependencies = [
 
 [[package]]
 name = "rustgis-geolibre"
-version = "0.13.0-fork1"
+version = "0.14.0-fork1"
 dependencies = [
  "flate2",
  "log",
@@ -5539,7 +5546,7 @@ dependencies = [
 
 [[package]]
 name = "rustgis-geom"
-version = "0.13.0-fork1"
+version = "0.14.0-fork1"
 dependencies = [
  "geographiclib-rs",
  "proptest",
@@ -5549,7 +5556,7 @@ dependencies = [
 
 [[package]]
 name = "rustgis-keychain"
-version = "0.13.0-fork1"
+version = "0.14.0-fork1"
 dependencies = [
  "apple-native-keyring-store",
  "keyring-core",
@@ -5560,7 +5567,7 @@ dependencies = [
 
 [[package]]
 name = "rustgis-map"
-version = "0.13.0-fork1"
+version = "0.14.0-fork1"
 dependencies = [
  "base64 0.23.1",
  "chrono",
@@ -5576,7 +5583,7 @@ dependencies = [
 
 [[package]]
 name = "rustgis-mobile"
-version = "0.13.0-fork1"
+version = "0.14.0-fork1"
 dependencies = [
  "android_logger",
  "base64 0.23.1",
@@ -5604,7 +5611,7 @@ dependencies = [
 
 [[package]]
 name = "rustgis-plugins"
-version = "0.13.0-fork1"
+version = "0.14.0-fork1"
 dependencies = [
  "base64 0.23.1",
  "log",
@@ -5624,7 +5631,7 @@ dependencies = [
 
 [[package]]
 name = "rustgis-python"
-version = "0.13.0-fork1"
+version = "0.14.0-fork1"
 dependencies = [
  "pyo3",
  "pyo3-build-config",
@@ -5638,7 +5645,7 @@ dependencies = [
 
 [[package]]
 name = "rustgis-render"
-version = "0.13.0-fork1"
+version = "0.14.0-fork1"
 dependencies = [
  "ab_glyph",
  "base64 0.23.1",
@@ -5667,12 +5674,13 @@ dependencies = [
 
 [[package]]
 name = "rustgis-tiles"
-version = "0.13.0-fork1"
+version = "0.14.0-fork1"
 dependencies = [
  "aws-lc-rs",
  "base64 0.23.1",
  "brotli 9.0.0",
  "brotli-decompressor 6.0.1",
+ "flate2",
  "geo 0.33.1",
  "getrandom 0.4.4",
  "image",
@@ -5694,7 +5702,7 @@ dependencies = [
 
 [[package]]
 name = "rustgis-ui-egui"
-version = "0.13.0-fork1"
+version = "0.14.0-fork1"
 dependencies = [
  "base64 0.23.1",
  "bytemuck",
@@ -5722,7 +5730,7 @@ dependencies = [
 
 [[package]]
 name = "rustgis-ui-touch"
-version = "0.13.0-fork1"
+version = "0.14.0-fork1"
 dependencies = [
  "egui",
  "egui_kittest",
@@ -5734,7 +5742,7 @@ dependencies = [
 
 [[package]]
 name = "rustgis-web"
-version = "0.13.0-fork1"
+version = "0.14.0-fork1"
 dependencies = [
  "eframe",
  "egui",
@@ -5888,6 +5896,15 @@ checksum = "081105773b1c0ff138641d8d27206aa1ea08fe604736a17f5af7d3c49f1500d7"
 dependencies = [
  "bigdecimal",
  "libm",
+]
+
+[[package]]
+name = "same-file"
+version = "1.0.6"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "93fc1dc3aaa9bfed95e02e6eadabb4baf7e3078b0bd1b4d7b6b0b68378900502"
+dependencies = [
+ "winapi-util",
 ]
 
 [[package]]
@@ -6588,9 +6605,42 @@ dependencies = [
 ]
 
 [[package]]
+name = "terrio"
+version = "0.16.1"
+source = "git+https://github.com/opengeos/terrio?rev=f98dbe8699a1c8098683dd7795ae952560e2d92d#f98dbe8699a1c8098683dd7795ae952560e2d92d"
+dependencies = [
+ "bytemuck",
+ "encoding_rs",
+ "flate2",
+ "half",
+ "jpeg-decoder",
+ "libc",
+ "memchr",
+ "png",
+ "quick-xml 0.42.0",
+ "rayon",
+ "rustix 1.1.7",
+ "same-file",
+ "serde",
+ "serde_json",
+ "shlex",
+ "tar",
+ "tempfile",
+ "terrio-crs",
+ "thiserror 2.0.24",
+ "tiff",
+ "weezl 0.2.1",
+ "windows-sys 0.101.0",
+ "zip",
+ "zlib-rs",
+ "zrip",
+ "zune-core",
+]
+
+[[package]]
 name = "terrio-crs"
-version = "0.5.0"
-source = "git+https://github.com/opengeos/terrio?rev=b8928481333b707a0b72bd3701fb1b9d9c00ad52#b8928481333b707a0b72bd3701fb1b9d9c00ad52"
+version = "0.6.1"
+source = "git+https://github.com/opengeos/terrio?rev=f98dbe8699a1c8098683dd7795ae952560e2d92d#f98dbe8699a1c8098683dd7795ae952560e2d92d"
 dependencies = [
  "geographiclib-rs",
  "libc",
@@ -8048,6 +8098,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "windows-sys"
+version = "0.101.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "eed2df9f5f458664c87437f6758f0d93085b06433bf66b2b84c23c19f3d2012c"
+dependencies = [
+ "windows-link 0.101.0",
+]
+
+[[package]]
 name = "windows-targets"
 version = "0.52.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -8321,7 +8380,7 @@ checksum = "e450f9b2ed1dff33c94c12589a87338689467b9c4f5d8a5710bd09a847d2c8a7"
 
 [[package]]
 name = "xtask"
-version = "0.13.0-fork1"
+version = "0.14.0-fork1"
 dependencies = [
  "serde_json",
  "sevenz-rust2",
@@ -8613,9 +8672,9 @@ dependencies = [
 
 [[package]]
 name = "zrip"
-version = "0.8.27"
+version = "0.8.38"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "f4e6e42015358c525cdd20b7e110ac8f25838efacfe89a4f5890b9c464a6c270"
+checksum = "25d43ca11f6db9a3e1ad73591c20c342aacafbb70b71f76f8fb79a503c0021bc"
 dependencies = [
  "zrip-core",
  "zrip-decode",
@@ -8624,15 +8683,15 @@ dependencies = [
 
 [[package]]
 name = "zrip-core"
-version = "0.14.2"
+version = "0.14.8"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "47a015d2504d12688520bc7ba375a08ded1c1838795e21d2a0c12a4312614152"
+checksum = "b8856878f4715c1f7a8ba869fbf4a5769cdd7983e1955bcae44443581d35b309"
 
 [[package]]
 name = "zrip-decode"
-version = "0.8.20"
+version = "0.8.28"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "58d8a5160431444760787034d0c732ba1bf2a9925364aa4f7497bfee76f51c3f"
+checksum = "276c76ef69db206269cfa373e8b62e4f9daebde8623d12400269f77f4ef98aa0"
 dependencies = [
  "fearless_simd",
  "zrip-core",
@@ -8640,9 +8699,9 @@ dependencies = [
 
 [[package]]
 name = "zrip-encode"
-version = "0.10.4"
+version = "0.10.12"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "5aaf5071da1730bd45ba87479d223a27215cab35371334f5533e7fb94ad0fc07"
+checksum = "a2fe7c1465e324b5ccb9f0faffada72c93c2a452c3ac1463d031748146f13898"
 dependencies = [
  "fearless_simd",
  "zrip-core",

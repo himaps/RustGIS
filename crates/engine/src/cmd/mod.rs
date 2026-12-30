@@ -40,6 +40,7 @@ pub mod imagery;
 pub(crate) mod in_blocks;
 mod info_chart;
 pub mod items;
+pub(crate) mod join;
 pub(crate) mod kept_read;
 pub(crate) mod label_report;
 pub mod labels;
@@ -127,6 +128,7 @@ pub fn all() -> Vec<CommandSpec> {
     v.extend(connections::commands());
     v.extend(layer::commands());
     v.extend(bundle::commands());
+    v.extend(join::commands());
     v.extend(diagram::commands());
     v.extend(group::commands());
     v.extend(layer_copy::commands());
@@ -302,17 +304,12 @@ pub(crate) fn saved_zm_note(n: usize, (z, m): (bool, bool), target: &str) -> Opt
 }
 
 /// An opaque colour under `k`: absent `None`, null `Some(None)`, `"#RRGGBB"` `Some(Some(colour))`;
-/// anything else, a translucent `#RRGGBBAA` included, refused. Six hex digits exactly: `from_hex`
-/// alone would take a sign in a pair ("#+F0000").
+/// anything else, a translucent `#RRGGBBAA` included, refused.
 pub(crate) fn opaque_color(p: &Value, k: &str) -> Result<Option<Option<rustgis_map::Rgba>>, String> {
     match p.get(k) {
         None => Ok(None),
         Some(Value::Null) => Ok(Some(None)),
-        Some(Value::String(c)) => c
-            .trim()
-            .strip_prefix('#')
-            .filter(|h| h.len() == 6 && h.bytes().all(|b| b.is_ascii_hexdigit()))
-            .and_then(rustgis_map::Rgba::from_hex)
+        Some(Value::String(c)) => rustgis_map::Rgba::from_opaque_hex(c)
             .map(|rgba| Some(Some(rgba)))
             .ok_or_else(|| ErrorCode::InvalidParameter.message(format!("{k} must be \"#RRGGBB\" (opaque), not '{c}'"))),
         Some(_) => Err(ErrorCode::InvalidParameter.message(format!("{k} must be \"#RRGGBB\" or null"))),

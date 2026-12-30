@@ -1544,7 +1544,8 @@ fn paint_split_view(app: &mut RustGisApp, ui: &mut Ui, other: usize, rect: Rect,
         && m.camera.bearing == 0.0
         && m.camera.pitch == 0.0
         && m.view.effects.is_none()
-        && m.view.color_vision == rustgis_engine::map::view::ColorVision::Normal;
+        && m.view.color_vision == rustgis_engine::map::view::ColorVision::Normal
+        && !rustgis_engine::render::blends(m, &view);
     // Fresh GPU scene? Keep it. Stale? Rebuild. Either way `rendered_gpu` tracks whether the
     // split map draws from `split_gpu` this frame.
     let unlocked = m.label_lock.is_none();
@@ -1720,7 +1721,8 @@ fn paint_map(app: &mut RustGisApp, ui: &mut Ui, rect: Rect, ppp: f32, time: f64)
         && ((cam.bearing == 0.0 && cam.pitch == 0.0)
             || (app.map.gpu_turn_declined != Some(rev) && rustgis_engine::render::gpu_may_turn(app.session.map(), &turned_view)))
         && app.session.map().view.effects.is_none()
-        && app.session.map().view.color_vision == rustgis_engine::map::view::ColorVision::Normal;
+        && app.session.map().view.color_vision == rustgis_engine::map::view::ColorVision::Normal
+        && !rustgis_engine::render::blends(app.session.map(), &turned_view);
     let mut draped = if globe_view && moving {
         let (key, tiles) = drape_state(app);
         app.map.drape.prepare(ui.ctx(), app.session.map_mut(), key, tiles, w, h, ppp, time)
@@ -9762,21 +9764,24 @@ mod tests {
     }
 
     fn selection_harness() -> egui_kittest::Harness<'static, RustGisApp> {
+        selection_harness_of(vec2(1400.0, 860.0))
+    }
+
+    fn selection_harness_of(size: egui::Vec2) -> egui_kittest::Harness<'static, RustGisApp> {
         let mut app = RustGisApp::new(rustgis_engine::Session::new(rustgis_engine::Project::default()));
         app.run("layer.template", json!({"template": "points", "name": "Points"})).unwrap();
         for point in [[0.5, 0.5], [2.0, 2.0], [2.5, 0.5], [4.0, 4.0]] {
             app.run("edit.addFeature", json!({"layer": "Points", "geometry": {"type": "Point", "coordinates": point}})).unwrap();
         }
         app.run("select.clear", Value::Null).unwrap();
-        let mut h =
-            egui_kittest::Harness::builder().with_size(vec2(1400.0, 860.0)).with_step_dt(0.016).with_max_steps(10_000).build_ui_state(
-                |ui, app: &mut RustGisApp| {
-                    let ctx = ui.ctx().clone();
-                    app.logic(&ctx);
-                    app.ui(ui);
-                },
-                app,
-            );
+        let mut h = egui_kittest::Harness::builder().with_size(size).with_step_dt(0.016).with_max_steps(10_000).build_ui_state(
+            |ui, app: &mut RustGisApp| {
+                let ctx = ui.ctx().clone();
+                app.logic(&ctx);
+                app.ui(ui);
+            },
+            app,
+        );
         h.step();
         h.state_mut().run("map.zoomToExtent", json!({"extent": [-1, -1, 5, 5]})).unwrap();
         for _ in 0..5 {
@@ -10319,7 +10324,8 @@ mod tests {
     /// keeps its turn.
     #[test]
     fn move_scan_turns_the_scan_by_its_handle() {
-        let mut h = selection_harness();
+        // Tall enough for the map to keep its room over the dock the control points take under it (#6340).
+        let mut h = selection_harness_of(vec2(1400.0, 1300.0));
         let png = crate::georefscan::TEST_SCAN_PNG;
         h.state_mut().run("layer.addDataBytes", json!({"fileName": "plate.png", "data": png})).unwrap();
         let id = h.state().session.map().layer_by_name("plate").unwrap().id;
