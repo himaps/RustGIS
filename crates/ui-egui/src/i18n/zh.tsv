@@ -4464,10 +4464,10 @@ Picture unavailable: {format} pictures aren't supported	图片不可用：不支
 Picture unavailable: {reason}	图片不可用：{reason}
 Picture unavailable: {w} × {h} pixels is larger than {max} × {max}	图片不可用：{w} × {h} 像素大于 {max} × {max}
 Pictures	图片
-Pin Popup	固定弹窗
 Pictures, attachments and chart	图片、附件和图表
 Pie	饼形
 Pie Chart	饼图
+Pin Popup	固定弹窗
 Pipe	竖线
 Pitch	俯仰角
 Pivot Field	透视字段
