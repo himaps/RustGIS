@@ -4,6 +4,7 @@
 use rustgis_data::raster::Crs;
 use rustgis_data::{Coord, Dataset, Field, FieldType, Geometry, GeometryType, Value as Cell};
 use serde_json::{Value, json};
+use std::borrow::Cow;
 
 use crate::{Project, Session};
 
@@ -752,8 +753,9 @@ fn a_held_layer_is_rasterized_alike() {
     );
     assert_eq!(a, b);
     // And the same cells: every value, the no-data ones too.
-    let [ga, gb] = [(&ss[0], &a), (&ss[1], &b)]
-        .map(|(s, v)| s.map().layer(v["layer"].as_u64().unwrap() as u32).unwrap().raster.as_ref().unwrap().data.clone().unwrap());
+    let [ga, gb] = [(&ss[0], &a), (&ss[1], &b)].map(|(s, v)| {
+        s.map().layer(v["layer"].as_u64().unwrap() as u32).unwrap().raster.as_ref().unwrap().preview_ok("test fixture").cloned().unwrap()
+    });
     assert_eq!((ga.width, ga.height), (gb.width, gb.height));
     let cells = |g: &rustgis_data::raster::Raster| {
         (0..g.height)
@@ -786,7 +788,8 @@ fn an_interpolation_extent_naming_a_held_layer_takes_its_box() {
     for tool in ["idwInterpolation", "kriging"] {
         let p = json!({"tool": tool, "params": {"input": "Wells", "field": "n", "extent": "Parcels", "pixelSize": 0.001, "output": tool}});
         run_both(&mut ss, "gp.run", &p);
-        let [a, b] = [&ss[0], &ss[1]].map(|s| s.map().layer_by_name(tool).unwrap().raster.as_ref().unwrap().data.clone().unwrap());
+        let [a, b] = [&ss[0], &ss[1]]
+            .map(|s| s.map().layer_by_name(tool).unwrap().raster.as_ref().unwrap().preview_ok("test fixture").cloned().unwrap());
         // Parcels reach 11.5..11.525 east, 48.7..48.725 north: 25 cells across, or 26 where the
         // division lands a hair past 25.
         assert_eq!(a.crs, Crs::LonLat, "{tool}");
@@ -872,8 +875,9 @@ fn a_held_layer_feeds_other_layers_alike() {
     // Cells off the wells' box's edges (the held layer's is a hair larger: see the extent above).
     let [a, b] =
         run_both(&mut ss, "analysis.interpolate", &json!({"layer": "Wells", "field": "n", "cellSize": 0.0015, "crs": "EPSG:4326"}));
-    let grid =
-        |s: &Session, v: &Value| s.map().layer(v["layer"].as_u64().unwrap() as u32).unwrap().raster.as_ref().unwrap().data.clone().unwrap();
+    let grid = |s: &Session, v: &Value| {
+        s.map().layer(v["layer"].as_u64().unwrap() as u32).unwrap().raster.as_ref().unwrap().preview_ok("test fixture").cloned().unwrap()
+    };
     let (ga, gb) = (grid(&ss[0], &a), grid(&ss[1], &b));
     assert_eq!((ga.width, ga.height), (gb.width, gb.height));
     let [va, vb] = [&ga, &gb].map(|g| {
@@ -988,12 +992,16 @@ fn a_sync_leaves_a_source_feature_it_cant_place_as_stored() {
     crate::cmd::workspace::sync_area(&mut s, ai, &returned, "").unwrap();
     let wells = &s.map().layer_by_name("Wells").unwrap().dataset;
     assert_eq!(wells.value(1, wells.field_index("n").unwrap()), &Cell::Int(99));
-    assert_eq!(wells.features.row(far_row).and_then(|r| r.geometry().cloned()), Some(far.clone()), "kept as stored");
+    assert_eq!(wells.features.row(far_row).and_then(|r| r.geometry().map(Cow::into_owned)), Some(far.clone()), "kept as stored");
     assert_eq!(wells.coord_crs(), UTM);
     // A feature of the area moved in the source to such a place can't be compared: refused,
     // naming it.
     let id = wells.features.row(0).unwrap().id();
-    s.map_mut().layers.iter_mut().find(|l| l.name == "Wells").unwrap().dataset.features.set_geometry(0, Some(far));
+    s.map_mut().layers.iter_mut().find(|l| l.name == "Wells").unwrap().dataset.features.set_geometry(
+        0,
+        Some(far),
+        &mut rustgis_data::ZmDrops::default(),
+    );
     let returned = s.project.maps.iter().find(|m| m.name == "Field (offline)").unwrap().clone();
     let e = crate::cmd::workspace::sync_area(&mut s, ai, &returned, "").unwrap_err();
     assert!(e.contains(&format!("feature {id} has a place in")) && e.contains("can't be compared"), "{e}");
@@ -1130,7 +1138,7 @@ fn a_held_layers_undrawable_features_are_said_once() {
 /// Every cell of a raster layer named in a command's answer.
 fn raster_cells(s: &Session, answer: &Value) -> (u32, u32, Vec<Option<f32>>) {
     let id = answer["layer"].as_u64().unwrap_or_else(|| panic!("no layer in {answer}")) as u32;
-    let g = s.map().layer(id).unwrap().raster.as_ref().unwrap().data.clone().unwrap();
+    let g = s.map().layer(id).unwrap().raster.as_ref().unwrap().preview_ok("test fixture").cloned().unwrap();
     let cells =
         (0..g.height).flat_map(|y| (0..g.width).map(move |x| (x, y))).map(|(x, y)| g.value(0, i64::from(x), i64::from(y))).collect();
     (g.width, g.height, cells)
@@ -1369,7 +1377,7 @@ fn edits_on_a_map_in_another_datums_system_land_on_what_it_draws() {
     assert_eq!(flat.direct_system(), Some(Crs::Epsg(25832)));
     let id = s.map().layer_by_name("Roads").unwrap().id;
     let stored = s.map().layer(id).unwrap().dataset.features[0].geometry.clone().unwrap();
-    let drawn = s.map_mut().layer_mut(id).unwrap().projected_in(&flat, "test").get(0).cloned().unwrap();
+    let drawn = s.map_mut().layer_mut(id).unwrap().projected_in(&flat, "test").get(0).map(Cow::into_owned).unwrap();
     let (Geometry::Line(stored_parts), Geometry::Line(drawn_parts)) = (&stored, &drawn) else { panic!("a line") };
     let l = s.map().layer(id).unwrap();
     assert_eq!(l.dataset.shown_in, Some(Crs::Epsg(25832)), "the map told its layer its system");
@@ -1407,7 +1415,7 @@ fn a_moved_label_becomes_an_annotation_where_it_was_drawn() {
     let flat = s.map().flat();
     assert_eq!(flat.direct_system(), Some(Crs::Epsg(25832)));
     let id = s.map().layer_by_name("Wells").unwrap().id;
-    let drawn = s.map_mut().layer_mut(id).unwrap().projected_in(&flat, "test").get(2).cloned().unwrap();
+    let drawn = s.map_mut().layer_mut(id).unwrap().projected_in(&flat, "test").get(2).map(Cow::into_owned).unwrap();
     let Geometry::Point(drawn) = drawn else { panic!("a point") };
     let l = s.map().layer(id).unwrap();
     let (moved, target) = (l.dataset.features[1].id, l.dataset.features[2].geometry.clone().unwrap());
@@ -1802,7 +1810,11 @@ fn a_lonlat_join_only_converts_geometry_it_uses() {
     let mut degrees = s.project.tables.iter().find(|t| t.id == table).unwrap().dataset.clone();
     degrees.name = "Owners in degrees".into();
     degrees.held_in = Crs::Epsg(4258);
-    degrees.features.set_geometry(0, Some(Geometry::Line(vec![vec![Coord::new(11.5, 48.7), Coord::new(11.6, 48.7)]])));
+    degrees.features.set_geometry(
+        0,
+        Some(Geometry::Line(vec![vec![Coord::new(11.5, 48.7), Coord::new(11.6, 48.7)]])),
+        &mut rustgis_data::ZmDrops::default(),
+    );
     s.map_mut().add_dataset(degrees);
     for (target, source, name, output) in [
         (json!(table), json!(table), "Owners", "Self join"),
@@ -1817,7 +1829,8 @@ fn a_lonlat_join_only_converts_geometry_it_uses() {
         let ds = &s.map().layer_by_name(output).unwrap().dataset;
         assert_eq!(ds.coord_crs(), Crs::LonLat);
         assert_eq!(ds.features.len(), 2);
-        let Some(Geometry::Line(parts)) = ds.features.geometry(0) else { panic!("first line was lost") };
+        let Some(got) = ds.features.geometry(0) else { panic!("first line was lost") };
+        let Geometry::Line(parts) = &*got else { panic!("first line was lost") };
         let first = parts.first().and_then(|part| part.first()).unwrap();
         assert!((first.x - 11.5).abs() < CLOSE && (first.y - 48.7).abs() < CLOSE, "{first:?}");
         assert!(ds.features.geometry(1).is_none());
@@ -2326,7 +2339,7 @@ fn add_in(s: &mut Session, name: &str, kind: GeometryType, geoms: Vec<Geometry>,
 /// A raster layer's grid.
 fn grid_of(s: &Session, layer: &str) -> std::sync::Arc<rustgis_data::raster::Raster> {
     let l = s.map().layer_by_name(layer).unwrap_or_else(|| panic!("no layer {layer}"));
-    l.raster.as_ref().and_then(|r| r.data.clone()).unwrap_or_else(|| panic!("{layer} is no raster"))
+    l.raster.as_ref().and_then(|r| r.preview_ok("test fixture").cloned()).unwrap_or_else(|| panic!("{layer} is no raster"))
 }
 
 /// IDW, Kriging and Kernel Density make their grid in the system a layer is held in from its own

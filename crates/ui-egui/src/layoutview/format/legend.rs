@@ -9,10 +9,12 @@ use crate::widgets::Dragged;
 use egui::{Ui, vec2};
 use rustgis_engine::map::layout::{
     Element, ElementKind, INK, LEGEND_LEVEL_SIZE, LEGEND_PATCH_HEIGHT_RANGE, LEGEND_PATCH_WIDTH_RANGE, LEGEND_WRAP_RANGE, LayerPatches,
-    Layout, LegendFit, LegendLevel, LegendPatch, LegendPatchShape, LegendSizes, MAX_LEGEND_COLUMNS,
+    Layout, LegendFit, LegendLevel, LegendLinePatch, LegendPatch, LegendPatchShape, LegendSizes, MAX_LEGEND_COLUMNS,
 };
 use rustgis_engine::map::{Drawn, Rgba};
-use rustgis_engine::render::layout::{class_row_labels, class_row_symbols, legend_lists, legend_place, legend_wrap_room_mm};
+use rustgis_engine::render::layout::{
+    class_row_labels, class_row_symbols, layer_row_symbol, legend_lists, legend_place, legend_wrap_room_mm,
+};
 use serde_json::{Value, json};
 use std::collections::HashSet;
 use std::sync::Arc;
@@ -37,11 +39,13 @@ pub(super) fn legend_property_rows(app: &mut RustGisApp, ui: &mut Ui, li: usize,
         patch_width,
         patch_height,
         patch_shape,
+        line_patch,
         wrap_width,
         font,
         font_name,
         color,
         halo,
+        headings,
         ..
     } = &e.kind
     else {
@@ -59,6 +63,27 @@ pub(super) fn legend_property_rows(app: &mut RustGisApp, ui: &mut Ui, li: usize,
         update(app, json!({"subtitle": text}));
     }
     ui.end_row();
+    // Its headings (#5196), each with what it names on hover; given by the commands, taken off here.
+    for (k, h) in headings.list.iter().enumerate() {
+        ui.label(if k == 0 { tl!("Headings") } else { Default::default() });
+        ui.horizontal(|ui| {
+            let shown = ui.label(egui::RichText::new(&h.text).strong());
+            if h.names() > 0 {
+                // Built only while hovered, not every frame.
+                shown.on_hover_ui(|ui| {
+                    let classes = h.classes.iter().map(|(layer, classes)| format!("{layer}: {}", classes.join(", ")));
+                    let named: Vec<String> = h.layers.iter().cloned().chain(classes).collect();
+                    ui.label(named.join("; "));
+                });
+            }
+            let remove = ui.button(tl!("Remove"));
+            if remove.on_hover_text(tl!("Take this heading off: what it names goes back before the first heading")).clicked() {
+                let rest: Vec<_> = headings.list.iter().enumerate().filter(|&(i, _)| i != k).map(|(_, h)| h).collect();
+                update(app, json!({"headings": rest}));
+            }
+        });
+        ui.end_row();
+    }
     // Off, the legend lists only what the frame draws (#207).
     let input_label = ui.label(tl!("All classes"));
     let mut all = *all_classes;
@@ -97,10 +122,12 @@ pub(super) fn legend_property_rows(app: &mut RustGisApp, ui: &mut Ui, li: usize,
     ui.end_row();
     let input_label = ui.label(tl!("One row"));
     let mut one = *one_row;
+    // Headings (#5196) lay the legend's blocks in its columns, so the command refuses one row beside them.
     if ui
-        .checkbox(&mut one, "")
+        .add_enabled(headings.is_empty(), egui::Checkbox::new(&mut one, ""))
         .labelled_by(input_label.id)
         .on_hover_text(tl!("Every entry side by side in one row, the layers' names over their classes"))
+        .on_disabled_hover_text(tl!("Take the legend's headings off first: they lay out its columns"))
         .changed()
     {
         update(app, one_row_change((*columns, *fit), broken, one));
@@ -214,6 +241,23 @@ pub(super) fn legend_property_rows(app: &mut RustGisApp, ui: &mut Ui, li: usize,
         .response
         .labelled_by(input_label.id)
         .on_hover_text(tl!("The shape of the patches of polygons, raster classes and layers without geometry"));
+    ui.end_row();
+    let input_label = ui.label(tl!("Line patch"));
+    let current = line_patch.kept();
+    egui::ComboBox::from_id_salt(("legend_line_patch", id))
+        .selected_text(tl!(current.label()))
+        .width(crate::widgets::fit(ui, ui.spacing().combo_width))
+        .truncate()
+        .show_ui(ui, |ui| {
+            for v in LegendLinePatch::ALL {
+                if ui.selectable_label(current == v, tl!(v.label())).clicked() && current != v {
+                    update(app, json!({"linePatch": v.code()}));
+                }
+            }
+        })
+        .response
+        .labelled_by(input_label.id)
+        .on_hover_text(tl!("How the patches of lines are drawn: a zigzag, or one straight line across the patch"));
     ui.end_row();
     // Long names and labels broken into lines (#3854); on, it starts at the room a class label has in
     // its column, so what runs past the box breaks at once.
@@ -368,12 +412,11 @@ fn level_row(
             }
         });
         if let Some(color) = level.color {
-            let mut c = crate::theme::c32(color);
-            let r = crate::widgets::color_button(ui, &mut c);
+            let (r, picked) = crate::widgets::rgba_button(ui, color);
             r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, ui.is_enabled(), color_name));
-            if r.changed() {
+            if let Some(c) = picked {
                 crate::widgets::one_step_per_press(app, &r);
-                update(app, json!({color_key: crate::theme::rgba(c).hex()}));
+                update(app, json!({color_key: c.hex()}));
             }
         }
     });
@@ -441,7 +484,7 @@ pub(super) fn legend_layers(
     // The layers a legend lists: a checkbox for each vector layer of its frame's map, each raster
     // drawn by classes (#1679) and each WMS or WMTS layer with a legend, ticked when listed. Names
     // gone from the map drop out of the list as it's written back.
-    if let ElementKind::Legend { frame, exclude, layer_order, column_breaks, one_row, columns, fit, .. } = &e.kind {
+    if let ElementKind::Legend { frame, exclude, layer_order, column_breaks, one_row, columns, fit, headings, .. } = &e.kind {
         let frame_map = layout.element(*frame).and_then(|f| match &f.kind {
             ElementKind::MapFrame { map, .. } => Some(map),
             _ => None,
@@ -499,7 +542,12 @@ pub(super) fn legend_layers(
                             on,
                             name: crate::i18n::fmt("{name} starts a column", &[("name", n.as_str())]),
                             hover: tl!("Starts a column"),
-                            disabled: break_mark(!left_out(n), first == Some(i), on, breaks_kept.len(), *one_row),
+                            // Headings (#5196) lay out the columns: the command refuses breaks beside them.
+                            disabled: if headings.is_empty() || on {
+                                break_mark(!left_out(n), first == Some(i), on, breaks_kept.len(), *one_row)
+                            } else {
+                                Some(tl!("Take the legend's headings off first: they lay out its columns").into())
+                            },
                         };
                         Row {
                             name: n.clone(),
@@ -547,15 +595,16 @@ pub(super) fn legend_layers(
                     ElementKind::Legend { hidden_classes, .. } => hidden_classes.of(n).into_iter().flatten().collect(),
                     _ => Vec::new(),
                 };
-                // Its own patches (#3735), and the first map layer of this name, whose symbols they
-                // stand in for.
+                // Its own patches (#3735), and the first map layer of this name not drawn as a heat
+                // map, whose symbols they stand in for.
                 let patches = match &e.kind {
                     ElementKind::Legend { patches, .. } => patches.of(n),
                     _ => None,
                 };
                 let symbols = frame_map
                     .and_then(|name| app.session.project.maps.iter().find(|m| m.name.eq_ignore_ascii_case(name)))
-                    .and_then(|m| m.layers.iter().find(|l| l.name.eq_ignore_ascii_case(n)))
+                    // A heat map's colour bar takes no patch.
+                    .and_then(|m| m.layers.iter().find(|l| l.name.eq_ignore_ascii_case(n) && l.heat_map().is_none()))
                     .map(PatchSymbols::of);
                 let mut entry = |ui: &mut Ui, class: Option<&str>, hint: &str, name: String| {
                     let field = Field::Label { layer: layer.clone(), class: class.map(Arc::from) };
@@ -679,7 +728,7 @@ impl PatchSymbols {
     fn of(l: &rustgis_engine::map::Layer) -> PatchSymbols {
         PatchSymbols {
             line: l.geometry_type() == rustgis_engine::data::GeometryType::Polyline,
-            one: l.renderer.symbol_for(&l.dataset, 0),
+            one: layer_row_symbol(l),
             classes: class_row_symbols(l),
         }
     }

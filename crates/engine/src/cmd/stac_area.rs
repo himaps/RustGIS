@@ -51,9 +51,9 @@ fn read_geometries(path: &str) -> Result<(Vec<Geometry>, rustgis_data::loss::Not
     let mut messages = report.messages.prefixed(path);
     // The search area is in longitude/latitude; a file in another system is read in its own, a
     // feature with a place that can't be given in longitude/latitude left out, and said.
-    let had: usize = ds.features.rows().filter(|r| r.geometry().is_some()).count();
+    let had: usize = ds.features.rows().filter(|r| r.has_geometry()).count();
     let (ds, unplaced) = ds.in_lonlat_leaving_out().map_err(|e| format!("{path}: {e}"))?;
-    let geometries: Vec<Geometry> = ds.features.rows().filter_map(|f| f.geometry().cloned()).collect();
+    let geometries: Vec<Geometry> = ds.features.rows().filter_map(|f| f.geometry().map(std::borrow::Cow::into_owned)).collect();
     if had < ds.features.len() {
         messages.push(format!("{path}: {} feature(s) have no geometry and are left out of the search area", ds.features.len() - had));
     }
@@ -180,7 +180,7 @@ fn selected(s: &Session, p: &Value) -> Result<(Vec<Geometry>, Vec<rustgis_data::
     let to = layer.dataset.lonlat_conversion().map_err(|e| format!("{}: {e}", layer.name))?;
     for f in layer.selection.iter().filter_map(|row| layer.dataset.features.row(*row)) {
         if let Some(g) = f.geometry() {
-            match rustgis_data::Dataset::converted_to_lonlat(&to, g) {
+            match rustgis_data::Dataset::converted_to_lonlat(&to, &g) {
                 Some(g) => geometries.push(g.into_owned()),
                 None => unplaced += 1,
             }
@@ -366,6 +366,11 @@ fn clip_between(ring: &[rustgis_geom::Coord], lo: f64, hi: f64) -> Vec<rustgis_g
 /// The area of a ring in square degrees (the shoelace formula), 0 when it has no area.
 fn ring_area(ring: &[rustgis_geom::Coord]) -> f64 {
     ring.windows(2).map(|w| w[0].x * w[1].y - w[1].x * w[0].y).sum::<f64>().abs() / 2.0
+}
+
+/// Whether the search's area is the selection (`intersects` is `"selection"`), which is read from a layer.
+pub fn names_selection(p: &Value) -> bool {
+    matches!(p.get("intersects"), Some(Value::String(v)) if v.trim().eq_ignore_ascii_case("selection"))
 }
 
 /// Whether the search names a shape of its own, which replaces its `bbox`.

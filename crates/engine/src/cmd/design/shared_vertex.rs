@@ -31,7 +31,7 @@ pub(super) fn run(s: &mut Session, p: &Value) -> CmdResult {
         }
     };
     let source = layer.dataset.features.row(row).ok_or("no such row")?.geometry().ok_or("the feature has no shape")?;
-    if !matches!(source, Geometry::Polygon(_)) {
+    if !matches!(&*source, Geometry::Polygon(_)) {
         return Err("shared vertices can only be moved in polygons".into());
     }
     let original = source.vertex(vertex).ok_or("no such vertex")?;
@@ -41,19 +41,22 @@ pub(super) fn run(s: &mut Session, p: &Value) -> CmdResult {
     let mut replacements = Vec::new();
     for (row, feature) in before.rows().enumerate() {
         let Some(geometry) = feature.geometry() else { continue };
-        let Some(moved) = move_matching(geometry, original, at) else { continue };
+        let Some(moved) = move_matching(&geometry, original, at) else { continue };
         super::super::edit::validate(&moved)?;
         replacements.push((row, moved));
     }
     let layer = s.map_mut().layer_mut(id).ok_or("no such layer")?;
     let mut changes = Vec::new();
+    let mut drops = rustgis_data::ZmDrops::default();
     for (row, geometry) in replacements {
         let feature = layer.dataset.features.row(row).ok_or("no such row")?;
         changes.push(Change { before: Some(feature.to_feature()), row: Some(row) });
-        layer.dataset.features.set_geometry(row, Some(geometry));
+        // Its own vertices, one moved: each keeps its height and measure.
+        layer.dataset.features.move_geometry(row, geometry, &mut drops);
     }
     layer.touch_geometry();
     let rows: Vec<usize> = changes.iter().filter_map(|c| c.row).collect();
+    super::super::edit::say_zm_drops(s, &drops, "Move Shared Vertex");
     apply(s, id, changes)?;
     let layer = s.map().layer(id).ok_or("no such layer")?;
     let modified = rows

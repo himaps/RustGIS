@@ -296,7 +296,7 @@ fn aef_year(v: ValueRef<'_>) -> Option<i32> {
 
 /// What a search takes of a row of the index (its `datetime` in column `date`, its address in
 /// `href`): its year, its file's web address and its footprint. `None` when one can't be read.
-fn row_parts(f: RowRef<'_>, date: Option<usize>, href: Option<usize>) -> Option<(i32, String, &Geometry)> {
+fn row_parts(f: RowRef<'_>, date: Option<usize>, href: Option<usize>) -> Option<(i32, String, std::borrow::Cow<'_, Geometry>)> {
     let at = |c: Option<usize>| f.get(c?);
     let url = https(&at(href)?.to_string());
     Some((aef_year(at(date)?)?, url.starts_with("https://").then_some(url)?, f.geometry()?))
@@ -349,7 +349,7 @@ fn aef_rows(fields: &[Field], batch: &Batch, bbox: [f64; 4], keep: impl Fn(i32) 
         .filter_map(|f| {
             let (year, url, g) = row_parts(f, date, href).filter(|(year, ..)| keep(*year))?;
             let e = g.extent();
-            let footprint = match g {
+            let footprint = match &*g {
                 Geometry::Polygon(p) => {
                     p.first().and_then(|poly| poly.first()).map(|r| r.iter().map(|c| (c.x, c.y)).collect()).unwrap_or_default()
                 }
@@ -968,10 +968,12 @@ mod tests {
                 Coord::new(x, 40.0),
             ]]]
         };
-        let row = |x: f64, ms: i64, href: &str| Feature {
-            id: 1,
-            geometry: Some(Geometry::Polygon(ring(x))),
-            attrs: vec![Value::Text("1".into()), Value::Int(ms), Value::Text(href.into()), Value::Text("EPSG:32610".into())],
+        let row = |x: f64, ms: i64, href: &str| {
+            Feature::new(
+                1,
+                Some(Geometry::Polygon(ring(x))),
+                vec![Value::Text("1".into()), Value::Int(ms), Value::Text(href.into()), Value::Text("EPSG:32610".into())],
+            )
         };
         let batch = Batch {
             features: vec![
@@ -988,6 +990,7 @@ mod tests {
             null_text: Vec::new(),
             notes: Default::default(),
             not_utf8: Vec::new(),
+            every_row: None,
         };
         let t = aef_tiles(&fields, &batch, 2021, [-123.0, 40.0, -122.0, 41.0]);
         assert_eq!(t.iter().map(|t| t.id.as_str()).collect::<Vec<_>>(), vec!["near", "far"]);
@@ -1017,21 +1020,23 @@ mod tests {
             Field::new(AEF_HREF, FieldType::Text),
             Field::new("proj:epsg", FieldType::Text),
         ];
-        let row = |x: f64, year: i32, href: &str| Feature {
-            id: 1,
-            geometry: Some(Geometry::Polygon(vec![vec![vec![
-                Coord::new(x, -21.0),
-                Coord::new(x + 0.8, -21.0),
-                Coord::new(x + 0.8, -20.7),
-                Coord::new(x, -20.7),
-                Coord::new(x, -21.0),
-            ]]])),
-            attrs: vec![
-                Value::Text("1".into()),
-                Value::Int(year_start_ms(year) as i64),
-                Value::Text(href.into()),
-                Value::Text("EPSG:32723".into()),
-            ],
+        let row = |x: f64, year: i32, href: &str| {
+            Feature::new(
+                1,
+                Some(Geometry::Polygon(vec![vec![vec![
+                    Coord::new(x, -21.0),
+                    Coord::new(x + 0.8, -21.0),
+                    Coord::new(x + 0.8, -20.7),
+                    Coord::new(x, -20.7),
+                    Coord::new(x, -21.0),
+                ]]])),
+                vec![
+                    Value::Text("1".into()),
+                    Value::Int(year_start_ms(year) as i64),
+                    Value::Text(href.into()),
+                    Value::Text("EPSG:32723".into()),
+                ],
+            )
         };
         let base = "s3://us-west-2.opendata.source.coop/tge-labs/aef/v1/annual";
         let batch = Batch {
@@ -1055,6 +1060,7 @@ mod tests {
             null_text: Vec::new(),
             notes: Default::default(),
             not_utf8: Vec::new(),
+            every_row: None,
         };
         let f = aef_series(&fields, &batch, (2017, 2025), [-43.0, -20.9, -42.9, -20.8]);
         assert_eq!((f.series.len(), f.duplicates, f.dropped, f.complete), (2, 1, 0, false));

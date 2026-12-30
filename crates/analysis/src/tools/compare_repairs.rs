@@ -76,7 +76,7 @@ fn parts_holes(g: Option<&Geometry>, polygon: bool) -> (i64, Option<i64>) {
 /// The ground area of `g` in square metres, given in longitude/latitude by `to`: none when it
 /// can't be placed there.
 fn ground_area(g: &Geometry, to: Option<&rustgis_data::raster::Reprojection>) -> Option<f64> {
-    let ll = to_lonlat_checked(to?, g)?;
+    let ll = for_ground_measure(to?, g)?;
     if ll.ambiguous_area_rings() > 0 {
         return None;
     }
@@ -119,8 +119,9 @@ pub(super) fn run(inp: &dyn Inputs, p: &Json) -> Result<ToolResult, String> {
 
     let no_memory = |e: TryReserveError| format!("{TOOL}: not enough memory for the comparison: {e}");
     // Each chunk's rows become the table's features as the chunk is done, so the rows of every
-    // invalid feature are never held beside the table.
-    let mut list: Vec<Feature> = Vec::new();
+    // invalid feature are never held beside the table, and each part of the table is packed as it
+    // fills (as a reader's are).
+    let mut list = rustgis_data::Features::default();
     let (mut differ, mut unknown, mut unmeasured, mut no_difference) = (0usize, 0usize, 0usize, 0usize);
     let float = |v: Option<f64>| v.map_or(Value::Null, Value::Float);
     let int = |v: Option<i64>| v.map_or(Value::Null, Value::Int);
@@ -128,7 +129,6 @@ pub(super) fn run(inp: &dyn Inputs, p: &Json) -> Result<ToolResult, String> {
     for chunk in rows.chunks(CHUNK) {
         // Each feature on several cores for many (#1252), in their order, as on one thread.
         let made = crate::parallel::try_map(chunk, PARALLEL_FEATURES, || (), |_, _, row| compare(ds, *row, to.as_ref(), &web_has_room))?;
-        list.try_reserve(made.iter().filter(|r| r.is_some()).count()).map_err(no_memory)?;
         for r in made.into_iter().flatten() {
             differ += usize::from(r.differ == Some(true));
             unknown += usize::from(r.differ.is_none() && !r.no_difference);
@@ -150,11 +150,14 @@ pub(super) fn run(inp: &dyn Inputs, p: &Json) -> Result<ToolResult, String> {
                 float(r.removed),
                 r.differ.map_or(Value::Null, Value::Bool),
             ]);
-            list.push(Feature::new(r.id, None, attrs));
+            if let Err(e) = list.try_push_parts(r.id, None, attrs) {
+                drop(list);
+                return Err(no_memory(e));
+            }
         }
     }
     let invalid = list.len();
-    out.features = list.into();
+    out.features = list;
 
     let mut messages = vec![if rows.is_empty() {
         format!("{TOOL}: no features to compare")
@@ -199,23 +202,23 @@ fn compare(
 ) -> Result<Option<Row>, String> {
     let Some(f) = ds.features.row(row) else { return Ok(None) };
     let g = f.geometry();
-    let first = repair::repair_by(g, Rule::ShellsMinusHoles, &web_has_room);
+    let first = repair::repair_by(g.as_deref(), Rule::ShellsMinusHoles, &web_has_room);
     if first == Outcome::Valid {
         return Ok(None);
     }
     let no_memory = |e: TryReserveError| format!("{TOOL}: not enough memory for the comparison: {e}");
     let smh_names = joined(&repairs_names(&first, Rule::ShellsMinusHoles), ", ").map_err(no_memory)?;
     // The rule decides only what is inside a polygon: a line or point is repaired the same way.
-    let rings = matches!(g, Some(Geometry::Polygon(_)));
+    let rings = matches!(g.as_deref(), Some(Geometry::Polygon(_)));
     // Measured as areas: polygons, and features of a polygon layer without geometry (none).
     let polygon = rings || (g.is_none() && ds.geometry_type == GeometryType::Polygon);
-    let second = if rings { Some(repair::repair_by(g, Rule::EvenOdd, &web_has_room)) } else { None };
+    let second = if rings { Some(repair::repair_by(g.as_deref(), Rule::EvenOdd, &web_has_room)) } else { None };
     let eo_names = match &second {
         Some(o) => joined(&repairs_names(o, Rule::EvenOdd), ", ").map_err(no_memory)?,
         None => smh_names.clone(),
     };
-    let smh = Made::of(first, g);
-    let eo = second.map(|o| Made::of(o, g));
+    let smh = Made::of(first, g.as_deref());
+    let eo = second.map(|o| Made::of(o, g.as_deref()));
     let eo_shape = match &eo {
         Some(m) => m.shape(),
         None => smh.shape(),

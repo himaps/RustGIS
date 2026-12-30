@@ -120,6 +120,15 @@ impl Session {
             })
         })
     }
+    /// [`Session::run_prepared`], its error kept with what is known of it as
+    /// [`Session::run_detailed`] keeps it: for a plugin's command queued by the window.
+    pub fn run_prepared_detailed(&mut self, prepared: PreparedCommand) -> RunResult {
+        let (id, params) = match prepared.op.op() {
+            CommandOp::Plugin { cmd, params, .. } => (cmd.id.clone(), params.clone()),
+            _ => return Err("not a prepared plugin command".into()),
+        };
+        self.run_attempt(&id, &params, |s| s.run_prepared(prepared))
+    }
     /// Admits a file read before its picker, freezes a layer selector, and seals its owner.
     pub(crate) fn start_read(&mut self, command: &str, params: &Value) -> Result<crate::cmd::reads::ReadAhead, String> {
         if self.depth > 0 || !self.policy.nodes.is_empty() || self.policy.cursor.is_some() {
@@ -127,8 +136,46 @@ impl Session {
         }
         self.capture_read(command, params)
     }
-    /// Admits one standalone archive, column-statistics or size-by-field command before dispatch, retaining its original
-    /// scope and one-use approval through the worker and landing. Composite/handler capture
+    /// Whether the caller selects the command's background read with these parameters.
+    /// MCP may supply its parameters as JSON object text.
+    pub fn starts_in_background(&self, id: &str, params: &Value, caller: crate::BackgroundCaller) -> bool {
+        self.starts_in_background_on(id, params, caller, cfg!(not(target_arch = "wasm32")))
+    }
+
+    pub(crate) fn starts_in_background_on(&self, id: &str, params: &Value, caller: crate::BackgroundCaller, native: bool) -> bool {
+        use crate::{BackgroundCaller, ScopedRead, cmd};
+
+        let Some(command) = cmd::spec(id).filter(|command| command.declares_scoped_read()) else { return false };
+        let decoded;
+        let params = match (caller, params) {
+            (BackgroundCaller::Mcp, Value::Null | Value::String(_)) => {
+                let Ok(value) = crate::params_envelope(Some(params)) else { return false };
+                decoded = value;
+                &decoded
+            }
+            (BackgroundCaller::Assistant, _) | (BackgroundCaller::Mcp, Value::Object(_)) => params,
+            (BackgroundCaller::Mcp, _) => return false,
+        };
+        let assistant = caller == BackgroundCaller::Assistant;
+        match command.scoped_read {
+            ScopedRead::None => false,
+            ScopedRead::Native => !assistant || native,
+            ScopedRead::Identify => {
+                !assistant
+                    || (params.get("defer").and_then(cmd::bool_value) != Some(true)
+                        && self.map().layers.iter().any(|l| l.raster.as_ref().is_some_and(|r| r.reads_in_place())))
+            }
+            ScopedRead::Spectral => cmd::imagery::spectral_reads_in_place(self, params),
+            ScopedRead::Surface => cmd::surface::reads_in_place(self, id, params),
+            ScopedRead::RasterUnits => (!assistant || native) && cmd::raster::reads_units(self, params),
+            ScopedRead::AmbiguousAreas => native && cmd::design::measures_ambiguous_areas(self, id, params),
+            ScopedRead::Package => native && cmd::layer::lists_package_ahead(params),
+            ScopedRead::Export => native && cmd::exports::writes_off_the_window(self, id, params),
+        }
+    }
+
+    /// Admits a scoped read before dispatch, retaining its original scope and one-use approval
+    /// through the worker and landing. Composite/handler capture
     /// remains forbidden, including when an approval cursor is already active.
     pub fn start_scoped_archive_read(
         &mut self,
@@ -139,43 +186,14 @@ impl Session {
         if self.depth > 0 || !self.policy.nodes.is_empty() || self.policy.cursor.is_some() || !self.policy.scopes.is_empty() {
             return Err("background reads can only start before handler dispatch".into());
         }
+        const SCOPED_READ_REQUIRED: &str = "only a command that declares a scoped read can prepare one";
         let CallKind::Command { id, params } = &call.kind else {
-            return Err(
-                "only standalone identify, spectral, surface-elevation edits, archive, column-statistics, layer-chart, similarity, topology, shape-conversion, image-grid, size-by-field, routing, label-conversion, label-report, style-apply, paste-symbology, calculate-geometry or package-listing commands can prepare a scoped read".into()
-            );
+            return Err(SCOPED_READ_REQUIRED.into());
         };
-        if !matches!(
-            id.as_str(),
-            "identify"
-                | "raster.spectral"
-                | "edit.addFeature"
-                | "edit.addPoint"
-                | "edit.traverse"
-                | "edit.paste"
-                | "edit.addBox"
-                | "edit.addCircle"
-                | "map.reloadTiles"
-                | "map.repairTiles"
-                | "table.statistics"
-                | "info.chart"
-                | "data.similar"
-                | "topology.validate"
-                | "edit.previewShapeConversion"
-                | "raster.imageGrid"
-                | "layer.sizeBy"
-                | "analysis.route"
-                | "labels.convert"
-                | "labels.report"
-                | "style.apply"
-                | "layer.pasteSymbology"
-                | "edit.calculateGeometry"
-                | "info.fileLayers"
-        ) {
-            return Err(
-                "only standalone identify, spectral, surface-elevation edits, archive, column-statistics, layer-chart, similarity, topology, shape-conversion, image-grid, size-by-field, routing, label-conversion, label-report, style-apply, paste-symbology, calculate-geometry or package-listing commands can prepare a scoped read".into()
-            );
+        if !crate::cmd::spec(id).is_some_and(CommandSpec::declares_scoped_read) {
+            return Err(SCOPED_READ_REQUIRED.into());
         }
-        let capture = |s: &mut Session| s.capture_read(id, params);
+        let capture = |s: &mut Session| s.capture_scoped(id, params);
         match permit {
             Some(p) => {
                 if p.request != call.request {
@@ -184,6 +202,34 @@ impl Session {
                 self.run_plan_with(scope, p.plan, call, capture)
             }
             None => self.with_scope(scope, capture)?,
+        }
+    }
+    /// What a scoped command prepares: its export's writing, or its read.
+    fn capture_scoped(&mut self, command: &str, params: &Value) -> Result<crate::cmd::reads::ReadAhead, String> {
+        #[cfg(not(target_arch = "wasm32"))]
+        if let Some((command, label)) = crate::cmd::exports::runs_in_background(command) {
+            return std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                self.check_export_command(command, params)?;
+                let (op, run) = self.capture_export(command, params)?;
+                Ok(crate::cmd::reads::ReadAhead::exporting(op, run))
+            }))
+            .unwrap_or_else(|payload| Err(crate::bug(label, payload.as_ref())));
+        }
+        self.capture_read(command, params)
+    }
+    /// What [`Session::run`] asks of a command before it authorizes it, for an export that is
+    /// prepared instead of run: its extension is on, its keys are ones it reads, and its
+    /// conditions hold for the layer it names.
+    #[cfg(not(target_arch = "wasm32"))]
+    fn check_export_command(&mut self, command: &str, params: &Value) -> Result<(), String> {
+        let Some(&spec) = self.registry.get(command) else { return Err(self.unknown_command(command)) };
+        if let Some(why) = self.extensions.blocks(command) {
+            return Err(why);
+        }
+        self.unread_keys(&spec, params, true)?;
+        match self.conditions(&spec, params).0 {
+            Some(why) => Err(self.condition_error(&spec, params, why)),
+            None => Ok(()),
         }
     }
     /// Private pre-handler capture shared by native reads and the exact scoped archive entry.
@@ -204,10 +250,25 @@ impl Session {
             return Err(crate::cmd::reads::not_in_background(command));
         }
         let original_params = params;
-        // Zooms without params (the ribbon's Full Extent and Zoom To Layer), label commands, and
-        // Paste Symbology with null params read as `{}`; other reads still need an object.
+        // Zooms without params (the ribbon's Full Extent and Zoom To Layer), label commands, Paste
+        // Symbology, tasks, notebooks, Feature Cache's fills, Prepare Plugin Environment and
+        // summaries and trends over time with null params read as `{}`; other reads still need an
+        // object.
         let null_as_empty = crate::cmd::shown::COMMANDS.contains(&command)
-            || matches!(command, "labels.convert" | "labels.report" | "layer.pasteSymbology" | "task.run");
+            || matches!(
+                command,
+                "labels.convert"
+                    | "labels.report"
+                    | "layer.pasteSymbology"
+                    | "task.run"
+                    | "notebook.run"
+                    | "cache.fill"
+                    | "cache.auto"
+                    | "plugin.prepare"
+                    | "zarr.reduce"
+                    | "cube.reduce"
+                    | "cube.trend"
+            );
         let mut params = if null_as_empty && params.is_null() {
             Default::default()
         } else {
@@ -217,10 +278,11 @@ impl Session {
         // was approved. Their admitted owner pins the resolved target; landing rechecks that these
         // selectors still name it (for `edit.calculateGeometry`, `geometry_calc::land_computed`
         // re-resolves `s.layer_id(p)` and requires `id == c.plan.id && layer.instance_id() == c.instance`).
-        let keeps_approved_selector =
-            (matches!(command, "edit.previewShapeConversion" | "raster.imageGrid" | "raster.spectral" | "edit.calculateGeometry")
-                || crate::cmd::surface::COMMANDS.contains(&command))
-                && !self.policy_user();
+        let keeps_approved_selector = (matches!(
+            command,
+            "edit.previewShapeConversion" | "raster.imageGrid" | "raster.spectral" | "raster.scaled" | "edit.calculateGeometry"
+        ) || crate::cmd::surface::COMMANDS.contains(&command))
+            && !self.policy_user();
         let pins_layer = matches!(
             command,
             "layer.loadAll"
@@ -231,11 +293,15 @@ impl Session {
                 | "table.statistics"
                 | "info.chart"
                 | "data.similar"
+                | "data.profile"
+                | "data.explore"
                 | "raster.imageGrid"
                 | "raster.spectral"
+                | "raster.scaled"
                 | "edit.previewShapeConversion"
                 | "layer.sizeBy"
                 | "analysis.route"
+                | "analysis.simulate"
                 | "style.apply"
                 | "style.importQgis"
                 | "edit.calculateGeometry"
@@ -274,6 +340,12 @@ impl Session {
             let name = crate::cmd::items::task_ref(self, &Value::Object(params.clone()))?.name.clone();
             params.insert("task".into(), json!(name));
         }
+        // A notebook is pinned by name, so switching or removing one while the run waits doesn't
+        // retarget it (#5670).
+        if command == "notebook.run" && self.policy_user() {
+            let name = self.item_name("notebook", &Value::Object(params.clone()))?;
+            params.insert("notebook".into(), json!(name));
+        }
         // A QGIS project's import runs on a copy that borrows the logins its services need: they
         // are opened here, before its approval and its read record the accounts they are checked
         // against (#2476).
@@ -293,10 +365,11 @@ impl Session {
         (|s: &mut Self| -> Result<crate::cmd::reads::ReadAhead, String> {
             let mut op = s.authorize(command, &Value::Object(params))?;
             s.check_read_command(&op)?;
-            let copy_command = matches!(command, "model.run" | "script.run") && s.policy_user();
+            let copy_command = matches!(command, "model.run" | "script.run" | "task.run" | "notebook.run") && s.policy_user();
             if copy_command {
-                // A model's or script's native copy may read through several tools. Bind the original
-                // session's runtime stores, including web logins, before that copy exists.
+                // The native copy of a model, script, task or notebook may read through several
+                // tools. Bind the original session's runtime stores, including web logins, before
+                // that copy exists.
                 #[cfg(not(target_arch = "wasm32"))]
                 crate::service_logins::adopt_held(s);
                 let mut node = (*op.node).clone();
@@ -317,7 +390,12 @@ impl Session {
     }
     /// Lands only the original read invocation; no result can be claimed by another command.
     pub(crate) fn finish_read(&mut self, read: crate::cmd::reads::Read) -> CmdResult {
-        let crate::cmd::reads::Read { op, owner, source, ready, inputs, mut room, mut reservation } = read;
+        #[cfg(not(target_arch = "wasm32"))]
+        let read = match read.into_export() {
+            Ok((started, wrote)) => return crate::cmd::exports::export_land(self, started, wrote),
+            Err(read) => *read,
+        };
+        let crate::cmd::reads::Read { op, owner, source, ready, inputs, mut room, mut reservation, .. } = read;
         // History set aside for the edit's copy goes back if the edit fails or never copied, while
         // nothing else has changed the history since (#2431).
         let mut in_place = room.as_ref().is_some_and(|room| room.stamp == self.history_stamp());
@@ -327,8 +405,12 @@ impl Session {
         };
         // A project's import makes a map of its own: the user's own lands whichever map is shown by
         // then, as a tool's project-wide output does, with every other check of its owner (#3120).
-        // An open replaces every map, so it lands whichever map is shown by then too.
-        let project_wide = matches!(command, "project.importQgis" | "project.open") && owner.native_tool_owner();
+        // An open replaces every map, field-package rows and
+        // Feature Cache's fills are project-wide, and sign-in and a plugin's environment own no map.
+        let project_wide = matches!(
+            command,
+            "project.importQgis" | "project.open" | "offline.keepRows" | "ee.signIn" | "cache.fill" | "cache.auto" | "plugin.prepare"
+        ) && owner.native_tool_owner();
         let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             self.with_deferred_downloads(|s| {
                 s.command_epilogue(command, &params, |s| {
@@ -433,6 +515,11 @@ impl Session {
         if self.depth > 0 || !self.policy.nodes.is_empty() || self.policy.cursor.is_some() {
             return Err("background exports can only start before handler dispatch".into());
         }
+        self.capture_export(command, params).map(|(_, run)| run)
+    }
+    /// [`Self::start_export`], with the admitted operation, for a caller that checked where it runs.
+    #[cfg(not(target_arch = "wasm32"))]
+    fn capture_export(&mut self, command: &str, params: &Value) -> Result<(Authorized<CommandOp>, crate::cmd::exports::ExportRun), String> {
         let mut op = self.authorize(command, params)?;
         // Prepared outside a command: what it couldn't read as true or false is said here (#1600).
         let source = self.registry.get(command).map(|spec| spec.id);
@@ -441,7 +528,8 @@ impl Session {
                 s.open_export(spec, params, &mut op.node)?;
             }
             let node = op.node.clone();
-            s.with_node(node, |s| crate::cmd::exports::export_start_raw(s, op))
+            let run = s.with_node(node, |s| crate::cmd::exports::export_start_raw(s, &op))?;
+            Ok((op, run))
         })
     }
     /// Exports own their input snapshot. Native delivery may report it after a layer/map switch;
@@ -449,6 +537,14 @@ impl Session {
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn finish_export<T>(&mut self, c: &Continuation, f: impl FnOnce(&mut Session) -> T) -> Result<T, String> {
         self.check_export_delivery(c)?;
+        self.resume_checked(c, f)
+    }
+    /// Delivers what a server already took: nothing changed here since can take it back, so an
+    /// account, source or project check would only hide it. The caller is still checked, and `f` must
+    /// need no login and find what it records on by an identity of its own.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn finish_sent<T>(&mut self, c: &Continuation, f: impl FnOnce(&mut Session) -> T) -> Result<T, String> {
+        self.check_delivery_owner(c)?;
         self.resume_checked(c, f)
     }
     /// Exported bytes own their snapshot; a native map switch cannot retarget their delivery.
@@ -524,6 +620,19 @@ impl Session {
     pub(crate) fn policy_user(&self) -> bool {
         self.policy.scopes.last().is_none_or(|s| matches!(s.kind, Kind::User))
     }
+
+    /// The input state admitted for this Earth Engine request, including a signed-out session.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn earth_engine_sign_in(&self) -> Option<&Value> {
+        self.policy
+            .nodes
+            .last()
+            .filter(|n| matches!(n.id(), "ee.add" | "ee.composite" | "ee.renew"))?
+            .places
+            .iter()
+            .find_map(|v| v.get("earthEngineSignIn"))
+    }
+
     /// Whether a plugin's authority is in the active scope: one of its commands, or what its
     /// session program asks between them, through any item it runs.
     pub(crate) fn policy_plugin(&self) -> bool {
@@ -642,6 +751,23 @@ impl Session {
                         _ => "it adds the files and web addresses a GeoLibre project names",
                     }
                 ));
+            }
+            // Not a call the command refuses whatever the user answers. A connected agent isn't asked
+            // about an exclusion alone, but its script's card shows each one in it.
+            if scope.kind.model_written() {
+                plan.root.exclusions_asked()?;
+                // Only for the call itself: in a script, an earlier step can change which layer has the name.
+                if let CallKind::Command { id, params } = &call.kind
+                    && super::decide::users_word(id)
+                {
+                    crate::attention::exclusions::vector_layer(self, params)?;
+                }
+            }
+            // The user approves the words saved as theirs, so they must see all of them.
+            if scope.kind.model_written() && plan.root.masks_reason() {
+                let why = "the reason holds what looks like a password, key or web address query, which the approval card hides, so \
+                           the user couldn't see all of what is saved as theirs; give the reason without it";
+                return Err(why.into());
             }
             let review = plan.review(decision == Decision::Remember, full_access)?;
             #[cfg(not(target_arch = "wasm32"))]
@@ -1001,6 +1127,23 @@ impl Session {
                             return Err("the planned dataset was not produced by its approved tool".into());
                         }
                     }
+                    Target::MadeDataset { map, name } => {
+                        let layer = self
+                            .project
+                            .maps
+                            .iter()
+                            .find(|m| m.instance_id() == *map)
+                            .and_then(|m| m.layer_by_name(name).map(|l| LayerKey::of(m, l)));
+                        let made = match layer {
+                            Some(key) => cursor.made_layers.contains(&key),
+                            None => crate::project::find_table(&self.project.tables, name)
+                                .and_then(|i| self.project.tables.get(i))
+                                .is_some_and(|t| t.id > cursor.plan.last_table && cursor.made_tables.contains(&t.id)),
+                        };
+                        if !made {
+                            return Err("the planned dataset was not made by this run".into());
+                        }
+                    }
                     Target::MadeTable(name) => {
                         if !crate::project::find_table(&self.project.tables, name)
                             .and_then(|i| self.project.tables.get(i))
@@ -1041,6 +1184,9 @@ impl Session {
             };
         if names {
             self.attempt.layer = node.only_layer();
+            if let Op::Tool(pin) = &node.op {
+                self.attempt.tool = Some(pin.spec().name.into());
+            }
         }
         self.attempt.began = true;
         self.attempt.reach = self.attempt.reach.union(node.effects);
@@ -1313,7 +1459,12 @@ impl Session {
         if self.depth == 0 && self.on_journal.is_some() {
             self.journal_command_caller = Some(self.journal_caller(op.node.id()));
         }
+        // Where the layers of an add land is the command's own, a script's or a task's line too:
+        // each starts afresh, and the command it is a part of gets its own back. One run by itself
+        // is part of none, whatever a panic left.
+        let outer_landing = self.landing.replace(crate::cmd::navigate::Landing::default()).filter(|_| self.depth > 0);
         let result = self.invoke_unfloored(op, txn);
+        self.landing = outer_landing;
         // Whatever the command replaced, new features stay above the ids field packages hold: here,
         // where every command runs (a script's or a task's lines too), so the next one allocates
         // above them.
@@ -1447,7 +1598,7 @@ impl Session {
                 if let Some(before) = declared
                     && self.restored().layers != before
                 {
-                    self.declaration_broken.get_or_insert_with(|| format!("{} doesn't mutate but changed the layers", spec.id));
+                    self.declaration_broken.get_or_insert_with(|| format!("{} doesn't mutate but changed the layers. Keep layers unchanged in a .view() command, or remove .view() so the change gets an Undo step", spec.id));
                 }
                 self.url_completion_landed(spec.id, &params, &result);
                 if result.is_ok() && (spec.mutates || spec.effects.contains(crate::policy::Effect::History)) && spec.id != "data.similar" {
@@ -1549,9 +1700,22 @@ impl Session {
         self.check_gp_delivery(&c)?;
         if c.native_tool_owner() && self.policy.scopes.is_empty() {
             // Root is already the same native User, including for failure-only delivery.
-            return self.resume_gp(&c, landing, |s| s.run("gp.finish", &json!({"id":id})))?;
+            return self.resume_gp(&c, landing, |s| s.run_detailed("gp.finish", &json!({"id":id})).map_err(String::from))?;
         }
-        self.resume(&c, |s| s.run("gp.finish", &json!({"id":id})))?
+        self.resume(&c, |s| s.run_detailed("gp.finish", &json!({"id":id})).map_err(String::from))?
+    }
+    /// Names the tool whose run `gp.finish` lands, and the layer that run was started on, for its
+    /// failure, as [`Self::with_node`] names `gp.run`'s; it reaches what the tool declared. Only
+    /// when `gp.finish` is the command run, not a step of a script.
+    pub(crate) fn name_landing(&mut self, c: &Continuation, tool: &str) {
+        if self.depth > 1 {
+            return;
+        }
+        self.attempt.tool = Some(tool.into());
+        if matches!(c.node.op, Op::Tool(_)) {
+            self.attempt.layer = c.node.only_layer();
+            self.attempt.reach = self.attempt.reach.union(c.node.effects);
+        }
     }
     /// Applies delivery status under the stored owner, after a live/generation check.
     pub fn acknowledge_gp_file(&mut self, id: u64, error: Option<&str>) -> CmdResult {
@@ -1585,6 +1749,7 @@ impl Session {
             file_places: None,
             file_given: None,
             file_read: None,
+            file_written: false,
             unlisted: crate::cmd::Unlisted::Unknown,
             display: Default::default(),
             children: Vec::new(),

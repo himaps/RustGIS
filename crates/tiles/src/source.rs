@@ -127,6 +127,16 @@ impl Resolved {
         crate::sprite::load_from(&self.sprites, hi_dpi, self.from.as_ref())
     }
 
+    /// Whether this style has a shown symbol layer that draws from one of its sources (for vector
+    /// sources, with a `source-layer`).
+    pub fn draws_labels(&self) -> bool {
+        self.style.layers.iter().any(|l| {
+            l.visible
+                && l.kind == LayerKind::Symbol
+                && l.source.as_deref().and_then(|id| self.style.source(id)).is_some_and(|src| draws_from(l, src))
+        })
+    }
+
     /// Whether it may still be used as it is.
     fn current(&self) -> bool {
         !self.waiting && (!self.retry || self.made.lock().unwrap_or_else(|e| e.into_inner()).elapsed() < cache::RETRY)
@@ -201,6 +211,64 @@ fn source_notice(id: &str, note: &str) -> String {
 /// Zoom ranges that prevent drawing, for a layer listing.
 pub fn cached_zoom_error(spec: &Spec) -> Option<String> {
     cached_notices(spec, Source::zoom_error)
+}
+
+/// What is known of a tile source's attribution without starting network fetches or waiting on I/O.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum KnownAttribution {
+    /// Attribution is known; an empty list means the source carries no credit.
+    Known(Vec<String>),
+    /// The source's style, TileJSON or local archive metadata has not been read yet (or a cached
+    /// style still has a pending elevation source); any credits already known are carried alongside.
+    Pending(Vec<String>),
+    /// Reading the archive's metadata or a style source failed; any credits already known are
+    /// carried alongside the failure reason.
+    Failed(Vec<String>, String),
+}
+
+/// Attribution known for `spec` without starting network fetches or waiting on disk I/O: from its
+/// cached resolution when already drawn, else `spec.attribution`, else a cached local archive's
+/// metadata when ready.
+pub fn known_attribution(spec: &Spec) -> KnownAttribution {
+    if let Some(r) = resolved().lock().unwrap_or_else(|e| e.into_inner()).get(&spec.key()).cloned() {
+        if r.waiting {
+            return KnownAttribution::Pending(r.attribution.clone());
+        }
+        if r.retry {
+            let reason = if r.left_out.is_empty() { "a source failed to resolve".to_string() } else { r.left_out.join("; ") };
+            return KnownAttribution::Failed(r.attribution.clone(), reason);
+        }
+        return KnownAttribution::Known(r.attribution.clone());
+    }
+    let own = plain_text(&spec.attribution);
+    if !own.is_empty() {
+        // A style's own sources keep their attributions alongside the layer's (#2244), so until
+        // the style resolves, its full credits are not yet known.
+        return if spec.kind == Kind::Style { KnownAttribution::Pending(vec![own]) } else { KnownAttribution::Known(vec![own]) };
+    }
+    let archive_credit = |text: &str| {
+        let a = plain_text(text);
+        KnownAttribution::Known(if a.is_empty() { Vec::new() } else { vec![a] })
+    };
+    match spec.kind {
+        Kind::MbTiles => match mbtiles::info_ready(&spec.url, web_time::Duration::ZERO) {
+            Ok(Some(i)) => archive_credit(&i.attribution),
+            Ok(None) => KnownAttribution::Pending(Vec::new()),
+            Err(e) => KnownAttribution::Failed(Vec::new(), e),
+        },
+        Kind::PmTiles if pmtiles::is_local(&spec.url) => match pmtiles::info(&spec.url) {
+            Ok(Some(i)) => archive_credit(&i.attribution()),
+            Ok(None) => KnownAttribution::Pending(Vec::new()),
+            Err(e) => KnownAttribution::Failed(Vec::new(), e),
+        },
+        // Remote styles, remote PMTiles and TileJSON documents carry attribution in metadata that
+        // has not been fetched yet: do not misreport them as having no credit.
+        Kind::Style | Kind::PmTiles => KnownAttribution::Pending(Vec::new()),
+        Kind::Raster if template::is_tilejson(&spec.url) => KnownAttribution::Pending(Vec::new()),
+        Kind::Vector if !spec.url.contains("{z}") => KnownAttribution::Pending(Vec::new()),
+        // Direct tile templates and COGs have no separate attribution document.
+        Kind::Raster | Kind::Vector | Kind::Cog => KnownAttribution::Known(Vec::new()),
+    }
 }
 
 /// The most resolved styles kept.
@@ -334,6 +402,12 @@ fn resolve_anew(spec: &Spec, key: String, epoch: u64) -> Resolve {
             },
             Kind::PmTiles => match pmtiles::info(&spec.url) {
                 Ok(Some(info)) => {
+                    if !spec.style_layers.is_empty()
+                        && let Err(reason) = crate::protomaps::check(&info)
+                        && crate::protomaps::requested(&spec.style_layers)
+                    {
+                        return Resolve::Failed(reason.into());
+                    }
                     let archive = Archive {
                         tiles: pmtiles::template(&spec.url),
                         vector: info.tile_type.is_vector(),
@@ -500,13 +574,20 @@ fn missing_source(kind: LayerKind, source: Option<&Source>) -> bool {
     }
 }
 
+/// Whether a style layer draws from a vector source without naming a `source-layer`.
+fn missing_source_layer(layer: &StyleLayer, source: Option<&Source>) -> bool {
+    matches!(layer.kind, LayerKind::Fill | LayerKind::FillExtrusion | LayerKind::Line | LayerKind::Circle | LayerKind::Symbol)
+        && matches!(source, Some(Source::Vector { .. }))
+        && layer.source_layer.is_none()
+}
+
 /// Source diagnostics describe the style across zooms, not just the current view.
 fn draws_from(layer: &StyleLayer, src: &Source) -> bool {
     layer.may_draw_at_some_zoom()
         && !matches!(layer.kind, LayerKind::Background | LayerKind::Other)
         && crate::draw::drawable(layer)
         && !missing_source(layer.kind, Some(src))
-        && (!matches!(src, Source::Vector { .. }) || layer.source_layer.is_some())
+        && !missing_source_layer(layer, Some(src))
 }
 
 /// Resolves the sources of `style` in place: what was left out of it, or `None` while some the
@@ -526,6 +607,19 @@ fn resolve_sources(style: &mut Style, spec: &Spec, base: &address::Origin) -> Re
         let names = layer_names(&skipped);
         left_out
             .push(format!("{} style layer(s) skipped because their source is missing, undefined or unsupported: {names}", skipped.len()));
+    }
+    let no_source_layer: Vec<&str> = style
+        .layers
+        .iter()
+        .filter(|l| missing_source_layer(l, l.source.as_deref().and_then(|id| style.source(id))))
+        .map(|l| l.id.as_str())
+        .collect();
+    if !no_source_layer.is_empty() {
+        left_out.push(format!(
+            "{} style layer(s) skipped because they have no source-layer: {}",
+            no_source_layer.len(),
+            layer_names(&no_source_layer)
+        ));
     }
     let unsupported: Vec<&str> = style.layers.iter().filter(|l| l.kind == LayerKind::Other).map(|l| l.id.as_str()).collect();
     if !unsupported.is_empty() {
@@ -895,10 +989,24 @@ fn archive_style(spec: &Spec, info: Archive) -> Option<Value> {
     if let Some(doc) = own_style(spec, &source) {
         return Some(doc);
     }
+    default_archive_style(spec, source, &info.layers)
+}
+
+/// Style layers before hiding sources, for editing the same rules the map draws. Keep
+/// custom layers as given rather than rewriting their sources or evaluating expressions.
+pub fn editable_archive_layers(spec: &Spec, names: &[String]) -> Option<Vec<Value>> {
+    if !spec.style_layers.is_empty() {
+        return serde_json::from_str(&spec.style_layers).ok();
+    }
+    let mut doc = default_archive_style(spec, Value::Null, names)?;
+    let Value::Array(layers) = doc.get_mut("layers")?.take() else { return None };
+    Some(layers)
+}
+
+fn default_archive_style(spec: &Spec, source: Value, names: &[String]) -> Option<Value> {
     if !spec.layers.is_empty() {
         return Some(named_layers_style(spec, source, &spec.layers));
     }
-    let names = info.layers;
     let known = [
         "water",
         "roads",
@@ -919,7 +1027,7 @@ fn archive_style(spec: &Spec, info: Archive) -> Option<Value> {
         *doc.get_mut("sources")?.get_mut("vector")? = source;
         return Some(doc);
     }
-    Some(named_layers_style(spec, source, &names))
+    Some(named_layers_style(spec, source, names))
 }
 
 /// Each named vector layer in a colour of its own (an archive's that isn't a basemap, or the
@@ -1714,6 +1822,88 @@ mod tests {
         assert!(v.style.layers.len() > 10);
     }
 
+    #[test]
+    fn protomaps_flavours_draw_and_pick_water_and_both_road_schemas() {
+        use crate::{draw, mvt, protomaps};
+        let _turn = cache::turn();
+        let road = |x, key: &str, class: &str| mvt::Feature {
+            id: None,
+            kind: mvt::GeomKind::LineString,
+            props: vec![(key.into(), mvt::Value::String(class.into()))],
+            geometry: vec![vec![[x, 1024.0], [x, 3072.0]]],
+        };
+        let tile = mvt::encode(&mvt::Tile {
+            layers: vec![
+                mvt::Layer {
+                    name: "roads".into(),
+                    extent: 4096,
+                    features: vec![road(512.0, "pmap:kind", "medium_road"), road(3584.0, "kind", "major_road")],
+                },
+                mvt::Layer {
+                    name: "water".into(),
+                    extent: 4096,
+                    features: vec![mvt::Feature {
+                        id: Some(5),
+                        kind: mvt::GeomKind::Polygon,
+                        props: vec![],
+                        geometry: vec![vec![[1024.0, 1024.0], [3072.0, 1024.0], [3072.0, 3072.0], [1024.0, 3072.0], [1024.0, 1024.0]]],
+                    }],
+                },
+            ],
+        });
+        let path = std::env::temp_dir().join(format!("rustgis-water-{}.pmtiles", std::process::id()));
+        let archive = pmtiles::tests::archive(&[(0, 0, 0, tile)], 1, false, r#"{"vector_layers":[{"id":"water"},{"id":"roads"}]}"#);
+        std::fs::write(&path, archive).unwrap();
+        let mut layer = spec(Kind::PmTiles, &path.to_string_lossy());
+        let wait = std::time::Duration::from_secs(5);
+        pmtiles::info_blocking(&layer.url, wait).unwrap();
+        let frame = draw::tests::world_frame();
+        let mut colours = std::collections::HashSet::new();
+        for name in ["light", "dark", "white", "grayscale", "black"] {
+            layer.style_layers = protomaps::layers(name).unwrap().to_string();
+            let mut pm = tiny_skia::Pixmap::new(64, 64).unwrap();
+            draw::draw(&mut pm, &layer, 1.0, &frame, true);
+            cache::wait(wait);
+            let result = draw::draw(&mut pm, &layer, 1.0, &frame, true);
+            assert!(result.error.is_none(), "{name}: {:?}", result.error);
+            let water = pm.pixel(32, 32).unwrap();
+            assert_eq!(water.alpha(), 255, "{name}");
+            assert!(colours.insert((water.red(), water.green(), water.blue())), "{name}");
+            assert_eq!(pm.pixel(0, 0).unwrap().alpha(), 0, "no canvas fill beyond a regional archive");
+            let picks = draw::pick(&layer, 0.0, 0.0, frame.m_per_px, 1.0, 5);
+            assert_eq!(picks.features[0].source_layer, "water", "{name}");
+            for (x, fraction) in [(8, -0.75), (56, 0.75)] {
+                assert!(pm.pixel(x, 32).unwrap().alpha() > 0, "{name} at {x}");
+                let picks = draw::pick(&layer, fraction * crate::template::HALF_WORLD, 0.0, frame.m_per_px, 1.0, 5);
+                assert_eq!(picks.features[0].source_layer, "roads", "{name} at {x}");
+            }
+        }
+        std::fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn protomaps_reports_incompatible_headers_even_when_they_arrive_after_add() {
+        let _turn = cache::turn();
+        for (case, code, metadata) in [
+            ("other", 1, r#"{"vector_layers":[{"id":"tracts"}]}"#),
+            ("picture", 2, "{}"),
+            ("openmaptiles", 1, r#"{"vector_layers":[{"id":"water"},{"id":"landuse"},{"id":"transportation"},{"id":"place"}]}"#),
+        ] {
+            let path = std::env::temp_dir().join(format!("rustgis-flavour-{case}-{}.pmtiles", std::process::id()));
+            let archive = pmtiles::tests::archive(&[(0, 0, 0, vec![1])], code, false, metadata);
+            std::fs::write(&path, archive).unwrap();
+            let mut layer = spec(Kind::PmTiles, &path.to_string_lossy());
+            let mut style = crate::protomaps::layers("dark").unwrap();
+            style.as_array_mut().unwrap().rotate_left(1);
+            layer.style_layers = style.to_string();
+            pmtiles::info_blocking(&layer.url, std::time::Duration::from_secs(5)).unwrap();
+            assert!(matches!(resolve(&layer), Resolve::Failed(e) if e.contains("Protomaps")));
+            layer.style_layers.clear();
+            assert!(matches!(resolve(&layer), Resolve::Ready(_)), "Automatic still works");
+            std::fs::remove_file(path).unwrap();
+        }
+    }
+
     /// Explicit archive layers take precedence over metadata and the basemap guess; a custom
     /// style still decides which source layers it draws, as for vector tile templates.
     #[test]
@@ -2318,7 +2508,7 @@ mod tests {
         assert!(
             notes(serde_json::json!([
                 {"id": "bg", "type": "background"},
-                {"id": "roads", "type": "line", "source": "s"}
+                {"id": "roads", "type": "line", "source": "s", "source-layer": "roads"}
             ]))
             .is_empty()
         );
@@ -2327,7 +2517,7 @@ mod tests {
                 {"id": "absent", "type": kind},
                 {"id": "unknown", "type": kind, "source": "missing"},
                 {"id": "unsupported", "type": kind, "source": "unsupported"},
-                {"id": "valid", "type": "line", "source": "s"},
+                {"id": "valid", "type": "line", "source": "s", "source-layer": "roads"},
                 {"id": "bg", "type": "background"}
             ]));
             assert_eq!(
@@ -2336,6 +2526,13 @@ mod tests {
                 "{kind}"
             );
         }
+        let said = notes(serde_json::json!([
+            {"id": "roads", "type": "line", "source": "s"},
+            {"id": "names", "type": "symbol", "source": "s"},
+            {"id": "valid", "type": "symbol", "source": "s", "source-layer": "place"},
+            {"id": "bg", "type": "background"}
+        ]));
+        assert_eq!(said, ["2 style layer(s) skipped because they have no source-layer: roads, names"]);
         let long = "名".repeat(2000);
         let layers: Vec<_> = (0..20).map(|i| json!({"id": format!("{i}-{long}"), "type": "line"})).collect();
         let said = notes(json!(layers)).join("; ");
@@ -2358,7 +2555,7 @@ mod tests {
                     "v":{"type":"vector","tiles":["https://types.example/{z}/{x}/{y}.pbf"]},
                     "r":{"type":"raster","tiles":["https://types.example/{z}/{x}/{y}.png"]},
                     "d":{"type":"raster-dem","tiles":["https://types.example/{z}/{x}/{y}.png"]}},
-                    "layers":[{"id":"test","type":kind,"source":source,
+                    "layers":[{"id":"test","type":kind,"source":source,"source-layer":"l",
                         "paint":{"color-relief-color":["interpolate",["linear"],["elevation"],0,"#00f",10,"#f00"]}}]});
                 let mut style = Style::parse(&doc).unwrap();
                 let base = "https://types.example/style.json";

@@ -374,6 +374,32 @@ fn a_picture_added_from_a_file_remembers_it() {
     assert!(!listed.contains("first.png"), "{listed}");
 }
 
+/// #5183: a photo stored sideways (EXIF orientation 6) is drawn upright on the page.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn a_photo_added_from_a_file_is_drawn_upright() {
+    use image::ImageEncoder as _;
+    let (dir, mut s) = picture_world("a-photo-added-from-a-file-is-drawn-upright");
+    // Stored 64 x 32, red left and blue right: turned a quarter clockwise, red above blue.
+    let stored = image::RgbImage::from_fn(64, 32, |x, _| image::Rgb(if x < 32 { [220, 30, 30] } else { [30, 30, 220] }));
+    let mut bytes = Vec::new();
+    let mut encoder = image::codecs::jpeg::JpegEncoder::new_with_quality(&mut bytes, 95);
+    // Little-endian TIFF with one SHORT entry, Orientation (0x0112) = 6.
+    encoder.set_exif_metadata(b"II*\0\x08\0\0\0\x01\0\x12\x01\x03\0\x01\0\0\0\x06\0\0\0\0\0\0\0".to_vec()).unwrap();
+    encoder.encode_image(&stored).unwrap();
+    let path = dir.0.join("photo.jpg");
+    std::fs::write(&path, bytes).unwrap();
+    s.run("layout.addElement", &json!({"kind": "picture", "path": path.display().to_string(), "x": 10, "y": 10, "w": 20, "h": 40}))
+        .unwrap();
+    let layout = s.project.layouts.iter().find(|l| l.name == "L").unwrap().clone();
+    let page = crate::render::layout::render(&layout, &mut s.project.maps, 25.4, &Default::default()).unwrap();
+    // 25.4 dpi: a pixel a millimetre. Near the top and the bottom of the upright box.
+    for (y, red) in [(15, true), (45, false)] {
+        let p = page.pixel(20, y).unwrap();
+        assert!(if red { p.red() > 180 && p.blue() < 80 } else { p.blue() > 180 && p.red() < 80 }, "row {y}: {p:?}");
+    }
+}
+
 /// `layout.update` with a path reads the file again and remembers it; with an image, takes it and
 /// forgets the file. Each is one undo step, undone as one.
 #[cfg(not(target_arch = "wasm32"))]
@@ -819,5 +845,81 @@ fn an_image_given_to_a_picture_with_a_file_says_the_file_is_forgotten() {
         s.run("layout.update", &json!({"element": target, "image": third_b64})).unwrap();
         assert!(!said(&s, mark).iter().any(|n| n.contains("no longer remembered")), "{target}: {:?}", said(&s, mark));
         assert_eq!(picture_in(&s, "L", &target), (third_b64.clone(), None));
+    }
+}
+
+/// A project's picture past what the commands accept is left out and said once, with its code, and
+/// a corner radius past its limit is held to it and said; a file within the limits says neither
+/// (#2008).
+#[test]
+fn a_projects_oversized_picture_and_corner_radius_are_said() {
+    use rustgis_data::loss::LossCode;
+    let corners = include_str!("../../../../schema/fixtures/layout_corner_radius.rgis");
+    let said = |text: &str| -> Vec<(Option<LossCode>, String)> {
+        let notices = Session::new(crate::Project::from_json(text).unwrap()).notices;
+        notices.iter().filter(|n| n.text.contains("layout")).map(|n| (n.loss(), n.text.clone())).collect()
+    };
+    let notes = said(corners);
+    assert_eq!(notes.len(), 1, "{notes:?}");
+    assert!(notes[0].0 == Some(LossCode::ChangedRepaired) && notes[0].1.contains("1 layout element(s)"), "{notes:?}");
+    assert!(said(&corners.replace("\"radius\": 80", "\"radius\": 8")).is_empty());
+    let most = rustgis_map::presentation::MAX_IMAGE;
+    for (length, lost) in [(most, 0), (most + 1, 1)] {
+        let mut project: serde_json::Value = serde_json::from_str(corners).unwrap();
+        project["layouts"][0]["elements"][1]["kind"] = json!({"Picture": {"image": "A".repeat(length)}});
+        let notes = said(&project.to_string());
+        assert_eq!(notes.len(), lost, "{notes:?}");
+        assert!(
+            notes.iter().all(|(code, text)| *code == Some(LossCode::DroppedPicture) && text.contains("1 layout picture(s)")),
+            "{notes:?}"
+        );
+    }
+}
+
+/// Titles past what the commands take are cut as a project is read, and a grid's system past it is
+/// left out, each said with its code; at the limit neither is touched or said (#2008).
+#[test]
+fn a_projects_overlong_titles_and_grid_system_are_said() {
+    use rustgis_data::loss::LossCode;
+    use rustgis_map::layout::{MAX_GRID_CRS, MAX_TITLE_CHARS};
+    let long = include_str!("../../../../schema/fixtures/layout_title_length.rgis");
+    let (title, system) = ("T".repeat(MAX_TITLE_CHARS), "E".repeat(MAX_GRID_CRS));
+    // At the limits, in characters.
+    let at_most = "é".repeat(MAX_TITLE_CHARS);
+    let fits = long.replace(&format!("{title}T"), &at_most).replace(&format!("{system}E"), &system);
+    assert_eq!((fits.matches(&at_most).count(), fits.len() < long.len() + 3 * MAX_TITLE_CHARS), (3, true));
+    for (text, over) in [(fits.as_str(), false), (long, true)] {
+        let read = Session::new(crate::Project::from_json(text).unwrap());
+        let said = |code: LossCode, what: &str, n: &str| {
+            read.notices.iter().any(|notice| notice.loss() == Some(code) && notice.text.contains(what) && notice.text.contains(n))
+        };
+        assert_eq!(said(LossCode::ChangedRepaired, "grid's coordinate system too long", "1 layout element(s)"), over, "{:?}", read.notices);
+        assert_eq!(said(LossCode::ChangedCut, "a name, title, text", "3 layout element(s)"), over, "{:?}", read.notices);
+        let kept = serde_json::to_string(&read.project).unwrap();
+        assert_eq!(kept.matches(if over { &title } else { &at_most }).count(), 3);
+        assert!(!kept.contains(&format!("{title}T")));
+        assert_eq!(kept.contains(&system), !over);
+    }
+}
+
+/// A colorbar given no title takes its layer's name, as far as a title goes, and says when that is
+/// not all of it, so it is the same title once saved and opened again (#2008).
+#[test]
+fn a_colorbar_named_for_its_layer_keeps_to_a_titles_length() {
+    use rustgis_data::loss::LossCode;
+    let mut s = super::world();
+    s.run("layer.symbology", &json!({"layer": "Countries", "type": "graduated", "field": "pop_est"})).unwrap();
+    s.run("layout.new", &json!({})).unwrap();
+    for (length, cut) in [(200, false), (204, true)] {
+        let name = "n".repeat(length);
+        // (As an import's second layer of a name is called.)
+        let id = s.map().layers.iter().find(|l| l.name == "Countries" || l.name.starts_with("nn")).unwrap().id;
+        s.map_mut().layers.iter_mut().find(|l| l.id == id).unwrap().name = name.clone();
+        let mark = s.notice_mark();
+        let bar = s.run("layout.addElement", &json!({"kind": "colorbar", "layer": name})).unwrap()["element"].as_u64().unwrap();
+        let page = s.project.layouts.last().unwrap();
+        let Some(rustgis_map::layout::ElementKind::Colorbar { title, .. }) = page.element(bar as u32).map(|e| &e.kind) else { panic!() };
+        assert_eq!(*title, "n".repeat(200));
+        assert_eq!(s.notices_since(mark).iter().filter(|n| n.loss() == Some(LossCode::ChangedCut)).count(), usize::from(cut));
     }
 }

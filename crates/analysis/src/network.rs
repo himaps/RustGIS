@@ -1,11 +1,15 @@
 //! Vector workflows: shortest routes over a line network, random points, field profiles,
 //! attribute similarity and neighbourhood summaries.
 
+pub mod reach;
+pub mod transit;
+pub mod walk;
+
 use std::collections::{BinaryHeap, HashMap};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, Weak};
 
-use rustgis_data::{Dataset, Geometry};
+use rustgis_data::{Dataset, Geometry, ValueRef};
 use rustgis_geom::{Coord, EARTH_RADIUS_M, WGS84_MIN_RADIUS_M, haversine_m, wgs84_distance_m};
 
 /// A shortest route: its path, length in metres, cost, and the line rows it uses.
@@ -19,6 +23,177 @@ pub struct Route {
     pub skipped_segments: usize,
     /// Lines closed because their cost times a segment's length is past the largest number.
     pub overflowing: usize,
+    /// Places where the network joined lines that pass over each other ([`Joins::notes`]).
+    pub crossings: usize,
+    /// Lines with no number in the level field, taken as level 0.
+    pub unlevelled: usize,
+}
+
+/// Where the lines of a network join.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Joins {
+    /// At any vertex they share.
+    #[default]
+    Vertices,
+    /// Only where both end. A line's own vertices still join each other.
+    Ends,
+    /// Where both end, whatever their levels, and at any other shared vertex only when this field
+    /// gives both the same level: a bridge joins the road that carries on from it, not the one
+    /// beneath it. A line that ends there and joins both, such as a ramp, joins them to each other.
+    /// A line with no number there is at level 0.
+    Levels(usize),
+}
+
+/// The choices of the `connect` parameter: [`Joins::Vertices`] and [`Joins::Ends`].
+pub const CONNECT: &[&str] = &["Any vertex", "Line ends"];
+
+impl Joins {
+    /// The `connect` and `levelField` of `params`, either of them blank or null when not given, over
+    /// the lines of `ds`.
+    pub fn read(ds: &Dataset, params: &serde_json::Value) -> Result<Self, String> {
+        let text = |key: &str| match params.get(key) {
+            None | Some(serde_json::Value::Null) => Ok(""),
+            Some(serde_json::Value::String(text)) => Ok(text.trim()),
+            Some(other) => Err(rustgis_data::error::ErrorCode::InvalidParameter.message(format!("{key} must be text, not {other}"))),
+        };
+        let ends = match text("connect")? {
+            "" => false,
+            t => match CONNECT.iter().position(|c| c.eq_ignore_ascii_case(t)) {
+                Some(at) => at == 1,
+                None => return Err(format!("connect must be one of: {}", CONNECT.join(", "))),
+            },
+        };
+        let level = match text("levelField")? {
+            "" => None,
+            name => Some(ds.field_index(name).ok_or_else(|| {
+                rustgis_data::error::ErrorCode::FieldNotFound.message(format!("'{}' has no field named '{name}'", ds.name))
+            })?),
+        };
+        match (ends, level) {
+            (true, Some(_)) => Err("a level field has no use when lines connect only at their ends: give one or the other".into()),
+            (true, None) => Ok(Self::Ends),
+            (false, Some(field)) => Ok(Self::Levels(field)),
+            (false, None) => Ok(Self::Vertices),
+        }
+    }
+
+    /// What to say of a network of `ds` joined this way: the `crossings` that may be bridges, and
+    /// the `unlevelled` lines.
+    pub fn notes(self, ds: &Dataset, crossings: usize, unlevelled: usize) -> Vec<String> {
+        let mut notes = Vec::new();
+        if crossings > 0 {
+            notes.push(format!(
+                "lines of '{}' were joined at {crossings} place(s) where they pass through the same vertex and none ends, so a bridge may be joined to the road beneath it; set Level Field, or Connect At to Line ends, to keep them apart",
+                ds.name
+            ));
+        }
+        if let (Self::Levels(field), 1..) = (self, unlevelled) {
+            let field = ds.fields.get(field).map_or("", |f| f.name.as_str());
+            notes.push(format!("{unlevelled} line(s) of '{}' have no number in {field}, and were taken as level 0", ds.name));
+        }
+        notes
+    }
+
+    /// The level of row `r`, comparable for equality, and whether the field holds a number there.
+    fn level(self, ds: &Dataset, r: usize) -> (u64, bool) {
+        let Self::Levels(field) = self else { return (0, true) };
+        match ds.value(r, field).as_f64() {
+            // Adding zero makes -0 the same level as 0.
+            Some(level) => ((level + 0.0).to_bits(), true),
+            None => (0.0f64.to_bits(), false),
+        }
+    }
+}
+
+/// What travelling along a line costs, and in which directions it may be travelled, by its fields.
+/// With none of them, its length, both ways.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Travel {
+    /// A field that multiplies each line's length; zero or less closes the line.
+    pub cost: Option<usize>,
+    /// Counts minutes instead of metres.
+    pub time: Option<Speed>,
+    /// A field saying which way a line may be travelled ([`way_of`]).
+    pub oneway: Option<usize>,
+}
+
+/// How fast lines are travelled, in kilometres an hour.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Speed {
+    /// A field with each line's speed; zero or less closes the line.
+    pub field: Option<usize>,
+    /// The speed of a line that gives none.
+    pub usual: f64,
+}
+
+impl From<Option<usize>> for Travel {
+    fn from(cost: Option<usize>) -> Self {
+        Self { cost, ..Self::default() }
+    }
+}
+
+/// The ways a line may be travelled: bit 0 in the direction it is drawn, bit 1 against it.
+const BOTH: u8 = 3;
+
+/// Which ways a one-way field's value opens a line, or `None` for a value that says nothing known:
+/// a number above zero opens it as drawn, below zero against that, zero both ways; the words are
+/// OpenStreetMap's (`yes`, `-1`, `no`) and the usual ones of road data (`FT`, `TF`, `B`, `N`).
+pub(crate) fn way_of(v: rustgis_data::ValueRef<'_>) -> Option<u8> {
+    if let Some(n) = v.as_f64() {
+        return Some(if n > 0.0 {
+            1
+        } else if n < 0.0 {
+            2
+        } else {
+            BOTH
+        });
+    }
+    // Only null and text can mean "no value" or a word code; non-finite floats and other types
+    // (such as dates) are not understood and return None so callers report them.
+    let text = match v {
+        rustgis_data::ValueRef::Null => "",
+        rustgis_data::ValueRef::Text(t) => t,
+        _ => return None,
+    };
+    Some(match text.trim().to_ascii_lowercase().as_str() {
+        "" | "no" | "false" | "b" | "both" => BOTH,
+        "yes" | "true" | "ft" | "f" => 1,
+        "reverse" | "tf" | "t" => 2,
+        "n" | "none" => 0,
+        _ => return None,
+    })
+}
+
+impl Travel {
+    /// What each metre of row `r` costs, or `None` when the line is closed.
+    fn weight(&self, ds: &Dataset, r: usize) -> Option<f64> {
+        if self.ways(ds, r) == 0 {
+            return None;
+        }
+        // A cost multiplies each edge's length; no value means 1, and zero or less closes the
+        // line (impassable).
+        let cost = match self.cost.map(|fi| ds.value(r, fi).as_f64()) {
+            Some(Some(w)) if w.is_finite() && w > 0.0 => w,
+            Some(Some(_)) => return None,
+            _ => 1.0,
+        };
+        let Some(speed) = self.time else { return Some(cost) };
+        let kmh = match speed.field.map(|fi| ds.value(r, fi).as_f64()) {
+            Some(Some(v)) if v.is_finite() && v > 0.0 => v,
+            Some(Some(_)) => return None,
+            _ => speed.usual,
+        };
+        if !kmh.is_finite() || kmh <= 0.0 {
+            return None;
+        }
+        // Minutes for a metre.
+        Some(cost * 0.06 / kmh)
+    }
+
+    /// The ways row `r` may be travelled; both for a value that isn't understood.
+    fn ways(&self, ds: &Dataset, r: usize) -> u8 {
+        self.oneway.and_then(|fi| way_of(ds.value(r, fi))).unwrap_or(BOTH)
+    }
 }
 
 #[derive(PartialEq)]
@@ -61,6 +236,151 @@ struct Segment {
 
 /// Vertex ids by key, with a fast hash seeded at random for each build.
 type NodeIds = HashMap<(i64, i64), u32, foldhash::fast::RandomState>;
+
+/// Vertex ids by key and level, for vertices that join only within their level or line.
+type LevelIds = HashMap<(i64, i64, u64), u32, foldhash::fast::RandomState>;
+
+/// A segment ready for the graph: its ends, its length, and whether each end is an end of its part.
+type PreparedSeg = (Coord, Coord, f64, [bool; 2]);
+
+/// Adds a segment of a line, at a level, to the graph being built ([`Network::build`]).
+type PushSeg<'a> =
+    dyn FnMut(PreparedSeg, (u32, u64), usize, usize, &mut Vec<Coord>, &mut Vec<u32>, &mut Vec<Segment>) -> Result<(), String> + 'a;
+
+/// Which ends of window `i` of a part of `len` vertices are the part's own ends.
+fn part_ends(i: usize, len: usize) -> [bool; 2] {
+    [i == 0, i + 2 == len]
+}
+
+/// Gives vertices their nodes as [`Joins`] says, in the order the lines are read.
+struct Joiner {
+    joins: Joins,
+    /// The nodes every line shares: all of them for [`Joins::Vertices`], else those of line ends.
+    shared: NodeIds,
+    /// The nodes of vertices that aren't ends, and of ends for the vertices of their own level
+    /// (or line, for [`Joins::Ends`], when it holds only the line being read).
+    apart: LevelIds,
+    /// Nodes found to be one: a line's end, and vertices of its level read before it.
+    same: Vec<(u32, u32)>,
+    /// For [`Joins::Vertices`], the line passing through each node ([`Joiner::crossings`]).
+    through: Vec<u32>,
+    line: Option<u32>,
+}
+
+/// A node no line passes through yet.
+const NO_LINE: u32 = u32::MAX;
+/// A node several lines pass through.
+const SEVERAL: u32 = u32::MAX - 1;
+/// A node where a line ends.
+const ENDED: u32 = u32::MAX - 2;
+
+impl Joiner {
+    fn new(joins: Joins) -> Self {
+        Self { joins, shared: NodeIds::default(), apart: LevelIds::default(), same: Vec::new(), through: Vec::new(), line: None }
+    }
+
+    /// The node of vertex `c` of `line`, at `level`, `end` when a part of the line ends there.
+    fn node(&mut self, c: Coord, line: u32, level: u64, end: bool, nodes: &mut Vec<Coord>) -> u32 {
+        let add = || {
+            let id = nodes.len() as u32;
+            nodes.push(c);
+            id
+        };
+        let k = key(c);
+        if self.joins == Joins::Vertices {
+            return *self.shared.entry(k).or_insert_with(add);
+        }
+        if self.joins == Joins::Ends && self.line != Some(line) {
+            // Clearing a map costs its size, which one long line can make large.
+            if self.apart.capacity() > 1024 {
+                self.apart = LevelIds::default();
+            } else {
+                self.apart.clear();
+            }
+            self.line = Some(line);
+        }
+        let k_apart = (k.0, k.1, level);
+        if !end {
+            return *self.apart.entry(k_apart).or_insert_with(add);
+        }
+        let id = *self.shared.entry(k).or_insert_with(add);
+        let other = *self.apart.entry(k_apart).or_insert(id);
+        if other != id {
+            self.same.push((id, other));
+            self.apart.insert(k_apart, id);
+        }
+        id
+    }
+
+    /// Notes that `line` passes through node `id`, or ends there.
+    fn pass(&mut self, id: u32, line: u32, end: bool) {
+        if self.joins != Joins::Vertices {
+            return;
+        }
+        let at = id as usize;
+        if at >= self.through.len() {
+            self.through.resize(at + 1, NO_LINE);
+        }
+        if let Some(seen) = self.through.get_mut(at) {
+            *seen = match *seen {
+                _ if end => ENDED,
+                ENDED => ENDED,
+                NO_LINE => line,
+                one if one == line => line,
+                _ => SEVERAL,
+            };
+        }
+    }
+
+    /// Places where several lines pass through one vertex and none ends.
+    fn crossings(&self) -> usize {
+        self.through.iter().filter(|&&line| line == SEVERAL).count()
+    }
+
+    /// Points `segs` at one node for each set found to be the same, the first of them, and counts
+    /// each node's segments again.
+    fn merge(&self, segs: &mut [Segment], deg: &mut [u32], pace: &mut crate::control::Pace) -> Result<(), String> {
+        if self.same.is_empty() {
+            return Ok(());
+        }
+        let mut first: Vec<u32> = (0..deg.len() as u32).collect();
+        let root = |first: &mut [u32], mut id: u32| {
+            while let Some(&up) = first.get(id as usize)
+                && up != id
+            {
+                // Halving the path keeps the next walks short.
+                let above = first.get(up as usize).copied().unwrap_or(up);
+                if let Some(slot) = first.get_mut(id as usize) {
+                    *slot = above;
+                }
+                id = above;
+            }
+            id
+        };
+        for &(a, b) in &self.same {
+            if pace.stop(4096) {
+                return Err(crate::control::Cancelled.into());
+            }
+            let (a, b) = (root(&mut first, a), root(&mut first, b));
+            if let Some(slot) = first.get_mut(a.max(b) as usize) {
+                *slot = a.min(b);
+            }
+        }
+        deg.fill(0);
+        for seg in segs {
+            if pace.stop(4096) {
+                return Err(crate::control::Cancelled.into());
+            }
+            for end in [&mut seg.a, &mut seg.b] {
+                *end = root(&mut first, *end);
+                if let Some(d) = deg.get_mut(*end as usize) {
+                    *d = d.saturating_add(1);
+                }
+            }
+        }
+        Ok(())
+    }
+}
 
 /// The same geographic point can have distinct graph keys at the dateline or a pole.
 pub(crate) fn collapsed(a: Coord, b: Coord) -> bool {
@@ -287,6 +607,8 @@ struct Network {
     segs: Vec<Segment>,
     /// `(dataset_row, weight)` for each line that contributed at least one segment.
     lines: Vec<(usize, f64)>,
+    /// The ways each of [`Network::lines`] may be travelled; empty when all may be both ways.
+    ways: Vec<u8>,
     /// Connected component id for each node, used by OD Cost Matrix to skip unreachable
     /// destinations and stop searches early (#2640).
     components: Vec<u32>,
@@ -299,6 +621,9 @@ struct Network {
     /// Lines whose cost times a segment's length is past the largest number: closed, as a
     /// search would never take an edge of infinite cost.
     overflowing: usize,
+    /// As [`Route::crossings`] and [`Route::unlevelled`].
+    crossings: usize,
+    unlevelled: usize,
 }
 
 const MAX_SEGMENTS: usize = 10_000_000;
@@ -316,13 +641,14 @@ struct PreparedRow {
     weight: f64,
     skipped: usize,
     overflowed: bool,
-    segs: Vec<(Coord, Coord, f64)>,
+    segs: Vec<PreparedSeg>,
 }
 
 /// Estimates how many segments `row` can contribute before coordinate conversion, checking Cancel
 /// across multi-part geometries so planning stops promptly on hostile inputs.
 fn row_segment_estimate(ds: &Dataset, row: usize, pace: &mut crate::control::Pace) -> Result<usize, String> {
-    let Some(Geometry::Line(parts)) = ds.features.geometry(row) else { return Ok(0) };
+    let Some(g) = ds.features.geometry(row) else { return Ok(0) };
+    let Geometry::Line(parts) = &*g else { return Ok(0) };
     let mut total = 0usize;
     for part in parts {
         if pace.stop(4096) {
@@ -335,7 +661,7 @@ fn row_segment_estimate(ds: &Dataset, row: usize, pace: &mut crate::control::Pac
 
 /// Maximum prepared segments held in flight for one parallel chunk, bounded by thread scratch.
 fn chunk_segment_budget() -> usize {
-    let seg_bytes = size_of::<(Coord, Coord, f64)>().max(1);
+    let seg_bytes = size_of::<PreparedSeg>().max(1);
     (rustgis_data::memory::thread_scratch() / 4 / seg_bytes).clamp(65_536, 262_144)
 }
 
@@ -346,7 +672,7 @@ fn prepare_batch(
     ds: &Dataset,
     to: &rustgis_data::raster::Reprojection,
     batch: &[usize],
-    cost_field: Option<usize>,
+    travel: Travel,
     shared_segs: &AtomicUsize,
     max_segments: usize,
 ) -> Result<Vec<PreparedRow>, String> {
@@ -358,12 +684,9 @@ fn prepare_batch(
         if shared_segs.load(Ordering::Relaxed) > max_segments {
             break;
         }
-        let Some(line @ Geometry::Line(held)) = ds.features.geometry(r) else { continue };
-        let weight = match cost_field.map(|fi| ds.value(r, fi).as_f64()) {
-            Some(Some(w)) if w.is_finite() && w > 0.0 => w,
-            Some(Some(_)) => continue,
-            _ => 1.0,
-        };
+        let Some(g) = ds.features.geometry(r) else { continue };
+        let line @ Geometry::Line(held) = &*g else { continue };
+        let Some(weight) = travel.weight(ds, r) else { continue };
         let Some(line) = Dataset::converted_to_lonlat(to, line) else {
             let skipped = held.iter().map(|part| part.len().saturating_sub(1)).sum::<usize>();
             if skipped > 0 {
@@ -382,7 +705,7 @@ fn prepare_batch(
         let mut skipped = 0usize;
         let mut hit_cap = false;
         'parts: for part in parts {
-            for w in part.windows(2) {
+            for (i, w) in part.windows(2).enumerate() {
                 if pace.stop(4096) {
                     return Err(crate::control::Cancelled.into());
                 }
@@ -392,7 +715,7 @@ fn prepare_batch(
                     continue;
                 }
                 let len = wgs84_distance_m(*a, *b);
-                segs.push((*a, *b, len));
+                segs.push((*a, *b, len, part_ends(i, part.len())));
                 unflushed += 1;
                 if unflushed >= PREPARED_SEG_FLUSH {
                     let total = shared_segs.fetch_add(unflushed, Ordering::Relaxed).saturating_add(unflushed);
@@ -456,6 +779,11 @@ impl Network {
         self.adj_edges.get(start as usize..end as usize).unwrap_or(&[])
     }
 
+    /// The ways a segment may be travelled (bit 0 from its first end to its second, bit 1 back).
+    fn ways_of(&self, seg: &Segment) -> u8 {
+        self.ways.get(seg.line as usize).copied().unwrap_or(BOTH)
+    }
+
     #[inline]
     fn line_info(&self, seg: &Segment) -> (usize, f64) {
         self.lines.get(seg.line as usize).copied().unwrap_or((0, 1.0))
@@ -469,70 +797,62 @@ impl Network {
     /// Above [`BUILD_PARALLEL_MIN_ROWS`], coordinate conversion and WGS 84 geodesic lengths run
     /// in bounded row chunks across `rustgis_data::threads` workers and fold in exact source order
     /// into a flat CSR adjacency array (bit-identical to single-threaded construction).
-    fn build(ds: &Dataset, rows: &[usize], cost_field: Option<usize>) -> Result<Self, String> {
+    fn build(ds: &Dataset, rows: &[usize], travel: impl Into<Travel>, joins: Joins) -> Result<Self, String> {
         let threads = crate::parallel::threads_for(rows.len(), BUILD_PARALLEL_MIN_ROWS);
-        Self::build_on(ds, rows, cost_field, threads)
+        Self::build_on(ds, rows, travel, joins, threads)
     }
 
-    fn build_on(ds: &Dataset, rows: &[usize], cost_field: Option<usize>, threads: usize) -> Result<Self, String> {
-        Self::build_with_limits(ds, rows, cost_field, threads, MAX_SEGMENTS, chunk_segment_budget())
+    fn build_on(ds: &Dataset, rows: &[usize], travel: impl Into<Travel>, joins: Joins, threads: usize) -> Result<Self, String> {
+        Self::build_with_limits(ds, rows, travel, joins, threads, MAX_SEGMENTS, chunk_segment_budget())
     }
 
     fn build_with_limits(
         ds: &Dataset,
         rows: &[usize],
-        cost_field: Option<usize>,
+        travel: impl Into<Travel>,
+        joins: Joins,
         threads: usize,
         max_segments: usize,
         chunk_seg_budget: usize,
     ) -> Result<Self, String> {
+        let travel = travel.into();
         let to = ds.lonlat_conversion()?;
         let route_error = |reason, skipped, overflowing| route_error(ds, reason, skipped, overflowing);
         let mut skipped_segments = 0usize;
         let mut overflowing = 0usize;
-        let mut ids: NodeIds = NodeIds::default();
+        let mut unlevelled = 0usize;
+        let mut joiner = Joiner::new(joins);
         let mut nodes: Vec<Coord> = Vec::new();
         let mut deg: Vec<u32> = Vec::new();
         let mut segs: Vec<Segment> = Vec::new();
         let mut lines: Vec<(usize, f64)> = Vec::new();
-        let mut prev_node: Option<((i64, i64), u32)> = None;
 
-        let intern = |c: Coord, k: (i64, i64), ids: &mut NodeIds, nodes: &mut Vec<Coord>, deg: &mut Vec<u32>| -> u32 {
-            *ids.entry(k).or_insert_with(|| {
-                let id = nodes.len() as u32;
-                nodes.push(c);
-                deg.push(0);
-                id
-            })
-        };
+        // The last vertex read, which is the next segment's first along a line.
+        let mut prev_node: Option<((i64, i64), u32, u32)> = None;
 
-        let push_seg = |a: Coord,
-                        b: Coord,
-                        len: f64,
-                        line_idx: u32,
-                        skipped: usize,
-                        over: usize,
-                        ids: &mut NodeIds,
-                        nodes: &mut Vec<Coord>,
-                        deg: &mut Vec<u32>,
-                        segs: &mut Vec<Segment>,
-                        prev: &mut Option<((i64, i64), u32)>|
+        let mut push_seg = |(a, b, len, ends): PreparedSeg,
+                            (line, level): (u32, u64),
+                            skipped: usize,
+                            over: usize,
+                            nodes: &mut Vec<Coord>,
+                            deg: &mut Vec<u32>,
+                            segs: &mut Vec<Segment>|
          -> Result<(), String> {
-            let ka = key(a);
-            let ia = match *prev {
-                Some((pk, pid)) if pk == ka => pid,
-                _ => intern(a, ka, ids, nodes, deg),
+            let ia = match prev_node {
+                Some((pk, pline, id)) if !ends[0] && pline == line && pk == key(a) => id,
+                _ => joiner.node(a, line, level, ends[0], nodes),
             };
-            let kb = key(b);
-            let ib = if kb == ka { ia } else { intern(b, kb, ids, nodes, deg) };
-            *prev = Some((kb, ib));
-            if let Some(d) = deg.get_mut(ia as usize) {
-                *d = d.saturating_add(1);
+            let ib = joiner.node(b, line, level, ends[1], nodes);
+            prev_node = Some((key(b), line, ib));
+            joiner.pass(ia, line, ends[0]);
+            joiner.pass(ib, line, ends[1]);
+            deg.resize(nodes.len(), 0);
+            for end in [ia, ib] {
+                if let Some(d) = deg.get_mut(end as usize) {
+                    *d = d.saturating_add(1);
+                }
             }
-            if let Some(d) = deg.get_mut(ib as usize) {
-                *d = d.saturating_add(1);
-            }
-            segs.push(Segment { a: ia, b: ib, line: line_idx, len });
+            segs.push(Segment { a: ia, b: ib, line, len });
             if segs.len() > max_segments || nodes.len() > MAX_NODES {
                 return Err(route_error("the network is too large".into(), skipped, over));
             }
@@ -541,24 +861,19 @@ impl Network {
 
         let mut pace = crate::control::Pace::default();
         let fold_row_serial = |r: usize,
+                               push: &mut PushSeg<'_>,
                                skipped_segments: &mut usize,
                                overflowing: &mut usize,
-                               ids: &mut NodeIds,
+                               unlevelled: &mut usize,
                                nodes: &mut Vec<Coord>,
                                deg: &mut Vec<u32>,
                                segs: &mut Vec<Segment>,
                                lines: &mut Vec<(usize, f64)>,
-                               prev_node: &mut Option<((i64, i64), u32)>,
                                pace: &mut crate::control::Pace|
          -> Result<(), String> {
-            let Some(line @ Geometry::Line(held)) = ds.features.geometry(r) else { return Ok(()) };
-            // A cost multiplies each edge's length; no value means 1, and zero or less closes the
-            // line (impassable).
-            let weight = match cost_field.map(|fi| ds.value(r, fi).as_f64()) {
-                Some(Some(w)) if w.is_finite() && w > 0.0 => w,
-                Some(Some(_)) => return Ok(()),
-                _ => 1.0,
-            };
+            let Some(g) = ds.features.geometry(r) else { return Ok(()) };
+            let line @ Geometry::Line(held) = &*g else { return Ok(()) };
+            let Some(weight) = travel.weight(ds, r) else { return Ok(()) };
             let Some(line) = Dataset::converted_to_lonlat(&to, line) else {
                 *skipped_segments += held.iter().map(|part| part.len().saturating_sub(1)).sum::<usize>();
                 return Ok(());
@@ -568,9 +883,10 @@ impl Network {
                 *overflowing += 1;
                 return Ok(());
             }
+            let (level, levelled) = joins.level(ds, r);
             let mut line_idx: Option<u32> = None;
             for part in parts {
-                for w in part.windows(2) {
+                for (i, w) in part.windows(2).enumerate() {
                     if pace.stop(4096) {
                         return Err(crate::control::Cancelled.into());
                     }
@@ -588,11 +904,13 @@ impl Network {
                                 .map_err(|_| route_error("the network is too large".into(), *skipped_segments, *overflowing))?;
                             lines.push((r, weight));
                             line_idx = Some(idx);
+                            *unlevelled += usize::from(!levelled);
                             idx
                         }
                     };
                     let len = wgs84_distance_m(*a, *b);
-                    push_seg(*a, *b, len, idx, *skipped_segments, *overflowing, ids, nodes, deg, segs, prev_node)?;
+                    let seg = (*a, *b, len, part_ends(i, part.len()));
+                    push(seg, (idx, level), *skipped_segments, *overflowing, nodes, deg, segs)?;
                 }
             }
             Ok(())
@@ -608,14 +926,14 @@ impl Network {
                 crate::control::reached(i);
                 fold_row_serial(
                     r,
+                    &mut push_seg,
                     &mut skipped_segments,
                     &mut overflowing,
-                    &mut ids,
+                    &mut unlevelled,
                     &mut nodes,
                     &mut deg,
                     &mut segs,
                     &mut lines,
-                    &mut prev_node,
                     &mut pace,
                 )?;
             }
@@ -675,14 +993,14 @@ impl Network {
                     if let Some(&r) = chunk.first() {
                         fold_row_serial(
                             r,
+                            &mut push_seg,
                             &mut skipped_segments,
                             &mut overflowing,
-                            &mut ids,
+                            &mut unlevelled,
                             &mut nodes,
                             &mut deg,
                             &mut segs,
                             &mut lines,
-                            &mut prev_node,
                             &mut pace,
                         )?;
                     }
@@ -696,7 +1014,7 @@ impl Network {
                     &batches,
                     workers,
                     || (),
-                    |_, _, batch| prepare_batch(ds, &to, batch, cost_field, &shared_segs, max_segments),
+                    |_, _, batch| prepare_batch(ds, &to, batch, travel, &shared_segs, max_segments),
                 )?;
                 for batch_rows in prepared {
                     for pr in batch_rows {
@@ -711,23 +1029,13 @@ impl Network {
                         let idx = u32::try_from(lines.len())
                             .map_err(|_| route_error("the network is too large".into(), skipped_segments, overflowing))?;
                         lines.push((pr.row, pr.weight));
-                        for (a, b, len) in pr.segs {
+                        let (level, levelled) = joins.level(ds, pr.row);
+                        unlevelled += usize::from(!levelled);
+                        for seg in pr.segs {
                             if pace.stop(4096) {
                                 return Err(crate::control::Cancelled.into());
                             }
-                            push_seg(
-                                a,
-                                b,
-                                len,
-                                idx,
-                                skipped_segments,
-                                overflowing,
-                                &mut ids,
-                                &mut nodes,
-                                &mut deg,
-                                &mut segs,
-                                &mut prev_node,
-                            )?;
+                            push_seg(seg, (idx, level), skipped_segments, overflowing, &mut nodes, &mut deg, &mut segs)?;
                         }
                     }
                     crate::control::advance(1);
@@ -740,8 +1048,10 @@ impl Network {
             return Err(route_error("no usable network remains".into(), skipped_segments, overflowing));
         }
 
+        joiner.merge(&mut segs, &mut deg, &mut pace)?;
+        let crossings = joiner.crossings();
         // Release the vertex hash map before allocating the flat CSR edge array to keep peak RAM low.
-        drop(ids);
+        drop(joiner);
         nodes.shrink_to_fit();
         segs.shrink_to_fit();
         lines.shrink_to_fit();
@@ -758,6 +1068,23 @@ impl Network {
         adj_offsets.push(total_edges);
         drop(deg);
 
+        let mut ways: Vec<u8> = Vec::new();
+        if travel.oneway.is_some() {
+            for &(row, _) in &lines {
+                if pace.stop(1) {
+                    return Err(crate::control::Cancelled.into());
+                }
+                ways.push(travel.ways(ds, row));
+            }
+            if ways.iter().all(|w| *w == BOTH) {
+                ways = Vec::new();
+            }
+        }
+        let one_way = !ways.is_empty();
+        // The wrong way along a line costs more than any number: a search never takes it.
+        let way = |seg: &Segment, bit: u8, cost: f64| {
+            if ways.get(seg.line as usize).is_none_or(|w| w & bit != 0) { cost } else { f64::INFINITY }
+        };
         let mut adj_edges = vec![AdjEdge { to: 0, seg: 0, cost: 0.0 }; total_edges as usize];
         let seg_total = segs.len().max(1);
         let mut total_edge_cost = 0.0f64;
@@ -779,14 +1106,14 @@ impl Network {
                 let idx = *pos as usize;
                 *pos = pos.saturating_add(1);
                 if let Some(slot) = adj_edges.get_mut(idx) {
-                    *slot = AdjEdge { to: seg.b, seg: si_u32, cost };
+                    *slot = AdjEdge { to: seg.b, seg: si_u32, cost: way(seg, 1, cost) };
                 }
             }
             if let Some(pos) = cursor.get_mut(seg.b as usize) {
                 let idx = *pos as usize;
                 *pos = pos.saturating_add(1);
                 if let Some(slot) = adj_edges.get_mut(idx) {
-                    *slot = AdjEdge { to: seg.a, seg: si_u32, cost };
+                    *slot = AdjEdge { to: seg.a, seg: si_u32, cost: way(seg, 2, cost) };
                 }
             }
         }
@@ -829,16 +1156,22 @@ impl Network {
             adj_edges,
             segs,
             lines,
+            ways,
             components,
             seg_index,
             // Require headroom well below `f64::MAX` after accounting for both placed-end pieces
             // so neither off-geodesic placement pieces nor path-order floating-point rounding can
             // overflow `f64::MAX` while OD early-stop assumes every same-component path is finite.
-            finite_total_cost: total_edge_cost.is_finite()
+            // `components` are undirected, so with one-way edges a same-component destination may
+            // be unreachable and never settle; disable that early-stop assumption when directed.
+            finite_total_cost: !one_way
+                && total_edge_cost.is_finite()
                 && max_edge_cost.is_finite()
                 && (total_edge_cost + 2.0 * max_edge_cost) < f64::MAX / 2.0,
             skipped_segments,
             overflowing,
+            crossings,
+            unlevelled,
         })
     }
 
@@ -851,11 +1184,13 @@ impl Network {
             .saturating_add(self.adj_edges.capacity().saturating_mul(size_of::<AdjEdge>()))
             .saturating_add(self.segs.capacity().saturating_mul(size_of::<Segment>()))
             .saturating_add(self.lines.capacity().saturating_mul(size_of::<(usize, f64)>()))
+            .saturating_add(self.ways.capacity())
             .saturating_add(self.components.capacity().saturating_mul(size_of::<u32>()))
             .saturating_add(self.seg_index.bytes())
     }
 }
 
+/// The most bytes of layer graphs kept for reuse.
 const GRAPH_CACHE_BYTES: usize = 256 << 20;
 
 struct CachedNetwork {
@@ -865,16 +1200,18 @@ struct CachedNetwork {
     /// gives another graph from the same rows.
     held: (rustgis_data::raster::Crs, u64),
     rows: Vec<usize>,
-    cost_field: Option<usize>,
+    /// What travelling costs, and where the lines join.
+    by: (Travel, Joins),
     graph: Arc<Network>,
 }
 
 static NETWORK: Mutex<Option<CachedNetwork>> = Mutex::new(None);
 
-/// Drops the cached network graph if its owning layer's table has already been dropped (e.g.
+/// Clears the file-based network and drops the cached layer graph if its owning layer's table has already been dropped (e.g.
 /// after a project closes or is replaced), without disturbing any graph whose layer is still live.
 pub fn purge_dead_cache() {
     purge_dead_cache_in(&NETWORK);
+    transit::cache::purge_cache();
 }
 
 fn purge_dead_cache_in(cache: &Mutex<Option<CachedNetwork>>) {
@@ -893,9 +1230,10 @@ fn network_for(
     cache: &Mutex<Option<CachedNetwork>>,
     ds: &Dataset,
     rows: &[usize],
-    cost_field: Option<usize>,
+    by: (impl Into<Travel>, Joins),
 ) -> Result<Arc<Network>, String> {
-    network_keyed(cache, ds, rows, cost_field, || Network::build(ds, rows, cost_field))
+    let by = (by.0.into(), by.1);
+    network_keyed(cache, ds, rows, by, || Network::build(ds, rows, by.0, by.1))
 }
 
 /// [`network_for`] kept under `ds`'s rows as it holds them (its system, and the datum grids
@@ -905,28 +1243,27 @@ fn network_keyed(
     cache: &Mutex<Option<CachedNetwork>>,
     ds: &Dataset,
     rows: &[usize],
-    cost_field: Option<usize>,
+    by: (impl Into<Travel>, Joins),
     build: impl FnOnce() -> Result<Network, String>,
 ) -> Result<Arc<Network>, String> {
-    network_keyed_with_cap(cache, ds, rows, cost_field, GRAPH_CACHE_BYTES, build)
+    network_keyed_with_cap(cache, ds, rows, by, GRAPH_CACHE_BYTES, build)
 }
 
 fn network_keyed_with_cap(
     cache: &Mutex<Option<CachedNetwork>>,
     ds: &Dataset,
     rows: &[usize],
-    cost_field: Option<usize>,
+    by: (impl Into<Travel>, Joins),
     max_cache_bytes: usize,
     build: impl FnOnce() -> Result<Network, String>,
 ) -> Result<Arc<Network>, String> {
+    let by = (by.0.into(), by.1);
     crate::control::check()?;
     let features = ds.features.allocation_key();
     let held = (ds.coord_crs(), rustgis_data::raster::crs::grid_generation());
     {
         let cached = cache.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some(cached) =
-            cached.as_ref().filter(|c| c.features.ptr_eq(&features) && c.held == held && c.rows == rows && c.cost_field == cost_field)
-        {
+        if let Some(cached) = cached.as_ref().filter(|c| c.features.ptr_eq(&features) && c.held == held && c.rows == rows && c.by == by) {
             return Ok(cached.graph.clone());
         }
     }
@@ -935,7 +1272,7 @@ fn network_keyed_with_cap(
     let bytes = graph.bytes().saturating_add(rows.len().saturating_mul(size_of::<usize>()));
     crate::control::check()?;
     let mut cached = cache.lock().unwrap_or_else(|e| e.into_inner());
-    *cached = (bytes <= max_cache_bytes).then(|| CachedNetwork { features, held, rows: rows.to_vec(), cost_field, graph: graph.clone() });
+    *cached = (bytes <= max_cache_bytes).then(|| CachedNetwork { features, held, rows: rows.to_vec(), by, graph: graph.clone() });
     Ok(graph)
 }
 
@@ -975,17 +1312,19 @@ pub fn shortest_route(
 /// [`shortest_route`] over `held`, a layer held in another system than longitude/latitude. The
 /// graph is built from `held`'s lines, each converted to longitude/latitude as it is read (no
 /// converted copy of the layer is made), only when the one kept isn't for `held`'s rows as they
-/// are, and is kept under them. Later routes over the same layer then reuse it.
+/// are, and is kept under them. Later routes over the same layer then reuse it. The lines join as
+/// `joins` says.
 pub fn shortest_route_held(
     held: &Dataset,
     rows: &[usize],
     from: Coord,
     to: Coord,
-    cost_field: Option<usize>,
+    travel: impl Into<Travel>,
+    joins: Joins,
     snap_m: f64,
 ) -> Result<Route, String> {
     check_route_ends(from, to, snap_m)?;
-    let graph = network_keyed(&NETWORK, held, rows, cost_field, || Network::build(held, rows, cost_field))?;
+    let graph = network_for(&NETWORK, held, rows, (travel, joins))?;
     route_on(&graph, held, from, to, snap_m)
 }
 
@@ -1011,7 +1350,7 @@ fn shortest_route_with(
     snap_m: f64,
 ) -> Result<Route, String> {
     check_route_ends(from, to, snap_m)?;
-    let graph = network_for(cache, ds, rows, cost_field)?;
+    let graph = network_for(cache, ds, rows, (cost_field, Joins::Vertices))?;
     route_on(&graph, ds, from, to, snap_m)
 }
 
@@ -1279,10 +1618,15 @@ fn route_on(graph: &Network, ds: &Dataset, from: Coord, to: Coord, snap_m: f64) 
             return Ok((b, si, t));
         }
         let n = extra.push_node(q).ok_or_else(|| route_error("the layer has no lines".into(), skipped_segments))?;
-        for end in [a, b] {
+        let ways = graph.ways_of(seg);
+        for (end, out, back) in [(a, 2, 1), (b, 1, 2)] {
             let len = wgs84_distance_m(q, graph.nodes.get(end).copied().unwrap_or(q));
-            extra.push_edge(n, (end, len * weight, len, row));
-            extra.push_edge(end, (n, len * weight, len, row));
+            if ways & out != 0 {
+                extra.push_edge(n, (end, len * weight, len, row));
+            }
+            if ways & back != 0 {
+                extra.push_edge(end, (n, len * weight, len, row));
+            }
         }
         Ok((n, si, t))
     };
@@ -1295,8 +1639,13 @@ fn route_on(graph: &Network, ds: &Dataset, from: Coord, to: Coord, snap_m: f64) 
         };
         let (row, weight) = graph.line_info(seg);
         let len = wgs84_distance_m(a, b);
-        extra.push_edge(s, (t, len * weight, len, row));
-        extra.push_edge(t, (s, len * weight, len, row));
+        let ways = graph.ways_of(seg);
+        if t_t == s_t || ways & (if t_t > s_t { 1 } else { 2 }) != 0 {
+            extra.push_edge(s, (t, len * weight, len, row));
+        }
+        if t_t == s_t || ways & (if t_t > s_t { 2 } else { 1 }) != 0 {
+            extra.push_edge(t, (s, len * weight, len, row));
+        }
     }
     let n = extra.total_nodes();
     let base_segs = segs.len() as u32;
@@ -1389,7 +1738,16 @@ fn route_on(graph: &Network, ds: &Dataset, from: Coord, to: Coord, snap_m: f64) 
     used.reverse();
     used.dedup();
     crate::control::finish();
-    Ok(Route { path, length_m: length, cost, rows: used, skipped_segments, overflowing: graph.overflowing })
+    Ok(Route {
+        path,
+        length_m: length,
+        cost,
+        rows: used,
+        skipped_segments,
+        overflowing: graph.overflowing,
+        crossings: graph.crossings,
+        unlevelled: graph.unlevelled,
+    })
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -1419,13 +1777,22 @@ pub(crate) struct SegmentInfo {
     pub(crate) to: Coord,
     pub(crate) weight: f64,
     pub(crate) row: usize,
+    /// Whether it may be travelled from `a` to `b`, and back.
+    pub(crate) ahead: bool,
+    pub(crate) back: bool,
 }
 
 impl Graph {
     /// The network over `rows` of `ds` (in that order), each line's length multiplied by its
-    /// `cost_field` value as for [`shortest_route`]. Reused while the lines don't change.
-    pub(crate) fn of(ds: &Dataset, rows: &[usize], cost_field: Option<usize>) -> Result<Self, String> {
-        network_for(&NETWORK, ds, rows, cost_field).map(Self)
+    /// `cost_field` value as for [`shortest_route`], joined as `joins` says. Reused while the
+    /// lines don't change.
+    pub(crate) fn of(ds: &Dataset, rows: &[usize], travel: impl Into<Travel>, joins: Joins) -> Result<Self, String> {
+        network_for(&NETWORK, ds, rows, (travel, joins)).map(Self)
+    }
+
+    /// What to say of how the lines of `ds` were joined ([`Joins::notes`]).
+    pub(crate) fn join_notes(&self, ds: &Dataset, joins: Joins) -> Vec<String> {
+        joins.notes(ds, self.0.crossings, self.0.unlevelled)
     }
 
     pub(crate) fn nodes(&self) -> usize {
@@ -1468,7 +1835,9 @@ impl Graph {
         let seg = self.0.segs.get(i)?;
         let (a, b) = (seg.a as usize, seg.b as usize);
         let (row, weight) = self.0.line_info(seg);
-        Some(SegmentInfo { a, b, from: *self.0.nodes.get(a)?, to: *self.0.nodes.get(b)?, weight, row })
+        let ways = self.0.ways_of(seg);
+        let (ahead, back) = (ways & 1 != 0, ways & 2 != 0);
+        Some(SegmentInfo { a, b, from: *self.0.nodes.get(a)?, to: *self.0.nodes.get(b)?, weight, row, ahead, back })
     }
 
     /// `p` moved onto the nearest segment, or None when none is within `snap_m` metres (or there
@@ -1492,10 +1861,12 @@ impl Graph {
     pub(crate) fn starts(&self, p: &Placed, source: usize) -> Vec<Start> {
         let Some(seg) = self.0.segs.get(p.seg) else { return Vec::new() };
         let (_, w) = self.0.line_info(seg);
-        vec![
-            Start { node: seg.a as usize, cost: p.to_a * w, length: p.to_a, source },
-            Start { node: seg.b as usize, cost: p.to_b * w, length: p.to_b, source },
-        ]
+        let ways = self.0.ways_of(seg);
+        let to = [(2, seg.a, p.to_a), (1, seg.b, p.to_b)];
+        to.into_iter()
+            .filter(|&(bit, _, length)| length == 0.0 || ways & bit != 0)
+            .map(|(_, node, length)| Start { node: node as usize, cost: length * w, length, source })
+            .collect()
     }
 
     /// The cheapest way to `to` found by `search`, as (cost, length): through either end of its
@@ -1506,13 +1877,17 @@ impl Graph {
         let (_, w) = self.0.line_info(seg);
         let (a, b) = (seg.a as usize, seg.b as usize);
         let mut best = (f64::INFINITY, f64::INFINITY);
-        for (node, along) in [(a, to.to_a), (b, to.to_b)] {
+        let ways = self.0.ways_of(seg);
+        for (bit, node, along) in [(1, a, to.to_a), (2, b, to.to_b)] {
+            if along > 0.0 && ways & bit == 0 {
+                continue;
+            }
             let cost = search.cost(node) + along * w;
             if cost < best.0 {
                 best = (cost, search.length(node) + along);
             }
         }
-        if from.seg == to.seg {
+        if from.seg == to.seg && (to.fraction == from.fraction || ways & (if to.fraction > from.fraction { 1 } else { 2 }) != 0) {
             let along = wgs84_distance_m(from.at, to.at);
             if along * w <= best.0 {
                 best = (along * w, along);
@@ -1697,6 +2072,12 @@ pub fn usable_polygon_extent(e: rustgis_geom::Extent) -> bool {
 /// Points spread at random (but reproducibly, from `seed`) inside polygons: `per` in each, up to
 /// [`MAX_POINTS`] in all; thin polygons may get fewer (tries are bounded too).
 pub fn random_points(ds: &Dataset, rows: &[usize], per: usize, seed: u64) -> Vec<(usize, Coord)> {
+    crate::control::begin(rows.len());
+    spread(ds, rows, per, seed, crate::control::reached)
+}
+
+/// [`random_points`], saying each row it comes to by `reached` alone.
+fn spread(ds: &Dataset, rows: &[usize], per: usize, seed: u64, reached: impl Fn(usize)) -> Vec<(usize, Coord)> {
     let mut budget = MAX_TRIES;
     let mut state = seed.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1_442_695_040_888_963_407) | 1;
     let mut rnd = move || {
@@ -1706,14 +2087,14 @@ pub fn random_points(ds: &Dataset, rows: &[usize], per: usize, seed: u64) -> Vec
         (state >> 11) as f64 / (1u64 << 53) as f64
     };
     let mut out = Vec::new();
-    crate::control::begin(rows.len());
     'rows: for (i, r) in rows.iter().enumerate() {
         if crate::control::cancelled() {
             break;
         }
-        crate::control::reached(i);
-        let Some(Geometry::Polygon(polys)) = ds.features.geometry(*r) else { continue };
-        let e = ds.features.geometry(*r).map(|g| g.extent()).unwrap_or_default();
+        reached(i);
+        let Some(shape) = ds.features.geometry(*r) else { continue };
+        let Geometry::Polygon(polys) = &*shape else { continue };
+        let e = ds.features.row(*r).map(rustgis_data::RowRef::extent).unwrap_or_default();
         if !usable_polygon_extent(e) {
             continue;
         }
@@ -1735,6 +2116,44 @@ pub fn random_points(ds: &Dataset, rows: &[usize], per: usize, seed: u64) -> Vec
     out
 }
 
+/// The points below which [`random_points_each`] uses one thread: about a millisecond of them in
+/// polygons of a few corners.
+const MIN_SPREAD: usize = 20_000;
+
+/// [`random_points`] in each polygon by itself: for every `(row, points)` of `wanted` that many,
+/// from the row's own seed and with its own tries, in the order of `wanted`. The polygons don't
+/// depend on each other, so many points are made on several threads, the same as on one. `None`
+/// when they come to more than `most`: the threads stop there, so little is made past it. Each
+/// polygon counts toward the run's progress, whose step the caller begins.
+pub fn random_points_each(
+    ds: &Dataset,
+    wanted: &[(usize, usize)],
+    most: usize,
+    seed: u64,
+) -> Result<Option<Vec<Vec<(usize, Coord)>>>, crate::control::Cancelled> {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    let asked = wanted.iter().fold(0usize, |sum, (_, n)| sum.saturating_add(*n));
+    let threads = if asked < MIN_SPREAD { 1 } else { crate::parallel::threads_for_each(wanted.len(), 2, 0) };
+    let total = AtomicUsize::new(0);
+    // An error of `None` is too many points.
+    let made: Result<_, Option<crate::control::Cancelled>> = crate::parallel::try_map_each_on(
+        wanted,
+        threads,
+        || (),
+        |(), _, &(r, n)| {
+            let made = spread(ds, &[r], n, seed.wrapping_add(r as u64), |_| ());
+            if total.fetch_add(made.len(), Ordering::Relaxed) + made.len() > most { Err(None) } else { Ok(made) }
+        },
+    );
+    // A cancel stops `spread` with the points made so far, the last polygon's too.
+    crate::control::check()?;
+    match made {
+        Ok(made) => Ok(Some(made)),
+        Err(None) => Ok(None),
+        Err(Some(cancelled)) => Err(cancelled),
+    }
+}
+
 /// A summary of one field: (name, type, count, nulls, distinct, min, max, mean, top values).
 #[derive(Clone, Debug, PartialEq)]
 pub struct FieldProfile {
@@ -1742,6 +2161,9 @@ pub struct FieldProfile {
     pub ty: String,
     pub count: usize,
     pub nulls: usize,
+    /// In a numeric field, the values `min`, `max` and `mean` leave out: NaN, infinity or text that
+    /// isn't a number. Blank text is empty, as null is. 0 in other fields, which have none of them.
+    pub left_out: usize,
     /// Distinct values, counted until 100,000 are seen (`truncated` says counting stopped there,
     /// so `distinct` and `top` cover only the rows before).
     pub distinct: usize,
@@ -1752,27 +2174,45 @@ pub struct FieldProfile {
     pub top: Vec<(String, usize)>,
 }
 
-/// Profiles every field of a dataset.
-pub fn profile_fields(ds: &Dataset) -> Vec<FieldProfile> {
+/// Profiles every field of a dataset, or `Err` when the run was cancelled. A profile's `left_out`
+/// counts the values its `min`, `max` and `mean` leave out.
+pub fn profile_fields(ds: &Dataset) -> Result<Vec<FieldProfile>, crate::control::Cancelled> {
+    use crate::control;
+    const CHUNK: usize = 1024;
+    let rows = ds.features.len();
+    control::begin(rows.saturating_mul(ds.fields.len()));
     ds.fields
         .iter()
         .enumerate()
         .map(|(fi, f)| {
+            let numeric = f.ty.is_numeric();
             let mut counts: HashMap<String, usize> = HashMap::new();
-            let (mut nulls, mut sum, mut n_num) = (0usize, 0.0, 0usize);
+            let (mut nulls, mut left_out, mut sum, mut n_num) = (0usize, 0usize, 0.0, 0usize);
             let (mut min, mut max) = (f64::INFINITY, f64::NEG_INFINITY);
             let mut truncated = false;
-            for r in 0..ds.features.len() {
+            for r in 0..rows {
+                if r % CHUNK == 0 {
+                    control::check()?;
+                    control::advance((rows - r).min(CHUNK));
+                }
                 let v = ds.value(r, fi);
                 if v.is_null() {
                     nulls += 1;
                     continue;
                 }
-                if let Some(x) = v.as_f64().filter(|_| f.ty.is_numeric()) {
-                    sum += x;
-                    n_num += 1;
-                    min = min.min(x);
-                    max = max.max(x);
+                if numeric {
+                    match v.as_f64() {
+                        Some(x) => {
+                            sum += x;
+                            n_num += 1;
+                            min = min.min(x);
+                            max = max.max(x);
+                        }
+                        // Blank text is empty, as null is: the rule of the engine's
+                        // `table_stats::is_empty_text`, which its exploration counts by.
+                        None if matches!(v, ValueRef::Text(t) if t.trim().is_empty()) => {}
+                        None => left_out += 1,
+                    }
                 }
                 // Past the cap, counting stops (no text is made for the remaining rows).
                 if truncated {
@@ -1787,18 +2227,19 @@ pub fn profile_fields(ds: &Dataset) -> Vec<FieldProfile> {
             let mut top: Vec<(String, usize)> = counts.iter().map(|(k, v)| (k.clone(), *v)).collect();
             top.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(&b.0)));
             top.truncate(5);
-            FieldProfile {
+            Ok(FieldProfile {
                 name: f.name.clone(),
                 ty: f.ty.label().to_string(),
-                count: ds.features.len(),
+                count: rows,
                 nulls,
+                left_out,
                 distinct: counts.len(),
                 truncated,
                 min: (n_num > 0).then_some(min),
                 max: (n_num > 0).then_some(max),
-                mean: (n_num > 0).then(|| sum / n_num as f64),
+                mean: (n_num > 0).then_some(sum / n_num as f64),
                 top,
-            }
+            })
         })
         .collect()
 }
@@ -2059,10 +2500,10 @@ pub fn within_report(ds: &Dataset, rows: &[usize], at: Coord, radius_m: f64) -> 
             crate::control::advance(1);
             let own = ds.features.geometry(*r)?;
             let converted;
-            let g = if lonlat.is_identity() {
-                own
+            let g: &Geometry = if lonlat.is_identity() {
+                &own
             } else {
-                converted = lonlat.geometry(own);
+                converted = lonlat.geometry(&own);
                 &converted
             };
             let (mut invalid, mut missing) = (false, false);
@@ -2571,7 +3012,7 @@ mod tests {
     fn a_segment_across_the_antimeridian_is_measured_the_short_way() {
         let mut ds = Dataset::new("roads", GeometryType::Polyline, vec![]);
         ds.push(Some(Geometry::Line(vec![vec![Coord::new(179.99, 0.0), Coord::new(-179.99, 0.0)]])), vec![]);
-        let graph = Graph(Arc::new(Network::build(&ds, &[0], None).unwrap()));
+        let graph = Graph(Arc::new(Network::build(&ds, &[0], None, Joins::Vertices).unwrap()));
         assert!(graph.place(Coord::new(0.0, 0.0), 1000.0, false).unwrap().is_none(), "nowhere near it");
         let on = graph.place(Coord::new(179.995, 0.0), 10.0, false).unwrap();
         assert!(on.is_some_and(|p| (p.at.x - 179.995).abs() < 1e-9), "{on:?}");
@@ -2587,7 +3028,7 @@ mod tests {
     fn a_segment_stored_past_180_degrees_is_found_by_the_window() {
         let mut ds = Dataset::new("roads", GeometryType::Polyline, vec![]);
         ds.push(Some(Geometry::Line(vec![vec![Coord::new(370.0, 0.0), Coord::new(370.01, 0.0)]])), vec![]);
-        let graph = Graph(Arc::new(Network::build(&ds, &[0], None).unwrap()));
+        let graph = Graph(Arc::new(Network::build(&ds, &[0], None, Joins::Vertices).unwrap()));
         let placed = graph.place(Coord::new(10.005, 0.0001), 100.0, false).unwrap();
         assert!(placed.is_some_and(|p| p.seg == 0), "{placed:?}");
     }
@@ -2603,18 +3044,18 @@ mod tests {
         ds.push(Some(Geometry::Line(vec![vec![Coord::new(11.5, 48.7), Coord::new(11.51, 48.7), Coord::new(11.51, 48.71)]])), vec![]);
         let lonlat = ds.clone();
         ds.hold_in(utm).unwrap();
-        let graph = network_for(&cache, &ds, &[0], None).unwrap();
+        let graph = network_for(&cache, &ds, &[0], (None, Joins::Vertices)).unwrap();
         let converted = ds.in_lonlat().unwrap();
         let Some(Geometry::Line(parts)) = &converted.features[0].geometry else { panic!("a line") };
         assert_eq!(graph.nodes, parts[0], "the graph is in longitude/latitude");
         let Some(Geometry::Line(given)) = &lonlat.features[0].geometry else { panic!("a line") };
         assert!(graph.nodes.iter().zip(&given[0]).all(|(a, b)| (a.x - b.x).abs() < 1e-9 && (a.y - b.y).abs() < 1e-9));
-        assert!(Arc::ptr_eq(&graph, &network_for(&cache, &ds, &[0], None).unwrap()), "kept under the held layer");
+        assert!(Arc::ptr_eq(&graph, &network_for(&cache, &ds, &[0], (None, Joins::Vertices)).unwrap()), "kept under the held layer");
         assert_eq!(graph.skipped_segments, 0);
         // A line with a place that has no longitude/latitude (far beyond the Earth in UTM) is left
         // out, its segments counted as ones with invalid coordinates; the others are searched.
         ds.push(Some(Geometry::Line(vec![vec![Coord::new(1e12, 0.0), Coord::new(1e12 + 1.0, 0.0), Coord::new(1e12 + 2.0, 0.0)]])), vec![]);
-        let graph = network_for(&cache, &ds, &[0, 1], None).unwrap();
+        let graph = network_for(&cache, &ds, &[0, 1], (None, Joins::Vertices)).unwrap();
         assert_eq!((graph.skipped_segments, graph.segs.len()), (2, 2));
     }
 
@@ -2634,7 +3075,7 @@ mod tests {
         let before = shortest_route_with(&cache, &ds, &[0], from, to, None, 50.0).unwrap();
         let graph = cache.lock().unwrap().as_ref().unwrap().graph.clone();
         assert_eq!(ds.features.allocation_key().strong_count(), 1, "the cache must not retain feature data");
-        let shared = network_for(&cache, &ds.clone(), &[0], None).unwrap();
+        let shared = network_for(&cache, &ds.clone(), &[0], (None, Joins::Vertices)).unwrap();
         assert!(Arc::ptr_eq(&graph, &shared), "another pair must not rebuild unchanged topology");
         // A different pair attaches different interior nodes, then the original pair repeats.
         shortest_route_with(&cache, &ds, &[0], Coord::new(0.02, 0.0), Coord::new(0.08, 0.0), None, 1.0).unwrap();
@@ -2646,34 +3087,38 @@ mod tests {
         assert!(before.path.iter().zip(&after.path).all(|(a, b)| a.x.to_bits() == b.x.to_bits() && a.y.to_bits() == b.y.to_bits()));
         assert!(shortest_route_with(&cache, &ds, &[0], from, to, None, 1.0).is_err(), "a cache hit still obeys this pair's snap distance");
         assert_eq!((shared.nodes.len(), shared.segs.len()), (2, 1), "query nodes stay out of the graph");
-        let cost = network_for(&cache, &ds, &[0], Some(0)).unwrap();
+        let cost = network_for(&cache, &ds, &[0], (Some(0), Joins::Vertices)).unwrap();
         assert!(!Arc::ptr_eq(&shared, &cost));
-        let other = network_for(&cache, &ds, &[0], Some(1)).unwrap();
+        let other = network_for(&cache, &ds, &[0], (Some(1), Joins::Vertices)).unwrap();
         assert!(!Arc::ptr_eq(&cost, &other));
         assert_eq!(route_on(&other, &ds, from, to, 50.0).unwrap().cost.to_bits(), (before.cost * 2.0).to_bits());
         ds.features.set_value(0, 1, Value::Float(3.0));
-        let edited = network_for(&cache, &ds, &[0], Some(1)).unwrap();
+        let edited = network_for(&cache, &ds, &[0], (Some(1), Joins::Vertices)).unwrap();
         assert!(!Arc::ptr_eq(&other, &edited));
         assert_eq!(edited.adj_of(0)[0].cost.to_bits(), (edited.segs[edited.adj_of(0)[0].seg as usize].len * 3.0).to_bits());
-        ds.features.set_geometry(0, Some(Geometry::Line(vec![vec![Coord::new(0.0, 0.0), Coord::new(0.18, 0.0)]])));
-        let moved = network_for(&cache, &ds, &[0], Some(1)).unwrap();
+        ds.features.set_geometry(
+            0,
+            Some(Geometry::Line(vec![vec![Coord::new(0.0, 0.0), Coord::new(0.18, 0.0)]])),
+            &mut rustgis_data::ZmDrops::default(),
+        );
+        let moved = network_for(&cache, &ds, &[0], (Some(1), Joins::Vertices)).unwrap();
         assert!(!Arc::ptr_eq(&edited, &moved));
         assert_eq!(moved.nodes[1], Coord::new(0.18, 0.0));
         ds.push(Some(Geometry::Line(vec![vec![Coord::new(0.18, 0.0), Coord::new(0.20, 0.0)]])), vec![Value::Float(1.0), Value::Float(1.0)]);
-        let added = network_for(&cache, &ds, &[0, 1], Some(1)).unwrap();
+        let added = network_for(&cache, &ds, &[0, 1], (Some(1), Joins::Vertices)).unwrap();
         assert!(!Arc::ptr_eq(&moved, &added));
-        let reversed = network_for(&cache, &ds, &[1, 0], Some(1)).unwrap();
+        let reversed = network_for(&cache, &ds, &[1, 0], (Some(1), Joins::Vertices)).unwrap();
         assert!(!Arc::ptr_eq(&added, &reversed), "row order participates in tie breaking");
-        let filtered = network_for(&cache, &ds, &[1], Some(1)).unwrap();
+        let filtered = network_for(&cache, &ds, &[1], (Some(1), Joins::Vertices)).unwrap();
         assert!(!Arc::ptr_eq(&reversed, &filtered));
         assert_eq!(filtered.segs.len(), 1);
         let replaced = Dataset::new("roads", GeometryType::Polyline, ds.fields.clone());
-        let empty = network_for(&cache, &replaced, &[1], Some(1)).unwrap();
+        let empty = network_for(&cache, &replaced, &[1], (Some(1), Joins::Vertices)).unwrap();
         assert!(!Arc::ptr_eq(&filtered, &empty), "a replacement with the same name is a different network");
         assert!(empty.segs.is_empty());
         // Cancellation reaches cold construction and cached queries, without publishing partial graphs.
         let control = crate::control::Control::cancelled_once_started();
-        assert!(crate::run_under("Route", &control, || Network::build(&ds, &[0, 1], None)).is_err());
+        assert!(crate::run_under("Route", &control, || Network::build(&ds, &[0, 1], None, Joins::Vertices)).is_err());
         assert!(control.looked() > 0);
         let control = crate::control::Control::cancelled_once_started();
         assert!(crate::run_under("Route", &control, || route_on(&filtered, &ds, from, to, 50.0)).is_err());
@@ -2751,7 +3196,7 @@ mod tests {
         assert_eq!(pts.len(), 25);
         assert!(pts.iter().all(|(_, c)| c.x > 0.0 && c.x < 1.0 && c.y > 0.0 && c.y < 1.0));
         assert_eq!(random_points(&poly, &[0], 25, 7), pts, "reproducible");
-        let p = profile_fields(&ds);
+        let p = profile_fields(&ds).unwrap();
         assert_eq!((p[0].min, p[0].max, p[0].distinct), (Some(1.0), Some(5.0), 2));
         let sim = similar(&ds, 0, &[0], 2).unwrap();
         assert_eq!(sim.matches[0].0, 1);
@@ -2948,7 +3393,7 @@ mod tests {
             }
         }
         let rows: Vec<usize> = (0..ds.features.len()).collect();
-        let graph = Network::build(&ds, &rows, None).unwrap();
+        let graph = Network::build(&ds, &rows, None, Joins::Vertices).unwrap();
         let stops: Vec<Coord> = (0..10)
             .map(|i| {
                 let c = (i * 5 + 2) % (n - 1);
@@ -2976,7 +3421,7 @@ mod tests {
         assert!(neg.contains("from the network"), "{neg}");
         // An actually empty network still reports having no lines.
         let empty_ds = Dataset::new("empty", GeometryType::Polyline, vec![]);
-        let empty_graph = Network::build(&empty_ds, &[], None).unwrap();
+        let empty_graph = Network::build(&empty_ds, &[], None, Joins::Vertices).unwrap();
         let empty_err = route_on(&empty_graph, &empty_ds, stops[0], stops[1], 50.0).unwrap_err();
         assert!(empty_err.contains("the layer has no lines"), "{empty_err}");
     }
@@ -3023,6 +3468,35 @@ mod tests {
         assert!(got.len() < 10_000);
     }
 
+    /// Points made for each polygon by itself are the same on several threads as on one, in the
+    /// order asked, and stop past `most` or once cancelled (#5622).
+    #[test]
+    fn random_points_each_makes_the_same_on_several_threads_and_stops() {
+        let mut ds = Dataset::new("squares", GeometryType::Polygon, vec![]);
+        for i in 0..60 {
+            let x = f64::from(i);
+            let ring = [(x, 0.0), (x + 1.0, 0.0), (x + 1.0, 1.0), (x, 0.0)].map(|(x, y)| Coord::new(x, y)).to_vec();
+            ds.push(Some(Geometry::Polygon(vec![vec![ring]])), vec![]);
+        }
+        // Rows out of order, with different counts and one of none, enough together for several threads.
+        let wanted: Vec<_> = (0..60).rev().map(|r| (r, r * 20)).collect();
+        let asked: usize = wanted.iter().map(|(_, n)| n).sum();
+        assert!(asked >= MIN_SPREAD, "{asked}");
+        let one: Vec<_> = wanted.iter().map(|&(r, n)| random_points(&ds, &[r], n, 7 + r as u64)).collect();
+        // Each polygon is counted, whichever thread makes its points.
+        let counted = crate::control::Control::new();
+        {
+            let _installed = crate::control::install(Some(counted.clone()));
+            crate::control::begin(wanted.len());
+            assert!(random_points_each(&ds, &wanted, asked, 7) == Ok(Some(one)), "the points differ from one thread's");
+        }
+        assert_eq!(counted.progress(), Some((60, 60)));
+        assert!(random_points_each(&ds, &wanted, asked - 1, 7) == Ok(None), "more points than the most were made");
+        let ctrl = crate::control::Control::cancelled_at_look(30);
+        let _installed = crate::control::install(Some(ctrl));
+        assert!(random_points_each(&ds, &wanted, asked, 7) == Err(crate::control::Cancelled), "it ran on after a Cancel");
+    }
+
     #[test]
     fn route_overlay_handles_empty_far_same_segment_and_endpoint_snaps() {
         let cache = Mutex::new(None);
@@ -3051,6 +3525,132 @@ mod tests {
         assert!((v2v.length_m - expected_v2v).abs() < 1e-6 && v2v.path.len() == 2, "{v2v:?}");
     }
 
+    /// A layer of lines, each with its level, null when none.
+    fn levelled(lines: &[(&[[f64; 2]], Option<i64>)]) -> Dataset {
+        let mut ds = Dataset::new("Roads", GeometryType::Polyline, vec![Field::new("level", FieldType::Integer)]);
+        for (line, level) in lines {
+            let line = line.iter().map(|c| Coord::new(c[0], c[1])).collect();
+            ds.push(Some(Geometry::Line(vec![line])), vec![level.map_or(Value::Null, Value::Int)]);
+        }
+        ds
+    }
+
+    fn joined(ds: &Dataset, joins: Joins, from: [f64; 2], to: [f64; 2]) -> Result<Route, String> {
+        let rows: Vec<usize> = (0..ds.features.len()).collect();
+        let graph = Network::build(ds, &rows, None, joins)?;
+        route_on(&graph, ds, Coord::new(from[0], from[1]), Coord::new(to[0], to[1]), 1.0)
+    }
+
+    /// A road under a bridge, a vertex of each millimetres from the other's.
+    #[test]
+    fn a_bridge_joins_the_road_beneath_it_only_at_any_vertex_and_says_so() {
+        let under: &[[f64; 2]] = &[[4.99, 52.0], [5.0, 52.0], [5.01, 52.0]];
+        let over: &[[f64; 2]] = &[[5.0, 51.99], [5.0, 52.00000003], [5.0, 52.01]];
+        let ds = levelled(&[(under, None), (over, Some(1))]);
+        let (from, to) = ([4.99, 52.0], [5.0, 52.01]);
+        let any = joined(&ds, Joins::Vertices, from, to).unwrap();
+        assert_eq!((any.crossings, any.unlevelled), (1, 0));
+        assert!(Joins::Vertices.notes(&ds, 1, 0)[0].contains("at 1 place(s)"));
+        for joins in [Joins::Ends, Joins::Levels(0)] {
+            assert!(joined(&ds, joins, from, to).unwrap_err().contains("aren't connected"), "{joins:?}");
+            // Each line is still whole.
+            let along = joined(&ds, joins, from, [5.01, 52.0]).unwrap();
+            assert_eq!((along.crossings, along.unlevelled), (0, usize::from(joins != Joins::Ends)));
+        }
+        assert_eq!(Joins::Levels(0).notes(&ds, 0, 1), ["1 line(s) of 'Roads' have no number in level, and were taken as level 0"]);
+        // The same level joins them.
+        let same = levelled(&[(under, Some(1)), (over, Some(1))]);
+        assert!(joined(&same, Joins::Levels(0), from, to).is_ok());
+        // A junction, where a line ends, is no crossing to speak of.
+        let junction = levelled(&[(under, None), (over, None), (&[[5.0, 52.0], [5.005, 52.005]], None)]);
+        assert_eq!(joined(&junction, Joins::Vertices, from, to).unwrap().crossings, 0);
+        assert!(Joins::Vertices.notes(&junction, 0, 0).is_empty());
+    }
+
+    /// The bridge's ends join the roads that carry on from it at another level, and a side road
+    /// ending on a road joins it at its own level, whichever is read first.
+    #[test]
+    fn line_ends_join_across_levels_and_the_middle_of_a_line_at_its_own() {
+        let approach: &[[f64; 2]] = &[[0.0, 0.0], [0.01, 0.0]];
+        let bridge: &[[f64; 2]] = &[[0.01, 0.0], [0.02, 0.0], [0.03, 0.0]];
+        let road: &[[f64; 2]] = &[[0.02, -0.01], [0.02, 0.0], [0.02, 0.01], [0.02, 0.02]];
+        let side: &[[f64; 2]] = &[[0.02, 0.01], [0.03, 0.01]];
+        let rows = [(approach, Some(0)), (bridge, Some(1)), (road, Some(0)), (side, Some(0))];
+        for order in [[0, 1, 2, 3], [3, 2, 1, 0], [2, 3, 0, 1]] {
+            let ds = levelled(&order.map(|i| rows[i]));
+            let route = |joins, from, to| joined(&ds, joins, from, to);
+            for joins in [Joins::Ends, Joins::Levels(0)] {
+                assert_eq!(route(joins, [0.0, 0.0], [0.03, 0.0]).unwrap().rows.len(), 2, "over the bridge");
+                assert!(route(joins, [0.0, 0.0], [0.02, 0.02]).is_err(), "not down from it");
+            }
+            assert_eq!(route(Joins::Levels(0), [0.03, 0.01], [0.02, 0.02]).unwrap().rows.len(), 2, "a T junction");
+            assert!(route(Joins::Ends, [0.03, 0.01], [0.02, 0.02]).is_err(), "only ends join");
+        }
+        // A ramp from the bridge's vertex to a road that ends beneath it joins the two.
+        let ground: &[[f64; 2]] = &[[0.02, 0.0], [0.02, -0.01]];
+        let ramp: &[[f64; 2]] = &[[0.02, 0.0], [0.025, 0.005]];
+        let rows = [(bridge, Some(1)), (ground, Some(0)), (ramp, Some(1))];
+        for order in [[0, 1, 2], [0, 2, 1], [1, 0, 2], [1, 2, 0], [2, 0, 1], [2, 1, 0]] {
+            let down = |ds: &Dataset| joined(ds, Joins::Levels(0), [0.01, 0.0], [0.02, -0.01]).is_ok();
+            assert!(down(&levelled(&order.map(|i| rows[i]))), "{order:?}");
+            let without: Vec<_> = order.into_iter().filter(|&i| i != 2).map(|i| rows[i]).collect();
+            assert!(!down(&levelled(&without)), "{order:?}");
+        }
+        // A side road at another level doesn't join the road it ends on.
+        let ds = levelled(&[(road, Some(0)), (side, Some(1))]);
+        assert!(joined(&ds, Joins::Levels(0), [0.03, 0.01], [0.02, 0.02]).is_err());
+    }
+
+    /// A grid of streets whose vertices all meet, at mixed levels: every way of joining builds the
+    /// same graph on several threads as on one, and the graph kept is for the way asked.
+    #[test]
+    fn every_way_of_joining_builds_the_same_graph_on_several_threads() {
+        let mut lines = Vec::new();
+        for i in 0..400i64 {
+            let at = |j: i64| if i % 2 == 0 { [j as f64 * 1e-3, i as f64 * 5e-4] } else { [(i - 1) as f64 * 5e-4, j as f64 * 1e-3] };
+            let from = i % 7;
+            lines.push(((from..from + 40).map(at).collect::<Vec<_>>(), (i % 5 != 0).then_some(i % 3)));
+        }
+        let ds = levelled(&lines.iter().map(|(l, level)| (l.as_slice(), *level)).collect::<Vec<_>>());
+        let rows: Vec<usize> = (0..lines.len()).collect();
+        let cache = Mutex::new(None);
+        let mut nodes = Vec::new();
+        for joins in [Joins::Vertices, Joins::Ends, Joins::Levels(0)] {
+            let [one, four] = [1, 4].map(|threads| Network::build_on(&ds, &rows, None, joins, threads).unwrap());
+            assert_eq!(one.adj_offsets, four.adj_offsets);
+            assert_eq!(one.components, four.components);
+            let ends = |n: &Network| n.segs.iter().map(|s| (s.a, s.b, s.line, s.len.to_bits())).collect::<Vec<_>>();
+            assert_eq!(ends(&one), ends(&four));
+            assert_eq!((one.crossings, one.unlevelled), (four.crossings, four.unlevelled));
+            assert_eq!(one.adj_edges.len(), 2 * one.segs.len());
+            let kept = network_for(&cache, &ds, &rows, (None, joins)).unwrap();
+            assert_eq!(kept.nodes.len(), one.nodes.len());
+            nodes.push(one.nodes.len());
+        }
+        assert!(nodes[0] < nodes[2] && nodes[2] < nodes[1], "{nodes:?}");
+    }
+
+    #[test]
+    fn the_join_parameters_are_read_or_refused() {
+        use serde_json::Value as Json;
+        let ds = levelled(&[]);
+        let read = |connect, field| Joins::read(&ds, &serde_json::json!({"connect": connect, "levelField": field}));
+        assert_eq!(Joins::read(&ds, &serde_json::json!({})), Ok(Joins::Vertices));
+        assert_eq!(read(Json::Null, " ".into()), Ok(Joins::Vertices));
+        assert_eq!(read("line ENDS".into(), "".into()), Ok(Joins::Ends));
+        assert_eq!(read("Any vertex".into(), "level".into()), Ok(Joins::Levels(0)));
+        let bad: [(Json, Json); 5] = [
+            ("nowhere".into(), "".into()),
+            ("".into(), "gone".into()),
+            ("Line ends".into(), "level".into()),
+            (true.into(), "".into()),
+            ("".into(), 5.into()),
+        ];
+        for (connect, field) in bad {
+            assert!(read(connect.clone(), field.clone()).is_err(), "{connect} {field}");
+        }
+    }
+
     #[test]
     fn parallel_network_build_matches_single_threaded_bit_for_bit() {
         // Above BUILD_PARALLEL_MIN_ROWS (256) so multi-threaded chunked build runs.
@@ -3074,8 +3674,8 @@ mod tests {
             ds.push(Some(geom), vec![Value::Float(weight)]);
         }
         let rows: Vec<usize> = (0..ds.features.len()).collect();
-        let one = Network::build_on(&ds, &rows, Some(0), 1).unwrap();
-        let four = Network::build_on(&ds, &rows, Some(0), 4).unwrap();
+        let one = Network::build_on(&ds, &rows, Some(0), Joins::Vertices, 1).unwrap();
+        let four = Network::build_on(&ds, &rows, Some(0), Joins::Vertices, 4).unwrap();
 
         assert_eq!(one.nodes.len(), four.nodes.len());
         assert!(one.nodes.iter().zip(&four.nodes).all(|(a, b)| a.x.to_bits() == b.x.to_bits() && a.y.to_bits() == b.y.to_bits()));
@@ -3139,22 +3739,22 @@ mod tests {
 
         // When the limit is below total segments, both serial and parallel refuse with the same error.
         let limit = 10_000;
-        let serial_err = Network::build_with_limits(&ds, &rows, None, 1, limit, 4_000).err().unwrap();
-        let parallel_err = Network::build_with_limits(&ds, &rows, None, 4, limit, 4_000).err().unwrap();
+        let serial_err = Network::build_with_limits(&ds, &rows, None, Joins::Vertices, 1, limit, 4_000).err().unwrap();
+        let parallel_err = Network::build_with_limits(&ds, &rows, None, Joins::Vertices, 4, limit, 4_000).err().unwrap();
         assert!(serial_err.contains("too large"), "{serial_err}");
         assert!(parallel_err.contains("too large"), "{parallel_err}");
 
         // Shared segment counter stops batch preparation before preparing all 64 batches in a chunk.
         let to = ds.lonlat_conversion().unwrap();
         let shared = AtomicUsize::new(0);
-        let prepared = prepare_batch(&ds, &to, &rows[..64], None, &shared, limit).unwrap();
+        let prepared = prepare_batch(&ds, &to, &rows[..64], Travel::default(), &shared, limit).unwrap();
         let prepared_segs: usize = prepared.iter().map(|r| r.segs.len()).sum();
         assert!(prepared_segs <= limit + PREPARED_SEG_FLUSH, "prepared {prepared_segs} segments past limit {limit}");
 
         // Right at the exact segment total, multi-chunk parallel build matches serial bit-for-bit.
         let total_segs = 299 * 200 + 5_000;
-        let one = Network::build_with_limits(&ds, &rows, None, 1, total_segs, 4_000).unwrap();
-        let four = Network::build_with_limits(&ds, &rows, None, 4, total_segs, 4_000).unwrap();
+        let one = Network::build_with_limits(&ds, &rows, None, Joins::Vertices, 1, total_segs, 4_000).unwrap();
+        let four = Network::build_with_limits(&ds, &rows, None, Joins::Vertices, 4, total_segs, 4_000).unwrap();
         assert_eq!(one.segs.len(), total_segs);
         assert_eq!(one.adj_offsets, four.adj_offsets);
         assert_eq!(one.segs.len(), four.segs.len());
@@ -3174,16 +3774,16 @@ mod tests {
         let cache = Mutex::new(None);
         let mut builds = 0usize;
         // Over-cap graph is not retained in the cache, so a second call rebuilds it cleanly.
-        let first = network_keyed_with_cap(&cache, &ds, &rows, None, 1, || {
+        let first = network_keyed_with_cap(&cache, &ds, &rows, (None, Joins::Vertices), 1, || {
             builds += 1;
-            Network::build(&ds, &rows, None)
+            Network::build(&ds, &rows, None, Joins::Vertices)
         })
         .unwrap();
         assert_eq!(builds, 1);
         assert!(cache.lock().unwrap().is_none(), "graph larger than cap must not stay cached");
-        let second = network_keyed_with_cap(&cache, &ds, &rows, None, 1, || {
+        let second = network_keyed_with_cap(&cache, &ds, &rows, (None, Joins::Vertices), 1, || {
             builds += 1;
-            Network::build(&ds, &rows, None)
+            Network::build(&ds, &rows, None, Joins::Vertices)
         })
         .unwrap();
         assert_eq!(builds, 2);
@@ -3194,7 +3794,7 @@ mod tests {
         let weak_graph = {
             let mut owned = Dataset::new("owned", GeometryType::Polyline, vec![]);
             owned.push(Some(Geometry::Line(vec![vec![Coord::new(0.0, 0.0), Coord::new(0.01, 0.0)]])), vec![]);
-            let g = network_for(&local_cache, &owned, &[0], None).unwrap();
+            let g = network_for(&local_cache, &owned, &[0], (None, Joins::Vertices)).unwrap();
             let weak = Arc::downgrade(&g);
             drop(g);
             purge_dead_cache_in(&local_cache);
@@ -3217,7 +3817,7 @@ mod tests {
         ds.push(Some(Geometry::Line(vec![vec![Coord::new(179.0, 1.0), Coord::new(179.5, 1.0)]])), vec![]);
         ds.push(Some(Geometry::Line(vec![vec![Coord::new(179.9, 1.0), Coord::new(-179.9, 1.0)]])), vec![]);
         let rows: Vec<usize> = (0..ds.features.len()).collect();
-        let net = Network::build(&ds, &rows, None).unwrap();
+        let net = Network::build(&ds, &rows, None, Joins::Vertices).unwrap();
         for probe in
             [Coord::new(0.0, 0.1), Coord::new(2.5, -4.3), Coord::new(178.9, 1.001), Coord::new(179.95, 1.001), Coord::new(-179.95, 1.001)]
         {

@@ -165,7 +165,7 @@ pub(super) fn too_many_to_place(map: &rustgis_map::Map, l: Option<&Layer>, limit
         if i % 1024 == 0 {
             rustgis_data::progress::step((total - i).min(1024)).map_err(|e| e.to_string())?;
         }
-        bytes = bytes.saturating_add(PLACE_FEATURE_BYTES + f.geometry().map_or(0, |g| g.coord_count()) * PLACE_VERTEX_BYTES);
+        bytes = bytes.saturating_add(PLACE_FEATURE_BYTES + f.coord_count() * PLACE_VERTEX_BYTES);
     }
     Ok(bytes > limit)
 }
@@ -364,7 +364,7 @@ impl DrawnRasterMask {
             id: layer.id,
             instance: layer.instance_id(),
             replacement: layer.replacement_revision(),
-            data: raster.data.as_ref().map(std::sync::Arc::downgrade),
+            data: raster.preview_ok("tracking the displayed allocation").map(std::sync::Arc::downgrade),
             resampling: raster.style.resampling,
             rotation: raster.style.rotation,
             mask: raster.style.mask.clone(),
@@ -691,6 +691,44 @@ fn prepare_convert(s: &mut Session, p: &Value, ctx: super::reads::ReadContext) -
     Ok(super::reads::Preparation { work, source: layer.source.clone(), ..Default::default() })
 }
 
+/// The streamed layers of `map` with at least one visible label class drawn at `camera`'s scale
+/// (and viewing distance for `view_height`, when given) that read the view's rows.
+pub fn labelled_sources<'a>(
+    map: &'a rustgis_map::Map,
+    camera: &rustgis_map::Camera,
+    view_height: Option<f64>,
+) -> impl Iterator<Item = (&'a Layer, &'a rustgis_map::source::SourceLayer)> {
+    let ground_res = map.ground_res_at(camera);
+    let scale = ground_res / rustgis_geom::PIXEL_M;
+    let distance = view_height.map(|h| rustgis_render::viewing_distance(ground_res, h));
+    map.layers
+        .iter()
+        .filter(move |l| map.draws_at(l, scale))
+        .filter(move |l| {
+            l.labels.enabled
+                && l.labels.in_order().any(|c| {
+                    c.visible
+                        && distance.map_or_else(
+                            || c.min_scale.is_none_or(|m| scale <= m) && c.max_scale.is_none_or(|m| scale >= m),
+                            |d| c.in_range(scale, d),
+                        )
+                })
+        })
+        .filter_map(|l| l.source.as_ref().filter(|s| s.chunk_source().is_none()).map(|s| (l, s)))
+}
+
+/// The labelled layers of `drawn`, drawn at `camera`'s scale (and viewing distance for
+/// `view_height`, when given), that lacked rows: the rows read for the view still on their way,
+/// their read failed, or a sample of the view. A lock taken from it has no label for the rows they
+/// bring later. (A layer drawn from its whole file is never a sample while its labels are drawn.)
+/// Judged on the copy as it was drawn, not the live map, which may have moved on.
+pub fn labels_still_loading(drawn: &rustgis_map::Map, camera: &rustgis_map::Camera, view_height: Option<f64>) -> Vec<String> {
+    labelled_sources(drawn, camera, view_height)
+        .filter(|(_, s)| s.is_pending() || s.error.is_some() || s.has_failed_window() || s.sampled().is_some())
+        .map(|(l, _)| l.name.clone())
+        .collect()
+}
+
 /// Registers undoable label styling, placement and manual moves, plus map display controls.
 pub fn commands() -> Vec<C> {
     vec![
@@ -738,6 +776,7 @@ pub fn commands() -> Vec<C> {
         .params(r#"{"search"?: text in the family name} → {"fonts": [the installed font families, by name], "indexing"?: true (still being indexed: none listed yet)}"#),
         C::new("labels.convert", "Convert To Annotation", "Labeling › Map Labeling", convert).roles(&[]).effects(crate::policy::Effects::NONE)
             .on_a_copy(crate::OnACopy::UnlessItTouchesFiles)
+            .scoped_read(crate::ScopedRead::Native)
             .read_ahead("Convert To Annotation", true, prepare_convert)
             .inputs(super::whole::read_inputs)
         .when(need_feature_layer)
@@ -2010,7 +2049,7 @@ fn placed_sites(
             let along_line = label.collide.callout.is_some()
                 && mine.is_some_and(|&(_, row)| {
                     l.labels.in_order().nth(k.2).is_some_and(|c| c.placement.along_line())
-                        && matches!(l.dataset.features.row(row).and_then(|f| f.geometry()), Some(Geometry::Line(_)))
+                        && matches!(l.dataset.features.row(row).and_then(|f| f.geometry()).as_deref(), Some(Geometry::Line(_)))
                 });
             let from = label.collide.callout.and(label.collide.callout_anchor).and_then(|[ax, ay]| {
                 let at = (f64::from(label.x + ax), f64::from(label.y + ay));
@@ -2332,8 +2371,8 @@ fn build(l: &Layer, g: &Given, placed: Placed, unread: Option<super::whole::Unre
         // One with a place that can't be given in longitude/latitude, which the map doesn't
         // draw either, becomes no annotation, and is said.
         let g = if own {
-            std::borrow::Cow::Borrowed(g)
-        } else if let Some(g) = rustgis_data::Dataset::converted_to_lonlat(&to, g) {
+            g
+        } else if let Some(g) = rustgis_data::Dataset::converted_row_to_lonlat(&to, g) {
             g
         } else {
             // Counted only when it has a label to convert: a visible class giving it text.
@@ -2344,7 +2383,7 @@ fn build(l: &Layer, g: &Given, placed: Placed, unread: Option<super::whole::Unre
         for (i, class) in matcher.classes_of(&l.dataset, row).filter(|(_, c)| c.visible) {
             let Some((text, was_cut)) = text_of(i, row) else { continue };
             cut += usize::from(was_cut);
-            let along_line = along(class, ft.geometry());
+            let along_line = along(class, ft.geometry().as_deref());
             let site = sites.get(&(ft.id(), i)).filter(|_| !along_line);
             // Drawn on more lines to fit (#3779, #4528), it keeps those breaks; a wrapped one is the
             // class's to wrap.

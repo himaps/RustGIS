@@ -74,32 +74,50 @@ impl ClassLabels {
         // mark differs from the copy it took before.
         self.damaged = false;
         let mut cut = false;
-        let mut seen = std::collections::HashSet::new();
-        let mut room = MAX_LEGEND_LABELS;
-        self.by_layer.retain(|name, classes| {
-            // Cut first: a text can be blank only once cut.
-            classes.retain(|_, text| {
-                let end = text.char_indices().nth(MAX_LEGEND_LABEL_CHARS).map_or(text.len(), |(i, _)| i);
-                cut |= end < text.len();
-                text.truncate(end);
-                !text.trim().is_empty()
-            });
-            if classes.is_empty() {
-                return false;
-            }
-            if room == 0 || !seen.insert(name.to_ascii_lowercase()) {
-                cut = true;
-                return false;
-            }
-            while classes.len() > room {
-                classes.pop_last();
-                cut = true;
-            }
-            room -= classes.len();
-            true
+        // Cut first: a text can be blank only once cut.
+        let past = clamp_by_class(&mut self.by_layer, |text| {
+            cut |= cut_text(text, MAX_LEGEND_LABEL_CHARS);
+            !text.is_empty()
         });
-        cut
+        cut || past
     }
+}
+
+/// Cuts `text` to `most` characters, a blank one to nothing; whether it was longer.
+fn cut_text(text: &mut String, most: usize) -> bool {
+    let end = text.char_indices().nth(most).map_or(text.len(), |(i, _)| i);
+    let cut = end < text.len();
+    text.truncate(end);
+    if text.trim().is_empty() {
+        text.clear();
+    }
+    cut
+}
+
+/// What a legend gives its layers' classes, brought into range: the classes `keep` refuses and
+/// layers left with none go, one entry per layer in any case, at most [`MAX_LEGEND_LABELS`]
+/// classes in all. Whether a layer or class was cut.
+fn clamp_by_class<T>(by_layer: &mut BTreeMap<String, BTreeMap<String, T>>, mut keep: impl FnMut(&mut T) -> bool) -> bool {
+    let mut cut = false;
+    let mut seen = std::collections::HashSet::new();
+    let mut room = MAX_LEGEND_LABELS;
+    by_layer.retain(|name, classes| {
+        classes.retain(|_, given| keep(given));
+        if classes.is_empty() {
+            return false;
+        }
+        if room == 0 || !seen.insert(name.to_ascii_lowercase()) {
+            cut = true;
+            return false;
+        }
+        while classes.len() > room {
+            classes.pop_last();
+            cut = true;
+        }
+        room -= classes.len();
+        true
+    });
+    cut
 }
 
 impl Serialize for ClassLabels {
@@ -133,6 +151,139 @@ impl<'de> Deserialize<'de> for ClassLabels {
                 }
             }
             _ => read.damaged = true,
+        }
+        Ok(read)
+    }
+}
+
+/// The most characters of the code a legend writes in a class's patch (#5196).
+pub const MAX_LEGEND_CODE_CHARS: usize = 20;
+
+/// The most characters of the text a legend writes under a class's title (#5196).
+pub const MAX_LEGEND_TEXT_CHARS: usize = 1000;
+
+/// What a legend holds for a class (#5196), each empty when not given: a `code` written in its patch,
+/// a `title` drawn in bold in place of its label, and a `text` written under either.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
+pub struct ClassDetail {
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub code: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub title: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub text: String,
+}
+
+impl ClassDetail {
+    /// The keys it takes, each with the most characters it holds.
+    pub const KEYS: [(&'static str, usize); 3] =
+        [("code", MAX_LEGEND_CODE_CHARS), ("title", MAX_LEGEND_LABEL_CHARS), ("text", MAX_LEGEND_TEXT_CHARS)];
+
+    /// What it holds under one of its [`ClassDetail::KEYS`].
+    pub fn part_mut(&mut self, key: &str) -> Option<&mut String> {
+        match key {
+            "code" => Some(&mut self.code),
+            "title" => Some(&mut self.title),
+            "text" => Some(&mut self.text),
+            _ => None,
+        }
+    }
+
+    /// Whether it writes nothing.
+    pub fn is_blank(&self) -> bool {
+        [&self.code, &self.title, &self.text].iter().all(|t| t.trim().is_empty())
+    }
+
+    /// Whether it has a text.
+    pub fn has_text(&self) -> bool {
+        !self.text.trim().is_empty()
+    }
+
+    /// Each part cut to its limit, a blank one emptied. Whether any was cut.
+    pub fn clamp(&mut self) -> bool {
+        let mut cut = false;
+        for (key, most) in Self::KEYS {
+            cut |= self.part_mut(key).is_some_and(|text| cut_text(text, most));
+        }
+        cut
+    }
+}
+
+/// What a legend writes for its layers' classes (#5196): by the layer's name (any case) and the
+/// label the layer gives each class, as [`ClassLabels`] names them.
+///
+/// A file's value of another shape is read keeping its good entries and marked `damaged`, so the
+/// read never fails; [`Layout::clamp`] clears the mark and counts the element.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ClassDetails {
+    pub by_layer: BTreeMap<String, BTreeMap<String, ClassDetail>>,
+    damaged: bool,
+}
+
+impl ClassDetails {
+    pub fn is_empty(&self) -> bool {
+        self.by_layer.is_empty()
+    }
+
+    /// Whether any class's details are as `is` says: what a layout file needs a newer reader for.
+    pub fn any(&self, is: impl Fn(&ClassDetail) -> bool) -> bool {
+        self.by_layer.values().flat_map(BTreeMap::values).any(is)
+    }
+
+    /// The details of the classes of the layer named `name`, in any case.
+    pub fn of(&self, name: &str) -> Option<&BTreeMap<String, ClassDetail>> {
+        self.by_layer.get(name).or_else(|| self.by_layer.iter().find(|(n, _)| n.eq_ignore_ascii_case(name)).map(|(_, c)| c))
+    }
+
+    /// Brought into range, as [`ClassLabels`] are, each part cut to its limit. Whether anything was
+    /// cut.
+    pub(super) fn clamp(&mut self) -> bool {
+        self.damaged = false;
+        let mut cut = false;
+        let past = clamp_by_class(&mut self.by_layer, |detail| {
+            cut |= detail.clamp();
+            !detail.is_blank()
+        });
+        cut || past
+    }
+}
+
+impl Serialize for ClassDetails {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        self.by_layer.serialize(serializer)
+    }
+}
+
+impl<'de> Deserialize<'de> for ClassDetails {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<ClassDetails, D::Error> {
+        use serde_json::Value;
+        let mut read = ClassDetails::default();
+        // An object's entries; anything else is damage and holds none.
+        let entries = |v: Value, damaged: &mut bool| match v {
+            Value::Object(entries) => entries,
+            _ => {
+                *damaged = true;
+                Default::default()
+            }
+        };
+        let given = Value::deserialize(d)?;
+        if given.is_null() {
+            return Ok(read);
+        }
+        for (layer, classes) in entries(given, &mut read.damaged) {
+            let mut kept = BTreeMap::new();
+            for (class, parts) in entries(classes, &mut read.damaged) {
+                let mut detail = ClassDetail::default();
+                for (key, text) in entries(parts, &mut read.damaged) {
+                    match (detail.part_mut(&key), text) {
+                        (Some(part), Value::String(text)) => *part = text,
+                        // An unknown key is left out of what is saved again, so it counts as damage too.
+                        _ => read.damaged = true,
+                    }
+                }
+                kept.insert(class, detail);
+            }
+            read.by_layer.insert(layer, kept);
         }
         Ok(read)
     }
@@ -227,6 +378,154 @@ impl<'de> Deserialize<'de> for HiddenClasses {
     }
 }
 
+/// The most headings a legend has (#5196).
+pub const MAX_LEGEND_HEADINGS: usize = 100;
+
+/// The longest text of a legend's heading, in characters (#5196).
+pub const MAX_LEGEND_HEADING_CHARS: usize = 200;
+
+/// A heading of a legend (#5196): it starts a block holding the `layers` it names (by name, any
+/// case) and the `classes` of a layer it names, by the label the layer gives each, as
+/// [`HiddenClasses`] names them. A class named here goes under it whichever heading names its layer.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
+pub struct LegendHeading {
+    pub text: String,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub layers: Vec<String>,
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub classes: BTreeMap<String, Vec<String>>,
+}
+
+impl LegendHeading {
+    /// How many layers and classes it names.
+    pub fn names(&self) -> usize {
+        self.layers.len() + self.classes.values().map(Vec::len).sum::<usize>()
+    }
+}
+
+/// A legend's headings, in order (#5196). A file's value of another shape is read keeping its good
+/// entries and marked `damaged`, so the read never fails; [`Layout::clamp`] clears the mark and
+/// counts the element.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct LegendHeadings {
+    pub list: Vec<LegendHeading>,
+    damaged: bool,
+}
+
+impl LegendHeadings {
+    /// The headings `list`, as given.
+    pub fn new(list: Vec<LegendHeading>) -> Self {
+        LegendHeadings { list, damaged: false }
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.list.is_empty()
+    }
+
+    /// Brought into range: a text is cut to [`MAX_LEGEND_HEADING_CHARS`], and a heading whose text is
+    /// then blank goes; a layer or class named twice is kept where it is named first (a legend puts
+    /// it under one heading); at most [`MAX_LEGEND_HEADINGS`] headings naming at most
+    /// [`MAX_LEGEND_LABELS`] layers and classes in all; a heading left naming nothing goes, as the
+    /// commands refuse one. A name is never cut: it would no longer match. Whether anything was cut.
+    pub(super) fn clamp(&mut self) -> bool {
+        self.damaged = false;
+        let given = self.list.len();
+        let mut cut = false;
+        for h in &mut self.list {
+            let end = h.text.char_indices().nth(MAX_LEGEND_HEADING_CHARS).map_or(h.text.len(), |(i, _)| i);
+            cut |= end < h.text.len();
+            h.text.truncate(end);
+        }
+        self.list.retain(|h| !h.text.trim().is_empty());
+        self.list.truncate(MAX_LEGEND_HEADINGS);
+        let mut room = MAX_LEGEND_LABELS;
+        let (mut layers_seen, mut classes_seen) = (std::collections::HashSet::new(), std::collections::HashSet::new());
+        for h in &mut self.list {
+            let before = h.names();
+            h.layers.retain(|n| layers_seen.insert(n.to_ascii_lowercase()));
+            for (layer, classes) in &mut h.classes {
+                classes.retain(|c| classes_seen.insert((layer.to_ascii_lowercase(), c.clone())));
+            }
+            cut |= h.names() < before;
+            h.classes.retain(|_, classes| !classes.is_empty());
+            let named = h.names();
+            if named > room {
+                cut = true;
+                h.layers.truncate(room);
+                let mut left = room - h.layers.len();
+                h.classes.retain(|_, classes| {
+                    classes.truncate(left);
+                    left -= classes.len();
+                    !classes.is_empty()
+                });
+            }
+            room -= h.names();
+        }
+        self.list.retain(|h| h.names() > 0);
+        cut || self.list.len() < given
+    }
+}
+
+impl Serialize for LegendHeadings {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        self.list.serialize(serializer)
+    }
+}
+
+impl<'de> Deserialize<'de> for LegendHeadings {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<LegendHeadings, D::Error> {
+        use serde_json::Value;
+        let mut read = LegendHeadings::default();
+        let names = |v: Value, damaged: &mut bool| -> Vec<String> {
+            let Value::Array(names) = v else {
+                *damaged = true;
+                return Vec::new();
+            };
+            let mut out = Vec::new();
+            for n in names {
+                match n {
+                    Value::String(n) => out.push(n),
+                    _ => *damaged = true,
+                }
+            }
+            out
+        };
+        match Value::deserialize(d)? {
+            Value::Null => {}
+            Value::Array(headings) => {
+                for h in headings {
+                    let Value::Object(mut h) = h else {
+                        read.damaged = true;
+                        continue;
+                    };
+                    let Some(Value::String(text)) = h.remove("text") else {
+                        read.damaged = true;
+                        continue;
+                    };
+                    let mut heading = LegendHeading { text, ..Default::default() };
+                    if let Some(layers) = h.remove("layers") {
+                        heading.layers = names(layers, &mut read.damaged);
+                    }
+                    match h.remove("classes") {
+                        None => {}
+                        Some(Value::Object(classes)) => {
+                            for (layer, classes) in classes {
+                                heading.classes.insert(layer, names(classes, &mut read.damaged));
+                            }
+                        }
+                        Some(_) => read.damaged = true,
+                    }
+                    // An unknown key is left out of what is saved again, so it counts as damage too.
+                    read.damaged |= !h.is_empty();
+                    read.list.push(heading);
+                }
+            }
+            _ => read.damaged = true,
+        }
+        Ok(read)
+    }
+}
+
 /// The widest outline a legend's own patch takes, in points (#3735).
 pub const LEGEND_PATCH_OUTLINE_MAX_PT: f64 = 20.0;
 
@@ -236,7 +535,8 @@ pub const LEGEND_PATCH_OUTLINE_MAX_PT: f64 = 20.0;
 pub enum PatchForm {
     /// A polygon's patch: the legend's patch shape, filled and outlined.
     Box,
-    /// A line's zigzag, in the outline's colour and width.
+    /// A line, a zigzag or straight as the legend's own are ([`LegendLinePatch`]), in the outline's
+    /// colour and width.
     Line,
 }
 
@@ -258,9 +558,10 @@ impl PatchForm {
     }
 }
 
-/// A legend's own patch for a layer or one of its classes (#3735): colours and a width over its
-/// symbol's, each left out to keep the symbol's, and for a line or polygon row the form it is
-/// drawn in. A point marker keeps its shape and size.
+/// A legend's own patch for a layer or one of its classes (#3735): colours and a width in place of
+/// its row's, each left out to keep what the row draws (a stacked line's or area's included,
+/// #3736), and for a line or polygon row the form it is drawn in. A point marker keeps its shape
+/// and size.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct LegendPatch {
     /// An area's or a point's fill.
@@ -269,7 +570,8 @@ pub struct LegendPatch {
     /// A line's colour, an area's or a point's outline.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub outline: Option<Rgba>,
-    /// The width of the line or outline, in points, within 0 to [`LEGEND_PATCH_OUTLINE_MAX_PT`].
+    /// The width of the line or outline, in points, within 0 to [`LEGEND_PATCH_OUTLINE_MAX_PT`]; of
+    /// a line's stacked strokes, the widest's, the others in proportion.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub width: Option<f64>,
     /// The form of a line or polygon row; none, its layer's.
@@ -711,6 +1013,78 @@ impl<'de> Deserialize<'de> for LegendPatchShape {
             None | Some(serde_json::Value::Null) => LegendPatchShape::default(),
             Some(serde_json::Value::String(s)) => LegendPatchShape::from_name(&s).unwrap_or(LegendPatchShape::Invalid),
             Some(_) => LegendPatchShape::Invalid,
+        })
+    }
+}
+
+/// How a legend draws the patch of a line row (#3736), within the patch's width and height.
+///
+/// `Invalid` is what a file's unknown name or wrong kind of value is read as; it is never kept:
+/// [`Layout::clamp`] sends it to the default and counts the element, and a save leaves it out, as
+/// it does the default.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum LegendLinePatch {
+    /// Bent up and down within the patch's height.
+    #[default]
+    Zigzag,
+    /// One horizontal stroke across the patch's width, at its middle.
+    Straight,
+    /// A value read from a file that is not a name; repaired to the default on load.
+    #[doc(hidden)]
+    Invalid,
+}
+
+impl LegendLinePatch {
+    pub const ALL: [LegendLinePatch; 2] = [LegendLinePatch::Zigzag, LegendLinePatch::Straight];
+
+    /// What the Format pane calls it.
+    pub fn label(self) -> &'static str {
+        match self {
+            LegendLinePatch::Zigzag | LegendLinePatch::Invalid => "Zigzag",
+            LegendLinePatch::Straight => "Straight",
+        }
+    }
+
+    pub fn code(self) -> &'static str {
+        match self {
+            LegendLinePatch::Zigzag | LegendLinePatch::Invalid => "zigzag",
+            LegendLinePatch::Straight => "straight",
+        }
+    }
+
+    /// `zigzag` or `straight` in any case, trimmed.
+    pub fn from_name(s: &str) -> Option<LegendLinePatch> {
+        let s = s.trim();
+        LegendLinePatch::ALL.into_iter().find(|v| v.code().eq_ignore_ascii_case(s))
+    }
+
+    /// This value, or the default where it is [`LegendLinePatch::Invalid`].
+    pub fn kept(self) -> LegendLinePatch {
+        if self == LegendLinePatch::Invalid { LegendLinePatch::default() } else { self }
+    }
+
+    /// Whether a save leaves it out: a zigzag, or a value that is not a name, which reads back as
+    /// one.
+    pub fn is_zigzag(&self) -> bool {
+        self.kept() == LegendLinePatch::Zigzag
+    }
+}
+
+impl Serialize for LegendLinePatch {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_str(self.kept().code())
+    }
+}
+
+impl<'de> Deserialize<'de> for LegendLinePatch {
+    /// A name as [`LegendLinePatch::from_name`] reads it; null as the default; anything else as
+    /// `Invalid`, so the read never fails and `Layout::clamp` repairs and counts it.
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<LegendLinePatch, D::Error> {
+        let v: Option<serde_json::Value> = Deserialize::deserialize(d)?;
+        Ok(match v {
+            None | Some(serde_json::Value::Null) => LegendLinePatch::default(),
+            Some(serde_json::Value::String(s)) => LegendLinePatch::from_name(&s).unwrap_or(LegendLinePatch::Invalid),
+            Some(_) => LegendLinePatch::Invalid,
         })
     }
 }

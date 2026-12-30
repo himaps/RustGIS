@@ -6,9 +6,11 @@
 //! (fields and rows) with `aXXXXXXXX.gdbtablx` (where each row starts), numbered by their row in
 //! the system catalog, `a00000001.gdbtable`.
 //!
-//! Geometry is read in 2D. A multipatch (3D surfaces, such as the buildings of swissBUILDINGS3D)
-//! becomes its footprint: the union of its faces seen from above, with its lowest and highest Z in
-//! the fields `z_min` and `z_max`, and the difference in `height` (an extrusion stands it up by it).
+//! Points, lines and polygons keep the heights (Z) and measures (M) of their vertices, in the
+//! vertical system their WKT names. A multipatch (3D surfaces, such as the buildings of
+//! swissBUILDINGS3D) becomes its footprint: the union of its faces seen from above, with its lowest
+//! and highest Z in the fields `z_min` and `z_max`, and the difference in `height` (an extrusion
+//! stands it up by it).
 //! In the browser, where a panic in the union can't be caught, a multipatch is the hull of its
 //! points. Curves are drawn as straight segments between their ends.
 //! Compressed tables, tables with standalone raster fields and the newer sparse row layouts aren't
@@ -23,7 +25,7 @@
 
 use crate::footprint::{Hull, P3, UNIONS};
 use crate::raster::{Crs, Transformer};
-use crate::{DataError, Dataset, Field, FieldType, Geometry, GeometryType, ReadReport, Result, Value};
+use crate::{DataError, Dataset, Field, FieldType, Geometry, GeometryType, ReadReport, Result, Value, Zm};
 use rustgis_geom::Coord;
 use std::path::Path;
 
@@ -37,6 +39,8 @@ const NAMED_PAST_LIMIT: usize = 5;
 const MAX_FIELDS: usize = 4096;
 /// Most parts and points one geometry may have (its blob's length bounds them first).
 const MAX_PARTS: u64 = 1 << 24;
+/// The `GDB_Items` type of a network dataset.
+const NETWORK_DATASET: &str = "{7771FC7D-A38B-4FD3-8225-639D17E9A131}";
 /// Most faces of one multipatch merged into its footprint; beyond, its outline is its points' hull.
 const MAX_FACES: usize = 200_000;
 /// Most faces merged for one table, whatever its rows ask: past it, multipatches are hulls, so a
@@ -59,6 +63,8 @@ pub struct Read {
     /// The tables refused because a file of theirs isn't a regular file (by name, with why): not
     /// for GDAL, whose open would wait on that file just the same.
     pub refused: Vec<(String, String)>,
+    /// The tables inside a feature dataset, each with its dataset's name, in catalog order.
+    pub feature_datasets: Vec<(String, String)>,
     /// What the geodatabase as a whole lost or couldn't read: the tables past the first 512 left
     /// out; its item definitions, when a table was read without them.
     pub notes: Vec<crate::loss::Note>,
@@ -107,17 +113,54 @@ fn read_catalog(dir: &Path) -> Result<Vec<(u64, String, Option<f64>, usize)>> {
 pub struct Listing {
     pub entries: Vec<LayerEntry>,
     pub past_limit: Option<(usize, crate::loss::Note)>,
+    /// What the item definitions say of the geodatabase's contents: its feature datasets, the
+    /// entries listed that they define, then its network datasets and topologies.
+    pub items: Vec<CatalogItem>,
+    /// Non-layer items (empty feature datasets, network datasets, topologies) past [`MAX_TABLES`]
+    /// left out of `items`, with the note that says them.
+    pub items_past_limit: Option<(usize, crate::loss::Note)>,
+    /// The internal tables of its network datasets, which aren't in `entries`.
+    pub internal: Vec<String>,
 }
 
-/// The feature classes, tables and raster datasets of a geodatabase folder, from its catalog alone
-/// (leaving out `GDB_…` bookkeeping and raster datasets' internal `fras_…` storage tables), up to
-/// the first 512: those past it are counted, with the note that says them, for the caller to say.
+/// One item of a File Geodatabase as its item definitions describe it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CatalogItem {
+    pub name: String,
+    /// `featureDataset`, `featureClass`, `table`, `rasterDataset`, `networkDataset` or `topology`.
+    pub kind: &'static str,
+    /// The feature dataset it is in.
+    pub dataset: Option<String>,
+}
+
+/// The feature classes, tables and raster datasets of a geodatabase folder, from its catalog and
+/// its item definitions (leaving out `GDB_…` bookkeeping, raster datasets' internal `fras_…` storage
+/// tables and a network dataset's internal tables), up to the first 512: those past it are
+/// counted, with the note that says them, for the caller to say.
 pub fn list(dir: &Path) -> Result<Listing> {
     let name = dir.file_stem().and_then(|s| s.to_str()).unwrap_or("geodatabase");
-    let mut tables = own_tables(read_catalog(dir)?);
+    let listed = read_catalog(dir)?;
+    // Definitions that can't be read leave the listing as the catalog has it: reading says why.
+    let items = load_items(&listed, &|file: &str| read_file(dir, file)).items;
+    let lookup = Lookup::new(&items);
+    let mut tables = own_tables(listed);
+    let internal = take_internal(&mut tables, &lookup);
     let past_limit = cut_to_limit(name, &mut tables, "listed");
-    let entries = tables.into_iter().map(|t| LayerEntry { name: t.name, raster: t.raster }).collect();
-    Ok(Listing { entries, past_limit })
+    let entries: Vec<LayerEntry> = tables.into_iter().map(|t| LayerEntry { name: t.name, raster: t.raster }).collect();
+    let (items, items_past_limit) = catalog_items(name, &entries, &items, &lookup);
+    Ok(Listing { entries, past_limit, items, items_past_limit, internal })
+}
+
+/// What [`read`] says of the table `layer` names when it is one a network dataset keeps for
+/// itself, for a caller that reads it another way (GDAL).
+pub fn internal_table_note(dir: &Path, layer: &str) -> Option<crate::loss::Note> {
+    let name = dir.file_stem().and_then(|s| s.to_str()).unwrap_or("geodatabase");
+    let internal = list(dir).ok()?.internal;
+    internal.iter().find(|t| t.eq_ignore_ascii_case(layer)).map(|table| internal_note(name, table))
+}
+
+fn internal_note(name: &str, table: &str) -> crate::loss::Note {
+    crate::loss::Note::plain(format!("{name}: {} is an internal table of a network dataset", crate::loss::shown(table)))
 }
 
 /// Resolves a raster dataset in a geodatabase folder (`layer` by name, ignoring case, or by one of
@@ -345,6 +388,169 @@ fn cut_to_limit(name: &str, tables: &mut Vec<OwnTable>, done: &str) -> Option<(u
     Some((cut.len(), note))
 }
 
+/// Whether `name` is `prefix`, a number, `_` and one of `suffixes` (ignoring case).
+fn numbered(name: &str, prefix: &str, suffixes: &[&str]) -> bool {
+    strip_ascii_prefix(name, prefix).and_then(|rest| rest.split_once('_')).is_some_and(|(id, suffix)| {
+        !id.is_empty() && id.bytes().all(|b| b.is_ascii_digit()) && suffixes.iter().any(|s| s.eq_ignore_ascii_case(suffix))
+    })
+}
+
+/// What the item definitions say by name, gathered once: the rows of the catalog and of `GDB_Items`
+/// are the file's and may repeat by the million, so no table looks through the items.
+struct Lookup<'a> {
+    /// The definition of each class or table, by its name in lower case.
+    tables: std::collections::HashMap<String, &'a Item>,
+    /// Every name `GDB_Items` gives, in lower case.
+    named: std::collections::HashSet<String>,
+    /// Those of them in a feature dataset that holds a network dataset.
+    beside_network: std::collections::HashSet<String>,
+    /// Whether some item is a network dataset.
+    network: bool,
+}
+
+impl<'a> Lookup<'a> {
+    fn new(items: &'a [Item]) -> Self {
+        let networks: std::collections::HashSet<String> =
+            items.iter().filter(|i| i.network).filter_map(|i| i.dataset.as_deref()).map(str::to_lowercase).collect();
+        let mut tables = std::collections::HashMap::new();
+        let mut named = std::collections::HashSet::new();
+        let mut beside_network = std::collections::HashSet::new();
+        // A domain of a table's name isn't its definition, and a relationship class is only when
+        // no class or table has the name.
+        for roots in [&["DEFeatureClassInfo", "DETableInfo", "DERasterDataset"][..], &["DERelationshipClassInfo"]] {
+            for item in items.iter().filter(|i| roots.contains(&i.root.as_str())) {
+                tables.entry(item.name.to_ascii_lowercase()).or_insert(item);
+            }
+        }
+        for item in items {
+            let name = item.name.to_ascii_lowercase();
+            if item.dataset.as_deref().is_some_and(|d| networks.contains(&d.to_lowercase())) {
+                beside_network.insert(name.clone());
+            }
+            named.insert(name);
+        }
+        Lookup { tables, named, beside_network, network: items.iter().any(|i| i.network) }
+    }
+
+    /// The definition of the class or table named `table`.
+    fn table(&self, table: &str) -> Option<&'a Item> {
+        self.tables.get(&table.to_ascii_lowercase()).copied()
+    }
+
+    /// Whether `table` is one a network dataset keeps for itself, which ArcGIS doesn't show: its
+    /// `N_<id>_…` tables, which `GDB_Items` doesn't name, and the dirty areas and objects
+    /// registered in `GDB_Items` under its feature dataset (as ArcGIS Pro writes them, #4514;
+    /// this assumes they are registered there). Only these names: another table `GDB_Items`
+    /// doesn't name may be the user's.
+    fn internal(&self, table: &str) -> bool {
+        if numbered(table, "N_", &["Desc", "Topology", "EdgeWeight", "JunctionWeight", "TurnWeight", "Props"]) {
+            return self.network && !self.named.contains(&table.to_ascii_lowercase());
+        }
+        numbered(table, "ND_", &["DirtyAreas", "DirtyObjects"]) && self.beside_network.contains(&table.to_ascii_lowercase())
+    }
+}
+
+/// Takes the network datasets' internal tables out of `tables`: their names.
+fn take_internal(tables: &mut Vec<OwnTable>, lookup: &Lookup) -> Vec<String> {
+    let mut internal = Vec::new();
+    tables.retain(|t| {
+        let out = !t.raster && lookup.internal(&t.name);
+        if out {
+            internal.push(t.name.clone());
+        }
+        !out
+    });
+    internal
+}
+
+/// What [`list`] says of each item: the feature datasets of what is listed, then those with
+/// nothing listed in them (at most [`MAX_TABLES`]), then `entries` as their definitions have them
+/// and the network datasets and topologies (at most [`MAX_TABLES`]). Any non-layer items past the
+/// limit are counted and returned with a [`crate::loss::LossCode::DroppedOverLimit`] note.
+fn catalog_items(
+    name: &str,
+    entries: &[LayerEntry],
+    items: &[Item],
+    lookup: &Lookup,
+) -> (Vec<CatalogItem>, Option<(usize, crate::loss::Note)>) {
+    let mut listed: Vec<CatalogItem> = entries
+        .iter()
+        .filter_map(|e| {
+            let item = lookup.table(&e.name)?;
+            let kind = match item.root.as_str() {
+                _ if e.raster => "rasterDataset",
+                "DEFeatureClassInfo" => "featureClass",
+                _ => "table",
+            };
+            Some(CatalogItem { name: e.name.clone(), kind, dataset: item.dataset.clone() })
+        })
+        .collect();
+    let others = items.iter().filter_map(|i| {
+        let kind = if i.network {
+            "networkDataset"
+        } else if i.root == "DETopology" {
+            "topology"
+        } else {
+            return None;
+        };
+        Some(CatalogItem { name: i.name.clone(), kind, dataset: i.dataset.clone() })
+    });
+    let mut cut_count = 0usize;
+    let mut cut_names: Vec<String> = Vec::new();
+    let mut kept_others = 0usize;
+    for item in others {
+        if kept_others < MAX_TABLES {
+            listed.push(item);
+            kept_others += 1;
+        } else {
+            if cut_names.len() < NAMED_PAST_LIMIT {
+                cut_names.push(crate::loss::shown(&item.name));
+            }
+            cut_count += 1;
+        }
+    }
+    let mut seen = std::collections::HashSet::new();
+    let mut out: Vec<CatalogItem> = listed
+        .iter()
+        .filter_map(|i| i.dataset.as_ref())
+        .filter(|d| seen.insert(d.to_lowercase()))
+        .map(|d| CatalogItem { name: d.clone(), kind: "featureDataset", dataset: None })
+        .collect();
+    let mut kept_empty = 0usize;
+    for item in items.iter().filter(|i| i.root == "DEFeatureDataset") {
+        if !seen.insert(item.name.to_lowercase()) {
+            continue;
+        }
+        if kept_empty < MAX_TABLES {
+            out.push(CatalogItem { name: item.name.clone(), kind: "featureDataset", dataset: None });
+            kept_empty += 1;
+        } else {
+            if cut_names.len() < NAMED_PAST_LIMIT {
+                cut_names.push(crate::loss::shown(&item.name));
+            }
+            cut_count += 1;
+        }
+    }
+    out.extend(listed);
+    let past_limit = (cut_count > 0).then(|| {
+        if cut_count > cut_names.len() {
+            cut_names.push(format!("{} more", cut_count - cut_names.len()));
+        }
+        let names = match cut_names.split_last() {
+            Some((last, [])) => last.clone(),
+            Some((last, rest)) => format!("{} and {last}", rest.join(", ")),
+            None => String::new(),
+        };
+        let what = if cut_count == 1 {
+            format!("1 catalog item past the first {MAX_TABLES} isn't listed")
+        } else {
+            format!("{cut_count} catalog items past the first {MAX_TABLES} aren't listed")
+        };
+        (cut_count, crate::loss::Note::loss(crate::loss::LossCode::DroppedOverLimit, format!("{name}: {what}: {names}")))
+    });
+    (out, past_limit)
+}
+
 /// Whether `table` is the one `layer` names (ignoring case); a raster dataset also by one of its
 /// `fras_*` storage tables.
 fn named(table: &OwnTable, layer: &str) -> bool {
@@ -356,7 +562,7 @@ fn named(table: &OwnTable, layer: &str) -> bool {
 /// 1: compressed; 2: none), and how many characters of its name couldn't be read.
 fn catalog(name: &str, t: &[u8], x: &[u8]) -> Result<Vec<(u64, String, Option<f64>, usize)>> {
     let table = Table::parse(t)?;
-    let rows = row_offsets(x)?;
+    let rows = row_offsets(t, x)?;
     let format_at = table.field("FileFormat");
     let Some(name_at) = table.field("Name") else {
         return Err(DataError::Format(format!("{name}: the system catalog has no Name field")));
@@ -395,33 +601,22 @@ pub fn read(name: &str, open: &dyn Fn(&str) -> Result<Option<Vec<u8>>>, layer: O
     // What the item definitions say of each table, by its name. Definitions the catalog lists but
     // that can't be read are said once a table is read without them: its system then comes from
     // its own WKT, and its area and length fields are found by their names.
-    let mut items_unread: Option<String> = None;
-    let mut items_refused = false;
-    let items = match listed.iter().find(|(_, n, _, _)| n == "GDB_Items") {
-        None => Vec::new(),
-        Some((row, _, _, _)) => {
-            let file = format!("a{row:08x}");
-            match open(&format!("{file}.gdbtable")).and_then(|t| Ok((t, open(&format!("{file}.gdbtablx"))?))) {
-                Ok((Some(t), Some(x))) => items(&t, &x).unwrap_or_else(|why| {
-                    items_unread = Some(why);
-                    Vec::new()
-                }),
-                Ok((t, x)) => {
-                    items_unread = Some(missing_files(&file, t.is_none(), x.is_none()));
-                    Vec::new()
-                }
-                Err(e) => {
-                    items_refused = refuses(&e);
-                    items_unread = Some(e.to_string());
-                    Vec::new()
-                }
-            }
-        }
-    };
+    let ItemsRead { items, unread: items_unread, refused: items_refused } = load_items(&listed, open);
+    let lookup = Lookup::new(&items);
     // A table named in `layer` is looked for in the whole catalog: the limit is on what is read.
     let mut tables = own_tables(listed);
-    if let Some(l) = layer {
-        tables.retain(|t| named(t, l));
+    // A network dataset's internal tables are read only when named.
+    match layer {
+        Some(l) => tables.retain(|t| named(t, l)),
+        None => match take_internal(&mut tables, &lookup).len() {
+            0 => {}
+            1 => out.notes.push(crate::loss::Note::plain(format!(
+                "{name}: 1 internal table of its network datasets isn't added; open it by its name with \"layer\""
+            ))),
+            n => out.notes.push(crate::loss::Note::plain(format!(
+                "{name}: {n} internal tables of its network datasets aren't added; open one by its name with \"layer\""
+            ))),
+        },
     }
     out.notes.extend(cut_to_limit(name, &mut tables, "read").map(|(_, note)| note));
     // The notes each table read may share with others (of its coordinate system).
@@ -432,6 +627,10 @@ pub fn read(name: &str, open: &dyn Fn(&str) -> Result<Option<Vec<u8>>>, layer: O
                 out.rasters.push(table_name);
             }
             continue;
+        }
+        // Said of a table left for GDAL too, so it goes in its dataset's group.
+        if let Some(dataset) = lookup.table(&table_name).and_then(|i| i.dataset.clone()) {
+            out.feature_datasets.push((table_name.clone(), dataset));
         }
         if compressed {
             out.unread.push((table_name, "it is compressed".into()));
@@ -470,6 +669,9 @@ pub fn read(name: &str, open: &dyn Fn(&str) -> Result<Option<Vec<u8>>>, layer: O
         });
         match read_table_sharing(&table_name, &t, &x, wkid, measures.as_deref()) {
             Ok(Some((ds, mut report, sharing))) => {
+                if layer.is_some() && lookup.internal(&table_name) {
+                    report.messages.push(internal_note(name, &table_name));
+                }
                 if name_unreadable > 0 {
                     report.messages.insert(0, encoding(&table_name, "its name", name_unreadable));
                 }
@@ -523,6 +725,49 @@ struct Item {
     /// `LengthFieldName`): none for a point class, or for a definition that names neither; `None`
     /// for an item that isn't a feature class (a domain, a relationship class, a table).
     measures: Option<Vec<String>>,
+    /// The local name of its definition's root element ([`root_name`]).
+    root: String,
+    /// The feature dataset it is in, from its `Path`.
+    dataset: Option<String>,
+    /// Whether it is a network dataset.
+    network: bool,
+}
+
+/// The item definitions read ([`load_items`]): none without a `GDB_Items`, and why when it is
+/// listed but can't be read, `refused` when that is for a file that isn't a regular file.
+#[derive(Default)]
+struct ItemsRead {
+    items: Vec<Item>,
+    unread: Option<String>,
+    refused: bool,
+}
+
+/// Reads `GDB_Items` of the geodatabase whose catalog is `listed`, its files given by `open`.
+fn load_items(listed: &[(u64, String, Option<f64>, usize)], open: &dyn Fn(&str) -> Result<Option<Vec<u8>>>) -> ItemsRead {
+    let mut read = ItemsRead::default();
+    let Some((row, _, _, _)) = listed.iter().find(|(_, n, _, _)| n == "GDB_Items") else { return read };
+    let file = format!("a{row:08x}");
+    match open(&format!("{file}.gdbtable")).and_then(|t| Ok((t, open(&format!("{file}.gdbtablx"))?))) {
+        Ok((Some(t), Some(x))) => match items(&t, &x) {
+            Ok(items) => read.items = items,
+            Err(why) => read.unread = Some(why),
+        },
+        Ok((t, x)) => read.unread = Some(missing_files(&file, t.is_none(), x.is_none())),
+        Err(e) => {
+            read.refused = refuses(&e);
+            read.unread = Some(e.to_string());
+        }
+    }
+    read
+}
+
+/// The feature dataset an item's `Path` puts it in: the first part of `\dataset\name`.
+fn feature_dataset(path: &str) -> Option<String> {
+    let mut parts = path.split('\\').filter(|p| !p.is_empty());
+    match (parts.next(), parts.next(), parts.next()) {
+        (Some(dataset), Some(_), None) => Some(dataset.to_string()),
+        _ => None,
+    }
 }
 
 /// The local name of an XML definition's root element, past its prolog and any comments before
@@ -552,10 +797,12 @@ fn root_name(def: &str) -> &str {
 /// fields that hold them (#4585). One with no rows defines none, without a why.
 fn items(t: &[u8], x: &[u8]) -> std::result::Result<Vec<Item>, String> {
     let table = Table::parse(t).map_err(|e| format!("its table doesn't parse: {e}"))?;
-    let rows = row_offsets(x).map_err(|e| format!("its row index doesn't parse: {e}"))?;
+    let rows = row_offsets(t, x).map_err(|e| format!("its row index doesn't parse: {e}"))?;
     let (Some(name_at), Some(def_at)) = (table.field("Name"), table.field("Definition")) else {
         return Err("it lacks its Name or Definition field".into());
     };
+    // Without these (another release's table), no item is in a feature dataset or a network.
+    let (path_at, type_at) = (table.field("Path"), table.field("Type"));
     let text = |xml: &str, tag: &str| -> Option<String> {
         let open = format!("<{tag}>");
         let start = xml.find(&open)? + open.len();
@@ -572,7 +819,18 @@ fn items(t: &[u8], x: &[u8]) -> std::result::Result<Vec<Item>, String> {
             // ArcGIS writes the root `<DEFeatureClassInfo …>`, GDAL `<typens:DEFeatureClassInfo …>`.
             let measures = (root_name(def) == "DEFeatureClassInfo")
                 .then(|| ["AreaFieldName", "LengthFieldName"].iter().filter_map(|tag| text(def, tag)).filter(|n| !n.is_empty()).collect());
-            Some(Item { name, wkid: code("LatestWKID").or_else(|| code("WKID")), measures })
+            let field = |at: Option<usize>| match at.and_then(|i| values.get(i)).map(|v| &v.value) {
+                Some(Value::Text(text)) => Some(text.as_str()),
+                _ => None,
+            };
+            Some(Item {
+                name,
+                wkid: code("LatestWKID").or_else(|| code("WKID")),
+                measures,
+                root: root_name(def).to_string(),
+                dataset: field(path_at).and_then(feature_dataset),
+                network: field(type_at).is_some_and(|t| t.eq_ignore_ascii_case(NETWORK_DATASET)),
+            })
         })
         .collect::<Vec<_>>())
 }
@@ -740,7 +998,7 @@ fn read_table_sharing(
     // The layer keeps its name as read; the notices show it with its control characters escaped.
     let (layer_name, name) = (name, &crate::loss::shown(name));
     let table = Table::parse(t)?;
-    let rows = row_offsets(x)?;
+    let rows = row_offsets(t, x)?;
     let mut report = ReadReport::default();
     let layer_type = match table.shape {
         _ if table.geometry.is_none() => GeometryType::None,
@@ -817,7 +1075,7 @@ fn read_table_sharing(
             continue;
         }
         let alias = (!f.alias.is_empty() && f.alias != f.name).then(|| f.alias.clone());
-        fields.push(Field { name: f.name.clone(), ty, alias });
+        fields.push(Field { alias, ..Field::new(f.name.clone(), ty) });
         columns.push(i);
     }
     if unreadable > 0 {
@@ -854,29 +1112,29 @@ fn read_table_sharing(
         };
         let names = [free("z_min"), free("z_max"), free("height")];
         let at = fields.len();
-        fields.extend(names.into_iter().map(|name| Field { name, ty: FieldType::Double, alias: None }));
+        fields.extend(names.into_iter().map(|name| Field::new(name, FieldType::Double)));
         at
     });
     if rows.is_empty() && fields.is_empty() {
         return Ok(None);
     }
     let mut ds = Dataset::new(layer_name, layer_type, fields);
-    // A multipatch's heights are kept as fields and noted below; its measures aren't.
-    let zm = table.geometry.is_some() && (table.has_m || (table.has_z && table.shape != Shape::Multipatch));
+    // A multipatch's heights are kept as fields and noted below; its measures aren't kept.
+    let patch_measures = patches && table.geometry.is_some() && table.has_m;
     ds.crs = crs;
     // Held as the file holds its coordinates, in its own system, when RustGIS converts it.
     if let Some(c) = crs.filter(|_| to_lonlat.is_some()) {
         ds.held_in = c;
     }
-    let (mut curves, mut wall_hulls, mut unmerged, mut unprojected, mut beyond) = (0usize, 0usize, 0usize, 0usize, 0usize);
-    // Features with a place in longitude/latitude.
-    let mut placed = 0usize;
-    // The layer's box in longitude/latitude, from the same pass, and the datum grids it began with.
-    let (mut all_lonlat, generation) = (rustgis_geom::Extent::EMPTY, crate::raster::crs::grid_generation());
+    let (mut curves, mut wall_hulls, mut unmerged) = (0usize, 0usize, 0usize);
+    // The datum grids the count of places began with.
+    let generation = crate::raster::crs::grid_generation();
     // Multipatches with points but no footprint: too few, all on one line, or not finite numbers.
     let mut no_footprint = 0usize;
-    // Shapes decoded, a multipatch's too (its M values go even when it has no footprint).
-    let mut decoded = 0usize;
+    // Multipatches with measures (theirs go even when one has no footprint).
+    let mut measured_patches = 0usize;
+    // Shapes whose heights or measures can't be read, or are infinite.
+    let (mut unread_zm, mut infinite_zm, mut flat_rings) = (0usize, 0u64, 0usize);
     // Multipatches drawn as a footprint or the outline of their points.
     let mut drawn_flat = 0usize;
     let mut bad_geometries = 0usize;
@@ -906,16 +1164,20 @@ fn read_table_sharing(
                 _ => values.get_mut(c).map(|v| std::mem::replace(&mut v.value, Value::Null)).unwrap_or(Value::Null),
             });
         }
-        let mut geometry = None;
+        let mut shape = None;
         if let (Some(g), Some(def)) = (geometry_at.and_then(|i| values.get(i)).and_then(|v| v.blob.as_ref()), table.geometry.as_ref()) {
             match decode_geometry(g, def, &mut budget) {
-                Ok(Decoded::Geometry(geom, curved)) => {
-                    decoded += 1;
-                    curves += curved;
-                    geometry = Some(geom);
+                Ok(Decoded::Shape(read)) => {
+                    curves += read.curves;
+                    unread_zm += usize::from(read.unread_zm);
+                    infinite_zm += u64::from(read.infinite_zm);
+                    flat_rings += read.flat_rings;
+                    shape = Some(read.shape);
                 }
                 Ok(Decoded::Patch(patch)) => {
-                    decoded += 1;
+                    measured_patches += usize::from(patch_measures);
+                    unread_zm += usize::from(patch.unread_z);
+                    infinite_zm += u64::from(patch.infinite_z);
                     if let (Some((lo, hi)), Some(at)) = (patch.z, z_at) {
                         attrs.resize(at, Value::Null);
                         attrs.extend([Value::Float(lo), Value::Float(hi), Value::Float(hi - lo)]);
@@ -924,29 +1186,24 @@ fn read_table_sharing(
                     unmerged += usize::from(patch.hull == Some(Hull::Unmerged));
                     no_footprint += usize::from(patch.footprint.is_none() && patch.has_points);
                     drawn_flat += usize::from(patch.footprint.is_some());
-                    geometry = patch.footprint;
+                    shape = patch.footprint.map(crate::Shape::flat);
                 }
                 Ok(Decoded::Empty) => {}
+                Ok(Decoded::Flat(rings)) => flat_rings += rings,
                 Err(()) => {
                     bad_geometries += 1;
                     report.skipped += 1;
                 }
             }
         }
-        // Kept as the file holds it, in its own system; counted when it has no place in
-        // longitude/latitude.
-        if let (Some(g), Some(t)) = (&geometry, &to_lonlat) {
-            let (e, ok) = crate::io::places_lonlat(g, t);
-            all_lonlat = all_lonlat.union(&e);
-            if ok {
-                placed += 1;
-                beyond += usize::from(e.beyond_lonlat());
-            } else {
-                unprojected += 1;
-            }
-        }
-        ds.push_next(geometry, attrs);
+        ds.push_next_shape(shape, attrs);
     }
+    // Kept as the file holds them, in its own system; counted when they have no place in
+    // longitude/latitude, with the layer's box there, on threads once there are many.
+    let counted = match &to_lonlat {
+        Some(t) => crate::ReadPlaces::by(&ds.features, |g| crate::io::places_lonlat(g, t))?,
+        None => crate::ReadPlaces::default(),
+    };
     if bad_text > 0 {
         report.messages.push(encoding(name, "its text values", bad_text));
     }
@@ -954,6 +1211,10 @@ fn read_table_sharing(
     report.messages.extend(report.rounded_dates.clone().map(|n| n.prefixed(name)));
     report.unread_dates = crate::source::unread_dates_note(&ds.fields, &unread_dates);
     report.messages.extend(report.unread_dates.clone().map(|n| n.prefixed(name)));
+    if flat_rings > 0 {
+        let rings = if flat_rings == 1 { "1 polygon ring has".to_string() } else { format!("{flat_rings} polygon rings have") };
+        report.messages.push(crate::loss::Note::loss(crate::loss::LossCode::DroppedRing, format!("{name}: {rings} no area: left out")));
+    }
     if curves > 0 {
         report.messages.push(crate::loss::Note::loss(
             crate::loss::LossCode::ApproximatedCurve,
@@ -961,19 +1222,45 @@ fn read_table_sharing(
         ));
     }
     if let Some(c) = crs.filter(|_| to_lonlat.is_some()) {
-        report.messages.extend(crate::io::beyond_lonlat_note("features", beyond, c).map(|n| format!("{name}: {n}")));
+        report.messages.extend(crate::io::beyond_lonlat_note("features", counted.beyond, c).map(|n| format!("{name}: {n}")));
     }
     if let Some(c) = crs.filter(|_| to_lonlat.is_some()) {
-        ds.features.keep_lonlat_extent(c, generation, all_lonlat);
-        report.messages.extend(crate::io::kept_unplaced_note("features", unprojected, placed == 0, c).map(|n| n.prefixed(name)));
+        ds.features.keep_lonlat_extent(c, generation, counted.all);
+        report
+            .messages
+            .extend(crate::io::kept_unplaced_note("features", counted.unplaced, counted.placed == 0, c).map(|n| n.prefixed(name)));
     }
-    if zm {
-        // The table declares them for every shape.
-        let from = report.messages.len();
-        ds.drop_zm(&mut report, decoded);
-        let dropped: Vec<crate::loss::Note> = report.messages.drain(from..).map(|n| n.prefixed(name)).collect();
-        report.messages.extend(dropped);
+    // A multipatch table declares its measures for every shape.
+    let from = report.messages.len();
+    ds.drop_zm(&mut report, measured_patches);
+    if unread_zm > 0 {
+        ds.zm_dropped = true;
+        let features = if unread_zm == 1 { "1 feature".to_string() } else { format!("{unread_zm} features") };
+        report.messages.push(crate::loss::Note::loss(
+            crate::loss::LossCode::DroppedZm,
+            format!("{features} had Z or M values (heights or measures) that can't be read, which were dropped; any others are kept"),
+        ));
     }
+    report.messages.count_infinite_zm(infinite_zm);
+    let lost: Vec<crate::loss::Note> = report.messages.drain(from..).map(|n| n.prefixed(name)).collect();
+    report.messages.extend(lost);
+    // The vertical system of heights that are kept is recorded, so it isn't said to be lost.
+    let mut vertical = None;
+    if let Some(wkt) = wkt.filter(|_| ds.features.rows().any(crate::has_height)) {
+        let assumed = sharing.iter().any(|n| n.loss == Some(crate::loss::LossCode::AssumedCrs));
+        let own = (!assumed).then_some(crs.unwrap_or(Crs::LonLat));
+        let mut said: crate::loss::Notes = crate::raster::wkt::vertical_note(wkt).into_iter().collect();
+        vertical = crate::raster::wkt::vertical_recorded(wkt, own, &mut said);
+        vertical = crate::raster::heights::recordable(vertical, own, &mut said);
+        let other = |n: &crate::loss::Note| n.loss != Some(crate::loss::LossCode::DroppedVerticalCrs);
+        report.messages.retain(other);
+        sharing.retain(other);
+        for note in said.into_iter().map(|n| n.prefixed("coordinate system")) {
+            sharing.push(note.clone());
+            report.messages.push(note);
+        }
+    }
+    ds.record_vertical(vertical);
     if patches {
         // A loss only when a multipatch was drawn flat: for a table without one it only says how.
         let text = "3D multipatches are drawn as their footprints, with their lowest and highest Z in z_min and z_max, and the difference in height";
@@ -1190,8 +1477,18 @@ struct GeomDef {
     x0: f64,
     y0: f64,
     xy_scale: f64,
-    z0: f64,
-    z_scale: f64,
+    /// The grid of the heights, when it gives one.
+    z: Option<Grid>,
+    /// The grid of the measures, when it gives one that can be used.
+    m: Option<Grid>,
+}
+
+/// The grid heights or measures are stored on: whole steps from its origin.
+#[derive(Clone, Copy, Debug)]
+struct Grid {
+    origin: f64,
+    /// Steps per unit.
+    scale: f64,
 }
 
 /// A table's kind of geometry.
@@ -1214,9 +1511,7 @@ struct Table {
     utf8: bool,
     /// How many fields have a bit in each row's null flags.
     nullable: usize,
-    /// The geometries carry Z values (which reading drops, but a multipatch keeps as fields).
-    has_z: bool,
-    /// The geometries carry M values (which reading drops).
+    /// The geometries carry M values, which a multipatch's footprint has no place for.
     has_m: bool,
 }
 
@@ -1286,14 +1581,12 @@ impl Table {
                         // Counted apart: said only if the WKT is what places the layer.
                         let (wkt, wkt_unreadable) = crate::io::utf16_text(c.bytes(n)?, false);
                         let g = c.u8()?;
-                        let (z, m) = (g & 2 != 0, g & 4 != 0);
+                        let (m, z) = (g & 2 != 0, g & 4 != 0);
                         let (x0, y0, xy_scale) = (c.f64()?, c.f64()?, c.f64()?);
-                        if m {
-                            c.skip(16)?;
-                        }
-                        let (z0, z_scale) = if z { (c.f64()?, c.f64()?) } else { (0.0, 1.0) };
+                        let m = if m { Some(Grid { origin: c.f64()?, scale: c.f64()? }) } else { None };
+                        let z = if z { Some(Grid { origin: c.f64()?, scale: c.f64()? }) } else { None };
                         // Tolerances, then the extent (and its Z and M ranges).
-                        c.skip(8 + if m { 8 } else { 0 } + if z { 8 } else { 0 } + 32)?;
+                        c.skip(8 + if m.is_some() { 8 } else { 0 } + if z.is_some() { 8 } else { 0 } + 32)?;
                         if has_z {
                             c.skip(16)?;
                         }
@@ -1305,10 +1598,12 @@ impl Table {
                         let grids = usize::try_from(c.u32()?).ok().filter(|&n| n <= 3)?;
                         c.skip(grids * 8)?;
                         let usable = |s: f64| s.is_finite() && s > 0.0;
-                        if !usable(xy_scale) || !x0.is_finite() || !y0.is_finite() || (z && (!usable(z_scale) || !z0.is_finite())) {
+                        let fits = |g: &Grid| usable(g.scale) && g.origin.is_finite();
+                        if !usable(xy_scale) || !x0.is_finite() || !y0.is_finite() || !z.as_ref().is_none_or(fits) {
                             return None;
                         }
-                        geom = Some(GeomDef { wkt, wkt_unreadable, x0, y0, xy_scale, z0, z_scale });
+                        // Measures without a usable grid can't be read; what has them says so.
+                        geom = Some(GeomDef { wkt, wkt_unreadable, x0, y0, xy_scale, z, m: m.filter(fits) });
                         flag
                     }
                     Kind::Binary | Kind::Guid | Kind::GlobalId | Kind::Xml => {
@@ -1350,7 +1645,7 @@ impl Table {
                 nullable += 1;
             }
         }
-        Ok(Table { fields, geometry, shape, utf8: flags & 0x100 != 0, nullable, has_z, has_m })
+        Ok(Table { fields, geometry, shape, utf8: flags & 0x100 != 0, nullable, has_m })
     }
 
     fn field(&self, name: &str) -> Option<usize> {
@@ -1452,9 +1747,18 @@ fn guid(b: &[u8]) -> String {
     format!("{{{}-{}-{}-{}-{}}}", h(&[3, 2, 1, 0]), h(&[5, 4]), h(&[7, 6]), h(&[8, 9]), h(&[10, 11, 12, 13, 14, 15]))
 }
 
+/// The bytes the row at `offset` of table `t` takes, its size first; `None` when it runs past the
+/// table's end, so it isn't read.
+fn row_size(t: &[u8], offset: usize) -> Option<usize> {
+    let mut c = Cur::new(t, offset);
+    let size = usize::try_from(c.i32()?).ok()?;
+    c.bytes(size)?;
+    size.checked_add(4)
+}
+
 /// Where each row starts in its table, from the `.gdbtablx`: `(object ID, offset)` for every row
 /// not deleted.
-fn row_offsets(x: &[u8]) -> Result<Vec<(u64, usize)>> {
+fn row_offsets(t: &[u8], x: &[u8]) -> Result<Vec<(u64, usize)>> {
     let bad = |what: &str| DataError::Format(format!("unreadable row index ({what})"));
     let mut c = Cur::new(x, 0);
     let version = c.i32().ok_or_else(|| bad("header"))?;
@@ -1526,6 +1830,12 @@ fn row_offsets(x: &[u8]) -> Result<Vec<(u64, usize)>> {
     if out.windows(2).any(|w| matches!(w, [(_, a), (_, b)] if a == b)) {
         return Err(bad("duplicate row offset"));
     }
+    // Nor may rows take more than the file together, as only ones that overlap do: each in the
+    // next, a small file's would take the square of its size once read.
+    let taken = out.iter().fold(0usize, |sum, &(_, offset)| sum.saturating_add(row_size(t, offset).unwrap_or(0)));
+    if taken > t.len() {
+        return Err(bad("rows that overlap, larger together than the file"));
+    }
     out.sort_unstable_by_key(|&(row, _)| row);
     Ok(out)
 }
@@ -1534,10 +1844,24 @@ fn row_offsets(x: &[u8]) -> Result<Vec<(u64, usize)>> {
 // Geometry
 
 enum Decoded {
-    /// A geometry, and how many curved segments it draws straight.
-    Geometry(Geometry, usize),
+    Shape(Decode),
     Patch(Patch),
     Empty,
+    /// A polygon of nothing but this many rings with no area.
+    Flat(usize),
+}
+
+/// A point, line or polygon.
+struct Decode {
+    shape: crate::Shape,
+    /// How many curved segments it draws straight.
+    curves: usize,
+    /// It has heights or measures that can't be read, so it is kept in x and y alone.
+    unread_zm: bool,
+    /// One of its heights or measures is infinite, which is read as missing.
+    infinite_zm: bool,
+    /// Rings with no area, left out with their heights and measures.
+    flat_rings: usize,
 }
 
 /// A multipatch seen from above.
@@ -1549,10 +1873,37 @@ struct Patch {
     hull: Option<Hull>,
     /// Whether it has any points. One with none has nothing to outline: it isn't counted as lacking a footprint.
     has_points: bool,
+    /// Its heights can't be read, so it lies flat and gets none.
+    unread_z: bool,
+    /// Some of its heights are infinite, so they count for nothing.
+    infinite_z: bool,
 }
 
 const HAS_Z: u64 = 0x8000_0000;
+const HAS_M: u64 = 0x4000_0000;
 const HAS_CURVES: u64 = 0x2000_0000;
+
+/// Whether a geometry of type `ty` holds heights, and measures, after its places: by its code, or
+/// by its flags for one of the general types.
+fn carries(ty: u64) -> (bool, bool) {
+    match ty & 0xFF {
+        9 | 10 | 19 | 20 => (true, false),
+        11 | 13 | 15 | 18 => (true, true),
+        21 | 23 | 25 | 28 => (false, true),
+        50..=54 => (ty & HAS_Z != 0, ty & HAS_M != 0),
+        _ => (false, false),
+    }
+}
+
+/// The heights or measures of a shape's vertices.
+enum Column {
+    /// One per vertex.
+    Values(Vec<f64>),
+    /// The shape gives none.
+    Absent,
+    /// It gives them, but they can't be read.
+    Unread,
+}
 
 /// `budget` is how many more faces the table's multipatches may merge (see [`MAX_TABLE_FACES`]).
 fn decode_geometry(b: &[u8], def: &GeomDef, budget: &mut usize) -> std::result::Result<Decoded, ()> {
@@ -1572,7 +1923,21 @@ fn decode_geometry(b: &[u8], def: &GeomDef, budget: &mut usize) -> std::result::
             if !px.is_finite() || !py.is_finite() {
                 return Err(());
             }
-            Ok(Decoded::Geometry(Geometry::Point(Coord::new(px, py)), 0))
+            let (has_z, has_m) = carries(ty);
+            // Stored as its place is, a step past the grid's origin; 0 is no value.
+            let mut one = |has: bool, grid: Option<&Grid>| match (has, grid) {
+                (false, _) => Column::Absent,
+                (true, None) => Column::Unread,
+                (true, Some(grid)) => match c.varuint() {
+                    None => Column::Unread,
+                    Some(0) => Column::Absent,
+                    Some(v) => Column::Values(vec![grid.at((v - 1) as f64)]),
+                },
+            };
+            let z = one(has_z, def.z.as_ref());
+            // Past a height that can't be read, where the measure is isn't known.
+            let m = if matches!(z, Column::Unread) { Column::Absent } else { one(has_m, def.m.as_ref()) };
+            Decode::new(Geometry::Point(Coord::new(px, py)), 0, z, m).map(Decoded::Shape)
         }
         // Multipoints.
         8 | 18 | 20 | 28 | 53 => {
@@ -1581,7 +1946,11 @@ fn decode_geometry(b: &[u8], def: &GeomDef, budget: &mut usize) -> std::result::
                 c.varuint().ok_or(())?;
             }
             let pts = deltas(&mut c, n, def)?;
-            if pts.is_empty() { Ok(Decoded::Empty) } else { Ok(Decoded::Geometry(Geometry::MultiPoint(pts), 0)) }
+            if pts.is_empty() {
+                return Ok(Decoded::Empty);
+            }
+            let (z, m) = columns(&mut c, n, ty, def, 0);
+            Decode::new(Geometry::MultiPoint(pts), 0, z, m).map(Decoded::Shape)
         }
         // Lines and polygons (and the general types, with curves).
         code @ (3 | 10 | 13 | 23 | 50 | 5 | 15 | 19 | 25 | 51) => {
@@ -1595,28 +1964,35 @@ fn decode_geometry(b: &[u8], def: &GeomDef, budget: &mut usize) -> std::result::
             }
             let sizes = part_sizes(&mut c, n, parts)?;
             let pts = deltas(&mut c, n, def)?;
-            let rings = split(&pts, &sizes);
-            if rings.is_empty() {
-                return Ok(Decoded::Empty);
-            }
-            let geom = if polygon {
+            let (mut z, mut m) = columns(&mut c, n, ty, def, curves);
+            let mut ranges = ranges(&sizes);
+            let mut outer = Vec::new();
+            let mut flat_rings = 0;
+            if polygon {
                 // Clockwise rings are outer; each counterclockwise one is a hole in the one before.
-                // A ring with no area (its points on a line) is neither, and is left out.
-                let rings: Vec<(Vec<Coord>, bool)> = rings
-                    .into_iter()
-                    .filter_map(|r| {
-                        let a = signed_area(&r);
-                        (a != 0.0 && a.is_finite()).then_some((r, a < 0.0))
-                    })
-                    .collect();
-                if rings.is_empty() {
-                    return Ok(Decoded::Empty);
+                // A ring with no area (its points on a line) is neither, and is left out, its
+                // heights and measures with it.
+                let before = ranges.len();
+                ranges.retain(|r| {
+                    let a = pts.get(r.clone()).map_or(0.0, signed_area);
+                    let kept = a != 0.0 && a.is_finite();
+                    if kept {
+                        outer.push(a < 0.0);
+                    }
+                    kept
+                });
+                flat_rings = before - ranges.len();
+                if flat_rings > 0 {
+                    z.keep(&ranges);
+                    m.keep(&ranges);
                 }
-                crate::io::group_rings(rings)
-            } else {
-                Geometry::Line(rings)
-            };
-            Ok(Decoded::Geometry(geom, curves))
+            }
+            if ranges.is_empty() {
+                return Ok(if flat_rings > 0 { Decoded::Flat(flat_rings) } else { Decoded::Empty });
+            }
+            let rings = ranges.into_iter().filter_map(|r| pts.get(r).map(<[Coord]>::to_vec));
+            let geom = if polygon { crate::io::group_rings(rings.zip(outer).collect()) } else { Geometry::Line(rings.collect()) };
+            Decode::new(geom, curves, z, m).map(|read| Decoded::Shape(Decode { flat_rings, ..read }))
         }
         // Multipatches: 3D surfaces (the general type, or the Shapefile ones GDAL writes, which
         // always have Z).
@@ -1635,22 +2011,19 @@ fn decode_geometry(b: &[u8], def: &GeomDef, budget: &mut usize) -> std::result::
             }
             let pts = deltas(&mut c, n, def)?;
             // Heights, when stored (a multipatch without them lies flat).
-            let mut zs = Vec::with_capacity(if has_z { n } else { 0 });
-            if has_z {
-                let mut dz: i64 = 0;
-                for _ in 0..n {
-                    dz = dz.checked_add(c.varint().ok_or(())?).ok_or(())?;
-                    zs.push(dz as f64 / def.z_scale + def.z0);
-                }
-            }
+            let zs = if has_z { def.z.as_ref().and_then(|grid| grid.values(&mut c, n)) } else { Some(Vec::new()) };
+            let unread_z = zs.is_none();
+            let zs = zs.unwrap_or_default();
+            let infinite_z = zs.iter().any(|z| z.is_infinite());
             let z = zs.iter().fold(None, |r: Option<(f64, f64)>, &v| match r {
                 _ if !v.is_finite() => r,
                 None => Some((v, v)),
                 Some((lo, hi)) => Some((lo.min(v), hi.max(v))),
             });
-            let pts: Vec<P3> = pts.iter().enumerate().map(|(i, p)| [p.x, p.y, zs.get(i).copied().unwrap_or(0.0)]).collect();
+            let pts: Vec<P3> =
+                pts.iter().enumerate().map(|(i, p)| [p.x, p.y, zs.get(i).copied().filter(|z| z.is_finite()).unwrap_or(0.0)]).collect();
             let (footprint, hull) = footprint(&split(&pts, &sizes), &kinds, budget);
-            Ok(Decoded::Patch(Patch { footprint, z, hull, has_points: !pts.is_empty() }))
+            Ok(Decoded::Patch(Patch { footprint, z, hull, has_points: !pts.is_empty(), unread_z, infinite_z }))
         }
         _ => Err(()),
     }
@@ -1686,6 +2059,116 @@ fn deltas(c: &mut Cur, n: usize, def: &GeomDef) -> std::result::Result<Vec<Coord
         pts.push(Coord::new(x, y));
     }
     Ok(pts)
+}
+
+impl Grid {
+    fn at(&self, steps: f64) -> f64 {
+        steps / self.scale + self.origin
+    }
+
+    /// `n` values stored as deltas from the one before, NaN for a vertex without one; `None` when
+    /// they can't be read, or there is no memory for them.
+    fn values(&self, c: &mut Cur, n: usize) -> Option<Vec<f64>> {
+        let mut out = Vec::new();
+        out.try_reserve_exact(n.min(c.b.len().saturating_sub(c.i))).ok()?;
+        let mut steps = 0i64;
+        for _ in 0..n {
+            steps = steps.checked_add(c.varint()?)?;
+            // A vertex without a value is one or two steps below the origin: Esri's File Geodatabase
+            // API writes the first, and its reader takes both so.
+            out.push(if matches!(steps, -2 | -1) { f64::NAN } else { self.at(steps as f64) });
+        }
+        Some(out)
+    }
+}
+
+/// The heights and the measures of a shape of type `ty` with `n` vertices, which follow its places;
+/// its `curves` curves follow them.
+fn columns(c: &mut Cur, n: usize, ty: u64, def: &GeomDef, curves: usize) -> (Column, Column) {
+    /// What a shape without measures holds in their place, though its type has them: one byte, which
+    /// is also that of a first vertex without one, two steps below the grid's origin.
+    const NO_MEASURES: u8 = 66;
+    let (has_z, has_m) = carries(ty);
+    let read = |c: &mut Cur, grid: Option<&Grid>| grid.and_then(|g| g.values(c, n)).map_or(Column::Unread, Column::Values);
+    let z = if has_z { read(c, def.z.as_ref()) } else { Column::Absent };
+    // Past heights that can't be read, where the measures start isn't known.
+    if !has_m || matches!(z, Column::Unread) {
+        return (z, Column::Absent);
+    }
+    if c.b.get(c.i) != Some(&NO_MEASURES) {
+        let m = read(c, def.m.as_ref());
+        return (z, m);
+    }
+    // Only one of the two ends where the shape does. One vertex has no measure either way.
+    if n < 2 || curves_end_shape(&Cur::new(c.b, c.i + 1), curves) {
+        return (z, Column::Absent);
+    }
+    let m = read(c, def.m.as_ref());
+    (z, if curves_end_shape(c, curves) { m } else { Column::Unread })
+}
+
+/// Whether `curves` curves, each the vertex it starts at, its type and its values, are what is left.
+fn curves_end_shape(c: &Cur, curves: usize) -> bool {
+    let mut c = Cur::new(c.b, c.i);
+    for _ in 0..curves {
+        let _start = c.varuint();
+        let size = match c.varuint() {
+            // A circular arc, a Bézier curve and an elliptic arc.
+            Some(1) => 20,
+            Some(4) => 32,
+            Some(5) => 44,
+            _ => return false,
+        };
+        if c.skip(size).is_none() {
+            return false;
+        }
+    }
+    c.i == c.b.len()
+}
+
+impl Column {
+    /// Keeps the values of the vertices in `ranges`.
+    fn keep(&mut self, ranges: &[std::ops::Range<usize>]) {
+        if let Column::Values(values) = self {
+            *values = ranges.iter().filter_map(|r| values.get(r.clone())).flatten().copied().collect();
+        }
+    }
+}
+
+impl Decode {
+    /// `geometry` with the heights `z` and the measures `m` of its vertices, in their order, without
+    /// those that can't be read.
+    fn new(geometry: Geometry, curves: usize, z: Column, m: Column) -> std::result::Result<Self, ()> {
+        let unread_zm = matches!(z, Column::Unread) || matches!(m, Column::Unread);
+        let mut infinite_zm = false;
+        // None for values no vertex has. An infinite one is no value either.
+        let mut known = |column: Column| {
+            let Column::Values(mut values) = column else { return None };
+            for v in values.iter_mut().filter(|v| v.is_infinite()) {
+                infinite_zm = true;
+                *v = f64::NAN;
+            }
+            values.iter().any(|v| !v.is_nan()).then_some(values)
+        };
+        let (z, m) = (known(z), known(m));
+        let shape = if z.is_none() && m.is_none() {
+            crate::Shape::flat(geometry)
+        } else {
+            crate::Shape::with_zm(geometry, Zm::new(z, m).map_err(|_| ())?).map_err(|_| ())?
+        };
+        Ok(Decode { shape, curves, unread_zm, infinite_zm, flat_rings: 0 })
+    }
+}
+
+/// Where each part of the given sizes lies among a shape's points, those without any left out.
+fn ranges(sizes: &[usize]) -> Vec<std::ops::Range<usize>> {
+    let mut at = 0usize;
+    let part = |&size: &usize| {
+        let from = at;
+        at = at.saturating_add(size);
+        from..at
+    };
+    sizes.iter().map(part).filter(|r| !r.is_empty()).collect()
 }
 
 /// Points cut into parts of the given sizes (sizes past the points are cut short).

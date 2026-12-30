@@ -1121,6 +1121,7 @@ fn with_info_from(url: &str, ceiling: crate::address::Reach, source: HeaderSourc
         Next::Load => {}
     }
     let key = url.to_string();
+    let asked_at = crate::mbtiles::epoch();
     load(
         url.to_string(),
         started_reach,
@@ -1138,6 +1139,12 @@ fn with_info_from(url: &str, ceiling: crate::address::Reach, source: HeaderSourc
                 let mut i = infos().lock().unwrap_or_else(|e| e.into_inner());
                 if !started_reach.within(crate::cache::ceiling_for(&key)) {
                     r = Err(REACH_CHANGED.into());
+                    transient = true;
+                }
+                // Read with a login that has ended since. Checked under the lock: the sign-out
+                // is recorded before its clear takes it.
+                if crate::cache::signed_out_since(asked_at) {
+                    r = Err(crate::cache::DROPPED.into());
                     transient = true;
                 }
                 // Delay retirement until the replacement's validator is known. A reach-only
@@ -2982,18 +2989,19 @@ pub fn forget_dropped(url: &str) {
 }
 
 /// Whether the file at `url` is a cloud-optimised GeoTIFF, waiting for the answer (the command
-/// line): `Ok(false)` for any other file, read whole instead.
+/// line, or a run off the frame, whose Cancel gives it up): `Ok(false)` for any other file, read
+/// whole instead.
 #[cfg(not(target_arch = "wasm32"))]
 pub fn probe_blocking(url: &str) -> Result<bool, String> {
     let (url, look) = split(url);
     ask_again_if_dropped(url);
     let (tx, rx) = std::sync::mpsc::channel();
     with_drawn_info(url, look.cube, Box::new(move |r| tx.send(r.map(|_| ())).unwrap_or_default()));
-    match rx.recv_timeout(std::time::Duration::from_secs(60)) {
+    match wait_until(&rx, Duration::from_secs(60), &std::sync::atomic::AtomicBool::new(false)) {
         Ok(Ok(())) => Ok(true),
         Ok(Err(e)) if read_whole(&e) => Ok(false),
         Ok(Err(e)) => Err(e),
-        Err(_) => Err(message_with_address(url, "no answer in a minute")),
+        Err(stopped) => Err(stopped_or(stopped, url, "no answer in a minute")),
     }
 }
 
@@ -3061,12 +3069,12 @@ pub const STOPPED: &str = "stopped before it was read";
 const STOP_STEP: Duration = Duration::from_millis(100);
 
 /// What `rx` sends within `limit`, waited for in steps of [`STOP_STEP`]: `Err(true)` once `stop`
-/// is set, `Err(false)` when nothing came in time (or the sender is gone).
+/// is set or the run's Cancel is pressed (`progress::check`), `Err(false)` when nothing came in time (or the sender is gone).
 #[cfg(not(target_arch = "wasm32"))]
 fn wait_until<T>(rx: &std::sync::mpsc::Receiver<T>, limit: Duration, stop: &std::sync::atomic::AtomicBool) -> Result<T, bool> {
     let end = Instant::now() + limit;
     loop {
-        if stop.load(std::sync::atomic::Ordering::Relaxed) {
+        if stop.load(std::sync::atomic::Ordering::Relaxed) || rustgis_data::progress::check().is_err() {
             return Err(true);
         }
         let left = end.saturating_duration_since(Instant::now());
@@ -3759,6 +3767,39 @@ fn strip_request_answered(strip_read: &Arc<StripRead>, k: usize, r: Result<Vec<u
 
 #[cfg(test)]
 mod tests {
+    /// A wait hears the Cancel of the run it is in, not only its own flag.
+    #[test]
+    fn a_wait_ends_when_its_run_is_cancelled() {
+        let cancel = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let _run = rustgis_data::progress::also_stop_when(cancel.clone());
+        let (_tx, rx) = std::sync::mpsc::channel::<()>();
+        let own = std::sync::atomic::AtomicBool::new(false);
+        assert_eq!(wait_until(&rx, Duration::from_millis(1), &own), Err(false), "too late");
+        cancel.store(true, std::sync::atomic::Ordering::Relaxed);
+        let asked = Instant::now();
+        assert_eq!(wait_until(&rx, Duration::from_secs(120), &own), Err(true));
+        assert!(asked.elapsed() < Duration::from_secs(60));
+    }
+
+    /// A header read under way at a sign-out was asked for with the login that ended: what it
+    /// answers, a refusal too, isn't kept (#5701).
+    #[test]
+    fn a_header_read_across_a_sign_out_is_not_kept() {
+        let _turn = crate::cache::turn();
+        let held = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let hold = held.clone();
+        crate::cache::set_fetcher(move |_, done| hold.lock().unwrap().push(done));
+        let url = "https://signed-out-cog.invalid/image.tif";
+        let (tx, rx) = std::sync::mpsc::channel();
+        super::with_info(url, Box::new(move |r| tx.send(r.map(|_| ())).unwrap()));
+        crate::cache::sign_out();
+        for done in std::mem::take(&mut *held.lock().unwrap()) {
+            done(Err("http status: 403".into()));
+        }
+        assert_eq!(rx.recv().unwrap(), Err(crate::cache::DROPPED.to_string()));
+        assert!(!super::infos().lock().unwrap().contains_key(url), "the old login's answer was kept");
+    }
+
     fn tagged_fixture(url: &str) -> Arc<Info> {
         let file = cog::example(32, 16);
         crate::cache::set_fetcher_with_origin(move |address, ceiling, done, _| {

@@ -63,8 +63,11 @@ pub(crate) fn layers_for_styles(s: &mut Session, text: &str) -> Result<Vec<Layer
 /// `"group"`, or at its position `"to"` (the top by default), with the addresses it names held
 /// within `reach` ([`Session::file_reach`]).
 pub(crate) fn add_within(s: &mut Session, text: &str, reach: Reach, p: &Value) -> CmdResult {
-    crate::project::check_format(text, "layer file")?;
+    let names_columns = crate::project::requires(text, "layer file", crate::project::PARQUET_GEOMETRY_COLUMN)?;
     let mut file = read(text)?;
+    if !names_columns {
+        crate::project::clear_legacy_parquet_tables(&mut file.layers);
+    }
     let label_notices = crate::project::label_losses::group_file_notices(text, &file.layers, outermost(&file), true, false);
     let effect_notices = crate::project::label_losses::effect_notices(file.layers.iter());
     let picture_notices = crate::project::picture_notices(&file.layers, []);
@@ -122,12 +125,35 @@ pub(crate) fn add_within(s: &mut Session, text: &str, reach: Reach, p: &Value) -
     s.notify(format!("Added {}", pasted_what(placed.layers.len(), placed.groups.len())), false);
     placed.say(s, "Add Layer File");
     super::layer::settle_added(s, &placed.layers)?;
-    Ok(json!({"layers": placed.layers, "groups": placed.groups, "unmasked": placed.unmasked}))
+    Ok(json!({"layers": placed.layers, "groups": placed.groups, "unmasked": placed.cleared()}))
 }
 
 /// Whether `layer.save` is given a group to save in place of a layer.
 pub(crate) fn saves_group(p: &Value) -> bool {
     p.get("group").is_some_and(|v| !v.is_null())
+}
+
+/// The name of the group a layer file of `p` is of.
+pub(crate) fn saved_name(s: &Session, p: &Value) -> Result<String, String> {
+    Ok(named_groups(s, p)?.1.first().map(|g| g.name.clone()).unwrap_or_default())
+}
+
+/// The layers and groups a layer file of the group `p` names holds, by id.
+pub(crate) fn saved_ids(s: &Session, p: &Value) -> Result<(Vec<u32>, Vec<u32>), String> {
+    let (layers, groups) = named_groups(s, p)?;
+    Ok((layers, groups.iter().map(|g| g.id).collect()))
+}
+
+/// The groups `p` names with their subgroups, and the ids of their layers ([`saved_group`]).
+fn named_groups(s: &Session, p: &Value) -> Result<(Vec<u32>, Vec<LayerGroup>), String> {
+    if p.get("layer").is_some_and(|v| !v.is_null()) {
+        return Err("give a layer or a group to save, not both".into());
+    }
+    // Copy Group takes the active layer when no group is named: a save names one.
+    if p.get("group").and_then(Value::as_array).is_some_and(Vec::is_empty) {
+        return Err("name the group to save".into());
+    }
+    super::layer_copy::copy_selection(s, &json!({"group": p["group"]}))
 }
 
 /// The groups `p` names with their subgroups, outermost first, and their layers in drawing
@@ -136,14 +162,7 @@ pub(crate) fn saves_group(p: &Value) -> bool {
 /// naming a sibling outside the saved file, since those describe its place in the source map
 /// rather than the saved group subtree itself.
 fn saved_group(s: &Session, p: &Value) -> Result<(Vec<LayerGroup>, Vec<Layer>), String> {
-    if p.get("layer").is_some_and(|v| !v.is_null()) {
-        return Err("give a layer or a group to save, not both".into());
-    }
-    // Copy Group takes the active layer when no group is named: a save names one.
-    if p.get("group").and_then(Value::as_array).is_some_and(Vec::is_empty) {
-        return Err("name the group to save".into());
-    }
-    let (ids, mut groups) = super::layer_copy::copy_selection(s, &json!({"group": p["group"]}))?;
+    let (ids, mut groups) = named_groups(s, p)?;
     let m = s.map();
     let layers = ids
         .iter()
@@ -208,7 +227,7 @@ pub(crate) fn output_within(s: &mut Session, p: &Value, out: Output<'_>) -> Resu
 
 /// The group file in `text`, refused whole when it is damaged.
 fn read(text: &str) -> Result<GroupFile, String> {
-    let file: GroupFile = serde_json::from_str(text).map_err(|e| format!("not a RustGIS layer file: {e}"))?;
+    let file: GroupFile = crate::project::parsed(text, "layer file")?.map_err(|e| format!("not a RustGIS layer file: {e}"))?;
     check(&file).map_err(|e| format!("the layer file is damaged: {e}"))?;
     Ok(file)
 }

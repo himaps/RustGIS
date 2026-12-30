@@ -2,7 +2,8 @@
 //!
 //! - `layers`: enforces the crate layering (nothing below L6 may depend on egui/eframe/rfd, a
 //!   crate may only depend on lower layers, and every crate under `crates/` has a layer).
-//! - `attribution`: every image and font file has a row in `ATTRIBUTION.md` (see `attribution.rs`).
+//! - `attribution`: every image, font, data and test file has a row in `ATTRIBUTION.md` (see
+//!   `attribution.rs`).
 //! - `memory [--cli <path>] [--update]`: the command line's peak memory on generated data: loading's
 //!   peak and what each workflow adds to it, in MiB, checked against `xtask/memory-limits.txt`
 //!   (Linux; see `memory.rs`).
@@ -22,6 +23,8 @@
 //!   from the types it is saved from, or checks it is up to date and the fixture projects open.
 //! - `web-pwa <dir>`: writes the web app's service worker into a `trunk build` output directory
 //!   (`dist/web`) from the template `apps/rustgis-web/sw.js`, listing the built files to cache.
+
+#![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable)]
 
 mod attribution;
 mod changed;
@@ -106,13 +109,15 @@ fn layer_errors(crates: &[(String, Vec<String>)]) -> Vec<String> {
         };
         for name in deps {
             if *level < 6 && UI_ONLY.contains(&name.as_str()) {
-                errs.push(format!("{krate} (L{level}) depends on UI crate {name}"));
+                errs.push(format!("{krate} (L{level}) depends on UI crate {name}: move the UI code to L6 or above"));
             }
             if let Some(dep) = name.strip_prefix("rustgis-")
                 && let Some((_, dl)) = LAYERS.iter().find(|(k, _)| *k == dep)
                 && dl >= level
             {
-                errs.push(format!("{krate} (L{level}) depends on {dep} (L{dl})"));
+                errs.push(format!(
+                    "{krate} (L{level}) depends on {dep} (L{dl}): move shared code to a lower layer or move the caller above L{dl}"
+                ));
             }
         }
     }
@@ -467,10 +472,16 @@ mod tests {
         let plain = all_crates(&[("engine", &[("rfd", None, None)])]);
         let targeted = all_crates(&[("engine", &[("rfd", None, Some("cfg(not(target_arch = \"wasm32\"))"))])]);
         for meta in [plain, targeted] {
-            assert_eq!(layer_errors(&crate_deps(&meta)), vec!["engine (L4) depends on UI crate rfd".to_string()]);
+            assert_eq!(
+                layer_errors(&crate_deps(&meta)),
+                vec!["engine (L4) depends on UI crate rfd: move the UI code to L6 or above".to_string()]
+            );
         }
         let upward = all_crates(&[("data", &[("rustgis-engine", None, Some("cfg(windows)"))])]);
-        assert_eq!(layer_errors(&crate_deps(&upward)), vec!["data (L1) depends on engine (L4)".to_string()]);
+        assert_eq!(
+            layer_errors(&crate_deps(&upward)),
+            vec!["data (L1) depends on engine (L4): move shared code to a lower layer or move the caller above L4".to_string()]
+        );
     }
 
     #[test]

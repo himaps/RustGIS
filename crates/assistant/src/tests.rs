@@ -42,6 +42,17 @@ fn answer(a: &mut Agent, allow: bool, always: bool, s: &mut Session) -> Step {
     a.decide(&asked, allow, always, s).expect("the approval shown is the one waiting")
 }
 
+/// `step`, with the work it leaves for a thread (an export's file) done here and landed.
+fn landed(a: &mut Agent, mut step: Step, s: &mut Session) -> Step {
+    while step == Step::Read
+        && let Some(ahead) = a.take_read()
+    {
+        let read = ahead.run(&rustgis_engine::analysis::control::Control::new());
+        step = a.finish_read(a.generation(), read, s);
+    }
+    step
+}
+
 /// Deterministic provider defaults with a synthetic key and private routing enabled.
 fn cfg(provider: &str) -> Config {
     let p = preset(provider).unwrap_or(&PRESETS[0]);
@@ -249,6 +260,123 @@ fn file_access_needs_approval() {
     let b = body(&req);
     let tool_msg = b["messages"].as_array().and_then(|m| m.iter().find(|m| m["role"] == "tool").cloned()).unwrap_or(Value::Null);
     assert!(tool_msg["content"].as_str().is_some_and(|t| t.contains("declined")));
+}
+
+/// Excluding from Needs attention saves the reason as the user's: the assistant asks before each,
+/// at every level, with the reason and how much it excludes on the card (#5245). Including runs
+/// as other project edits do.
+#[test]
+fn excluding_from_needs_attention_asks_with_the_reason_at_every_level() {
+    for full in [false, true] {
+        let mut s = sample();
+        let mut a = Agent::new(cfg("openai"), &s);
+        if full {
+            a.set_access(crate::AssistantAccess::Full);
+        }
+        assert!(matches!(a.ask("these are fine", &s), Step::Send(_)));
+        let excluded = |s: &Session| !s.map().layer_by_name("Countries").unwrap().exclusions.is_empty();
+        let whole = json!({"command": "attention.exclude", "params": {"layer": "Countries", "kind": "geometry-invalid", "scope": "layer", "reason": "drawn by hand"}});
+        assert_eq!(a.receive(a.generation(), ok(call("c1", "run_command", whole.clone())), &mut s), Step::Confirm, "full: {full}");
+        let review = a.pending_review().expect("a card");
+        assert!(review.why.contains("whole layer") && review.why.ends_with("drawn by hand"), "{}", review.why);
+        assert!(review.details.iter().any(|d| d.targets.iter().any(|t| t.ends_with("Countries"))), "{:?}", review.details);
+        assert!(!a.pending(&s).unwrap().2, "asked each time, never for the whole conversation");
+        assert!(matches!(answer(&mut a, false, false, &mut s), Step::Send(_)));
+        assert!(!excluded(&s), "declined: nothing excluded");
+        // By shape: the card counts them.
+        let shapes = json!({"command": "attention.exclude", "params": {"layer": "Countries", "kind": "geometry-invalid", "scope": "feature",
+            "fingerprints": ["00000000000000000000000000000001", "00000000000000000000000000000002"], "reason": "surveyed"}});
+        assert_eq!(a.receive(a.generation(), ok(call("c2", "run_command", shapes)), &mut s), Step::Confirm);
+        let why = &a.pending_review().expect("a card").why;
+        assert!(why.contains("2 shapes") && why.ends_with("surveyed"), "{why}");
+        assert!(matches!(answer(&mut a, true, false, &mut s), Step::Send(_)));
+        assert!(excluded(&s), "allowed: excluded");
+        // Taking it back runs without asking.
+        let include = json!({"command": "attention.include", "params": {"layer": "Countries", "kind": "geometry-invalid", "scope": "feature", "reason": "surveyed"}});
+        assert!(matches!(a.receive(a.generation(), ok(call("c3", "run_command", include)), &mut s), Step::Send(_)));
+        assert!(!excluded(&s));
+        let one = json!({"command": "attention.exclude", "params": {"layer": "Countries", "kind": "geometry-invalid", "scope": "feature",
+            "fingerprints": ["0000000000000000000000000000000a", " 0000000000000000000000000000000A"], "reason": "surveyed"}});
+        assert_eq!(a.receive(a.generation(), ok(call("c4", "run_command", one)), &mut s), Step::Confirm);
+        let why = &a.pending_review().expect("a card").why;
+        assert!(why.contains("with 1 shape out"), "{why}");
+    }
+}
+
+/// Exclusions a script or a task makes are each on the card with their reason, beside what else
+/// the run needs, and a reason the card would have to mask is refused.
+#[test]
+fn every_exclusion_a_script_or_task_makes_is_on_the_card() {
+    let exclude = |layer: &str, reason: &str| json!({"layer": layer, "kind": "geometry-invalid", "scope": "layer", "reason": reason});
+    for full in [false, true] {
+        let mut s = sample();
+        let steps = json!([
+            {"title": "One", "command": "attention.exclude", "params": exclude("Countries", "drawn by hand")},
+            {"title": "Two", "command": "attention.exclude", "params": exclude("Cities", "checked on site")},
+        ]);
+        s.run("task.new", &json!({"name": "Tidy", "steps": steps})).unwrap();
+        let two = format!(
+            "attention.exclude {}\nattention.exclude {}",
+            exclude("Countries", "drawn by hand"),
+            exclude("Cities", "checked on site")
+        );
+        let query = format!("layer.addSql {}\n{two}", json!({"sql": "FROM t", "database": "/data/x.duckdb"}));
+        for (name, args) in [
+            ("run_command", json!({"command": "task.run", "params": {"task": "Tidy"}})),
+            ("run", json!({"script": two})),
+            ("run", json!({"script": query})),
+        ] {
+            let mut a = Agent::new(cfg("openai"), &s);
+            if full {
+                a.set_access(crate::AssistantAccess::Full);
+            }
+            a.ask("tidy up", &s);
+            assert_eq!(a.receive(a.generation(), ok(call("many", name, args.clone())), &mut s), Step::Confirm, "full: {full}, {args}");
+            let review = a.pending_review().expect("a card");
+            for reason in ["drawn by hand", "checked on site"] {
+                assert_eq!(review.why.matches(reason).count(), 1, "full: {full}, {}", review.why);
+                let shown = std::iter::once(&review.explanation).chain(&review.words);
+                assert_eq!(shown.filter(|(_, fields)| fields.iter().any(|(_, v)| v == reason)).count(), 1, "{review:?}");
+            }
+            assert!(!review.secrets_hidden, "{review:?}");
+            answer(&mut a, false, false, &mut s);
+            assert!(s.map().layers.iter().all(|l| l.exclusions.is_empty()), "declined: nothing excluded");
+        }
+    }
+    let mut s = sample();
+    let mut a = Agent::new(cfg("openai"), &s);
+    a.ask("tidy up", &s);
+    let args = json!({"command": "attention.exclude", "params": exclude("Countries", "see https://example.invalid/a?token=RGSYNTH_reason_secret")});
+    assert!(matches!(a.receive(a.generation(), ok(call("masked", "run_command", args)), &mut s), Step::Send(_)));
+    assert!(
+        a.transcript.iter().any(|e| matches!(e, Entry::Tool { error: true, result, .. } if result.contains("give the reason without it")))
+    );
+    // One the command refuses is refused before the card, with the command's words.
+    let long = "x".repeat(501);
+    for (fingerprints, reason, said) in [
+        (Value::Null, "surveyed", "fingerprints is required"),
+        (json!(["zz"]), "surveyed", "32 hexadecimal digits"),
+        (json!(["00000000000000000000000000000001"]), " ", "reason is required"),
+        (json!(["00000000000000000000000000000001"]), long.as_str(), "at most 500"),
+    ] {
+        let mut params = exclude("Countries", reason);
+        params["scope"] = json!("feature");
+        params["fingerprints"] = fingerprints;
+        let args = json!({"command": "attention.exclude", "params": params});
+        let mut a = Agent::new(cfg("openai"), &s);
+        a.ask("tidy up", &s);
+        assert!(matches!(a.receive(a.generation(), ok(call("bad", "run_command", args)), &mut s), Step::Send(_)), "{said}");
+        assert!(a.transcript.iter().any(|e| matches!(e, Entry::Tool { error: true, result, .. } if result.contains(said))), "{said}");
+    }
+    // One that leaves the layer to whichever is active, which the card couldn't name.
+    let mut params = exclude("Countries", "surveyed");
+    params["layer"] = Value::Null;
+    let mut a = Agent::new(cfg("openai"), &s);
+    a.ask("tidy up", &s);
+    let args = json!({"command": "attention.exclude", "params": params});
+    assert!(matches!(a.receive(a.generation(), ok(call("active", "run_command", args)), &mut s), Step::Send(_)));
+    assert!(a.transcript.iter().any(|e| matches!(e, Entry::Tool { error: true, result, .. } if result.contains("layer is required"))));
+    assert!(s.map().layers.iter().all(|l| l.exclusions.is_empty()));
 }
 
 #[test]
@@ -1467,7 +1595,8 @@ fn always_allow_is_per_command_and_never_for_reserved_actions() {
     assert!(a.pending(&s).is_some_and(|p| p.2));
     // Allowing the export for the conversation allows that file only: the next export (another
     // file) asks again, and so do the tiles.
-    assert_eq!(answer(&mut a, true, true, &mut s), Step::Confirm);
+    let step = answer(&mut a, true, true, &mut s);
+    assert_eq!(landed(&mut a, step, &mut s), Step::Confirm);
     assert!(a.pending(&s).is_some_and(|p| p.0.starts_with("share.exportLayer") && p.2));
     assert_eq!(answer(&mut a, false, false, &mut s), Step::Confirm);
     assert!(a.pending(&s).is_some_and(|p| p.0.starts_with("map.addTiles")));
@@ -1736,6 +1865,105 @@ fn mcp_list_layers_filters_by_name_and_drops_fields() {
     assert!(layers[0].get("fields").is_none(), "{text}");
 }
 
+/// A standalone MCP server cannot put up an approval card. It still lists local tile archives
+/// from project state at every access mode without reading their internal names, reports the
+/// omission in `notices`, and emits no notice when no archives are present.
+#[test]
+fn mcp_list_layers_with_local_archives_at_each_access_level() {
+    use rustgis_engine::{
+        map::{TileKind, TileLayer},
+        render::rustgis_tiles::{mvt, pmtiles},
+    };
+
+    let dir = tempfile::tempdir().unwrap();
+    let pm = dir.path().join("local.pmtiles");
+    let metadata = pmtiles::NewArchive {
+        tile_type: pmtiles::TileType::Mvt,
+        gzipped_tiles: false,
+        bounds: [-180.0, -85.0, 180.0, 85.0],
+        metadata: json!({"vector_layers": [{"id": "roads"}]}),
+    };
+    std::fs::write(&pm, pmtiles::write(vec![(0, 0, 0, mvt::encode(&mvt::Tile { layers: Vec::new() }))], &metadata).unwrap()).unwrap();
+    let pm_url = pm.to_string_lossy().to_string();
+    let mb = dir.path().join("local.mbtiles");
+    std::fs::write(&mb, b"not opened by the fallback").unwrap();
+
+    let servers = [
+        ("ask", mcp::Server { access_level: Some(crate::AssistantAccess::Ask), ..mcp::Server::default() }),
+        ("project", mcp::Server { access_level: Some(crate::AssistantAccess::ProjectFolder), ..mcp::Server::default() }),
+        ("full", mcp::Server { access_level: Some(crate::AssistantAccess::Full), ..mcp::Server::default() }),
+        ("yes", mcp::Server::new(true)),
+    ];
+    for (label, server) in servers {
+        let mut s = Session::new(Project::default());
+        let (clean_err, clean_text) = call_tool(&server, &mut s, "list_layers", json!({}));
+        assert!(!clean_err, "{label}: {clean_text}");
+        let clean: Value = serde_json::from_str(&clean_text).unwrap();
+        assert!(clean.get("notices").is_none(), "{label}: unexpected notice on clean project: {clean_text}");
+
+        let mut pm_tile = TileLayer::new("Local PMTiles", TileKind::PmTiles, pm_url.clone());
+        pm_tile.overlay = true;
+        s.map_mut().tiles.push(pm_tile);
+        s.map_mut().tiles.push(TileLayer::new("Local MBTiles", TileKind::MbTiles, mb.to_string_lossy()));
+        let (error, text) = call_tool(&server, &mut s, "list_layers", json!({}));
+        assert!(!error, "{label}: {text}");
+        let listed: Value = serde_json::from_str(&text).unwrap();
+        let tiles = listed["tileLayers"].as_array().unwrap();
+        assert_eq!(tiles.iter().map(|tile| tile["name"].as_str().unwrap()).collect::<Vec<_>>(), ["Local PMTiles", "Local MBTiles"]);
+        assert!(tiles.iter().all(|tile| tile.get("sourceLayers").is_none()), "{label}: {text}");
+        let notices = listed["notices"].as_array().unwrap_or_else(|| panic!("{label}: expected omission notice: {text}"));
+        assert!(
+            notices.iter().any(|n| n.as_str().is_some_and(|t| t.contains("2 tile archives") && t.contains("Source-layer names"))),
+            "{label}: {text}"
+        );
+    }
+}
+
+/// The desktop Assistant/connected-agent path reviews `list_layers` as `info.project`, then the
+/// permit from the displayed approval card runs the archive metadata read without an omission
+/// notice, while a revoked scope is still refused.
+#[test]
+fn list_layers_with_a_local_archive_uses_the_approval_flow() {
+    use rustgis_engine::{
+        map::{TileKind, TileLayer},
+        policy::{Outcome, Scope},
+        render::rustgis_tiles::{mvt, pmtiles},
+    };
+
+    let dir = tempfile::tempdir().unwrap();
+    let pm = dir.path().join("approved.pmtiles");
+    let metadata = pmtiles::NewArchive {
+        tile_type: pmtiles::TileType::Mvt,
+        gzipped_tiles: false,
+        bounds: [-180.0, -85.0, 180.0, 85.0],
+        metadata: json!({"vector_layers": [{"id": "roads"}]}),
+    };
+    std::fs::write(&pm, pmtiles::write(vec![(0, 0, 0, mvt::encode(&mvt::Tile { layers: Vec::new() }))], &metadata).unwrap()).unwrap();
+    let pm_url = pm.to_string_lossy().to_string();
+    pmtiles::info_blocking(&pm_url, std::time::Duration::from_secs(5)).unwrap();
+
+    let mut s = Session::new(Project::default());
+    s.map_mut().tiles.push(TileLayer::new("Local PMTiles", TileKind::PmTiles, pm_url));
+    let call = ToolCall { id: "list-local-tiles".into(), name: "list_layers".into(), args: json!({}) };
+    let engine = tools::policy_call(&call).unwrap().unwrap();
+    let live = std::sync::Arc::new(tools::Live::default());
+    let scope = Scope::assistant(42, live.clone());
+    let Outcome::NeedsApproval(pending) = s.review(&scope, &engine) else { panic!("a local archive listing asks for approval") };
+    assert!(pending.review().why.contains("files"), "{}", pending.review().why);
+    // Desktop callers with no permit keep requiring approval instead of taking the standalone fallback.
+    let unapproved = tools::run(&mut s, &call, scope.clone(), None).unwrap_err();
+    assert!(unapproved.message().contains("approval"), "{unapproved}");
+    let text = tools::run(&mut s, &call, scope.clone(), Some(pending.allow())).unwrap();
+    let listed: Value = serde_json::from_str(&text).unwrap();
+    assert_eq!(listed["tileLayers"][0]["name"], "Local PMTiles");
+    assert_eq!(listed["tileLayers"][0]["sourceLayers"], json!(["roads"]), "{text}");
+    assert!(listed.get("notices").is_none(), "{text}");
+
+    live.0.store(false, std::sync::atomic::Ordering::SeqCst);
+    let err = tools::run(&mut s, &call, scope, None).unwrap_err();
+    assert!(err.message().contains("revoked"), "{err}");
+}
+
 /// `snapshot` outside the desktop relay draws the map offscreen at the view's shape and says
 /// what it shows; saving it needs file access, and asks for approval.
 #[test]
@@ -1768,6 +1996,32 @@ fn mcp_snapshot_draws_offscreen_and_saves_with_access() {
     assert!(tools::gate(&s, &call).is_some_and(|w| w.contains("writes a file")));
     let plain = ToolCall { id: String::new(), name: "snapshot".into(), args: json!({}) };
     assert!(tools::gate(&s, &plain).is_none());
+}
+
+/// An offscreen `snapshot` carries what its render said, and a render that says nothing adds
+/// nothing.
+#[test]
+fn mcp_snapshot_gives_what_the_render_said() {
+    use rustgis_engine::map::{LineStroke, symbology::Dash};
+    let mut s = sample();
+    s.view_size = (1000.0, 500.0);
+    let meta = |s: &mut Session| -> Value {
+        let r = rpc(&mcp::Server::default(), s, "tools/call", json!({"name": "snapshot", "arguments": {"max_width": 400}}));
+        serde_json::from_str(r["content"][1]["text"].as_str().unwrap()).unwrap()
+    };
+    let clean = meta(&mut s);
+    assert!(clean["notices"].is_null() && clean["losses"].is_null(), "{clean}");
+    // Dashes under a pixel a round are drawn solid, which the render says.
+    let id = s.map().layer_by_name("Rivers").unwrap().id;
+    let stroke = LineStroke { dash: Dash::new(&[0.2, 0.2]), ..Default::default() };
+    s.map_mut().layer_mut(id).unwrap().line_strokes = vec![stroke];
+    let said = meta(&mut s);
+    assert!(said["notices"].as_array().is_some_and(|n| n.iter().any(|t| t.as_str().is_some_and(|t| t.contains("Rivers")))), "{said}");
+    assert_eq!(said["losses"], json!([]), "{said}");
+    // A credit the picture's credit line can't hold is a loss, given with its code.
+    s.map_mut().layer_mut(id).unwrap().credit = Some("x".repeat(rustgis_engine::map::MAX_CREDIT + 1));
+    let lost = meta(&mut s);
+    assert!(lost["losses"].as_array().is_some_and(|l| l.iter().any(|l| l["code"] == "dropped.copyright")), "{lost}");
 }
 
 /// Image adapters share map-render source reach and exact private routes with command exports.
@@ -2269,6 +2523,14 @@ fn view_map_draws_a_layout_page_and_a_closer_look_at_it() {
     s.run("layout.addElement", &text).unwrap();
     let (_, caption) = look(&server, &mut s, json!({"layout": "Page", "width": 300})).unwrap();
     assert!(caption.contains("Drawing it said:") && caption.contains("cut off"), "{caption}");
+    // A program has it apart, beside the losses; a model's reply is as before.
+    let args = json!({"layout": "Page", "width": 300});
+    let r = rpc(&server, &mut s, "tools/call", json!({"name": "view_map", "arguments": args, "_meta": {"rustgis/program": true}}));
+    let said = &r["structuredContent"];
+    assert!(said["notices"][0].as_str().is_some_and(|t| t.contains("cut off")), "{said}");
+    assert_eq!(said["losses"], json!([]), "a cut text isn't a loss");
+    let r = rpc(&server, &mut s, "tools/call", json!({"name": "view_map", "arguments": args}));
+    assert!(r.get("structuredContent").is_none());
     // A region says it of the texts in it alone.
     let (_, caption) = look(&server, &mut s, json!({"layout": "Page", "region": [180, 10, 30, 40]})).unwrap();
     assert!(caption.contains("cut off"), "{caption}");
@@ -3601,6 +3863,45 @@ fn tool_output_truncation_is_valid_json() {
         assert!(result.len() <= 819 * 4);
         assert!(serde_json::from_str::<Value>(&result).is_ok());
     }
+}
+
+/// #5323: GCP commands can opt into pages that remain structured MCP results instead of the generic 40 KB preview.
+#[test]
+fn large_gcp_command_pages_fit_the_mcp_result_budget() {
+    let mut s = sample();
+    let points: Vec<Value> = (0..rustgis_engine::data::gcp_file::MAX_POINTS)
+        .map(|i| {
+            let n = i as f64;
+            json!([n + 0.123_456_789, n + 0.987_654_321, -123.456_789_012_345 + n / 10_000.0, 45.678_901_234_567 + n / 10_000.0])
+        })
+        .collect();
+    let command =
+        |id: &str, params: Value| ToolCall { id: "gcp".into(), name: "run_command".into(), args: json!({"command": id, "params": params}) };
+
+    let write = command("raster.gcpWrite", json!({"points": &points, "crs": "EPSG:4326", "format": "csv"}));
+    let preview: Value = serde_json::from_str(&run_tool_call(&mut s, &write).unwrap()).unwrap();
+    assert_eq!(preview["truncated"], true, "the unchanged full answer still follows the shared MCP budget");
+
+    let page = command("raster.gcpWrite", json!({"points": &points, "crs": "EPSG:4326", "format": "csv", "offset": 0, "limit": 6000}));
+    let page_text = run_tool_call(&mut s, &page).unwrap();
+    assert!(page_text.len() <= tools::MAX_RESULT);
+    let page: Value = serde_json::from_str(&page_text).unwrap();
+    assert_eq!((page["offset"].as_u64(), page["next_offset"].as_u64()), (Some(0), Some(6000)));
+    assert!(page["total_bytes"].as_u64().is_some_and(|bytes| bytes > tools::MAX_RESULT as u64));
+
+    let full = s.run("raster.gcpWrite", &json!({"points": &points, "crs": "EPSG:4326", "format": "csv"})).unwrap();
+    let text = full["text"].as_str().unwrap();
+    let read = command("raster.gcpRead", json!({"text": text, "format": "csv"}));
+    let preview: Value = serde_json::from_str(&run_tool_call(&mut s, &read).unwrap()).unwrap();
+    assert_eq!(preview["truncated"], true);
+
+    let read_page = command("raster.gcpRead", json!({"text": text, "format": "csv", "offset": 900, "limit": 100}));
+    let page_text = run_tool_call(&mut s, &read_page).unwrap();
+    assert!(page_text.len() <= tools::MAX_RESULT);
+    let page: Value = serde_json::from_str(&page_text).unwrap();
+    assert_eq!((page["offset"].as_u64(), page["total_points"].as_u64()), (Some(900), Some(1000)));
+    assert_eq!(page["points"].as_array().map(Vec::len), Some(100));
+    assert!(page.get("next_offset").is_none());
 }
 
 /// A client with a small output budget can recover an entire document through complete-line continuation.
@@ -5904,6 +6205,44 @@ fn list_layers_includes_web_tile_layers() {
     assert!(ctx.contains("characters in all)\" (index ") && ctx.contains("raster, overlay, over \"Cities\", hidden)"), "{ctx}");
 }
 
+/// The model is told of a layer's heights and measures, and nothing of a layer without them.
+#[test]
+fn map_context_says_which_layers_have_heights_and_measures() {
+    let fixture = include_str!("../../../schema/fixtures/feature_heights.rgis");
+    let mut s = Session::new(rustgis_engine::Project::from_json(fixture).unwrap());
+    let ctx = tools::context(&s);
+    assert!(ctx.contains(", heights (Z) on some, measures (M) on some"), "{ctx}");
+
+    // Read in place: says "of those loaded", and nothing when none are loaded.
+    let zm_rows = s.map().layers[0].dataset.features.clone();
+    let dir = std::env::temp_dir().join(format!("rustgis-assistant-zm-stream-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("pts.geojson");
+    std::fs::write(
+        &path,
+        json!({"type": "FeatureCollection", "features": [{"type": "Feature", "geometry": {"type": "Point", "coordinates": [0, 0]}, "properties": {}}]})
+            .to_string(),
+    )
+    .unwrap();
+    let mut streamed = Session::new(Project::default());
+    streamed.run("layer.addData", &json!({"path": path.display().to_string(), "stream": true, "name": "pts"})).unwrap();
+    let _ = std::fs::remove_dir_all(dir);
+    streamed.map_mut().layers[0].dataset.features = Default::default();
+    let ctx = tools::context(&streamed);
+    assert!(!ctx.contains("heights") && !ctx.contains("measures"), "{ctx}");
+    streamed.map_mut().layers[0].dataset.features = zm_rows;
+    let ctx = tools::context(&streamed);
+    assert!(ctx.contains(", heights (Z) on some of those loaded, measures (M) on some of those loaded"), "{ctx}");
+
+    let rows = &mut s.map_mut().layers[0].dataset.features;
+    for row in 0..rows.len() {
+        let geometry = rows.row(row).and_then(|r| r.geometry()).map(|g| g.into_owned());
+        rows.set_geometry(row, geometry, &mut Default::default());
+    }
+    let ctx = tools::context(&s);
+    assert!(!ctx.contains("heights") && !ctx.contains("measures"), "{ctx}");
+}
+
 #[test]
 fn map_context_lists_standalone_tables_when_present() {
     use rustgis_engine::data::{Dataset, Field, FieldType, GeometryType, Value as V};
@@ -6033,6 +6372,22 @@ fn permission_policy_real_plugin_approval_and_changed_first_card() {
     answer(&mut a, true, false, &mut s);
     assert!(s.map().layer_by_name("No stale rename").is_none());
     assert!(a.transcript.iter().any(|e| matches!(e,Entry::Tool{error:true,result,..} if result.contains("changed"))));
+    // An exclusion a plugin forwards isn't in the plan approved, so it is refused at each level.
+    for full in [false, true] {
+        let mut a = Agent::new(cfg("openai"), &s);
+        if full {
+            a.set_access(crate::AssistantAccess::Full);
+        }
+        a.ask("tidy up", &s);
+        let exclude = json!({"layer":"Countries","kind":"geometry-invalid","scope":"layer","reason":"fine"});
+        let args = json!({"command":"plugin:assistant-policy-real/f","params":{"op":"attention.exclude","params":exclude}});
+        if a.receive(a.generation(), ok(call("forwarded", "run_command", args)), &mut s) == Step::Confirm {
+            answer(&mut a, true, false, &mut s);
+        }
+        assert!(s.map().layers.iter().all(|l| l.exclusions.is_empty()), "full: {full}");
+        let refused = |e: &Entry| matches!(e, Entry::Tool { error: true, result, .. } if result.contains("it saves a reason as yours"));
+        assert!(a.transcript.iter().any(refused), "full: {full}, {:?}", a.transcript);
+    }
     // The actual first shown item card also retains its original executable content.
     s.run("task.new", &json!({"name":"Shown item","steps":[{"title":"Visibility","command":"layer.visibility","params":{"layer":"Cities","visible":false}}]}))
         .unwrap();
@@ -6844,7 +7199,8 @@ fn full_access_applies_from_the_next_call_to_the_assistant_and_its_subagent() {
     let export = |name: &str| calls("run_command", json!({"command": "share.exportMap", "params": {"path": map(name)}}));
     assert!(matches!(a.ask("export maps", &s), Step::Send(_)));
     a.set_access(crate::AssistantAccess::Full);
-    assert!(matches!(a.receive(a.generation(), ok(export("a.png")), &mut s), Step::Send(_)));
+    let step = a.receive(a.generation(), ok(export("a.png")), &mut s);
+    assert!(matches!(landed(&mut a, step, &mut s), Step::Send(_)));
     assert!(map("a.png").is_file());
     let install = calls("run_command", json!({"command": "plugin.install", "params": {"path": map("plugin.zip")}}));
     assert_eq!(a.receive(a.generation(), ok(install), &mut s), Step::Confirm);
@@ -6852,7 +7208,8 @@ fn full_access_applies_from_the_next_call_to_the_assistant_and_its_subagent() {
     // The subagent exports without asking, until the user goes back to asking.
     let delegate = calls("delegate", json!({"task": "Export two maps"}));
     assert!(matches!(a.receive(a.generation(), ok(delegate), &mut s), Step::Send(_)));
-    assert!(matches!(a.receive(a.generation(), ok(export("b.png")), &mut s), Step::Send(_)));
+    let step = a.receive(a.generation(), ok(export("b.png")), &mut s);
+    assert!(matches!(landed(&mut a, step, &mut s), Step::Send(_)));
     assert!(map("b.png").is_file());
     a.set_access(crate::AssistantAccess::Ask);
     assert_eq!(a.receive(a.generation(), ok(export("c.png")), &mut s), Step::Confirm);
@@ -6878,11 +7235,13 @@ fn project_folder_access_says_the_folder_and_runs_new_files_in_it() {
     let Step::Send(req) = a.ask("export maps", &s) else { panic!("expected a request") };
     let sent = body(&req)["messages"][1]["content"].as_str().unwrap_or_default().to_string();
     assert!(sent.contains("Project folder access") && sent.contains(&json!(project.canonicalize().unwrap()).to_string()), "{sent}");
-    assert!(matches!(a.receive(a.generation(), ok(export(project.join("a.png"))), &mut s), Step::Send(_)));
+    let step = a.receive(a.generation(), ok(export(project.join("a.png"))), &mut s);
+    assert!(matches!(landed(&mut a, step, &mut s), Step::Send(_)));
     assert!(project.join("a.png").is_file());
     let delegate = calls("delegate", json!({"task": "Export two maps"}));
     assert!(matches!(a.receive(a.generation(), ok(delegate), &mut s), Step::Send(_)));
-    assert!(matches!(a.receive(a.generation(), ok(export(project.join("b.png"))), &mut s), Step::Send(_)));
+    let step = a.receive(a.generation(), ok(export(project.join("b.png"))), &mut s);
+    assert!(matches!(landed(&mut a, step, &mut s), Step::Send(_)));
     assert!(project.join("b.png").is_file());
     assert_eq!(a.receive(a.generation(), ok(export(dir.path().join("c.png"))), &mut s), Step::Confirm);
     assert!(!dir.path().join("c.png").exists());

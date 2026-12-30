@@ -193,7 +193,7 @@ pub const FORMATS: &[Format] = &[
             "shp on its own: add it together with its .dbf, which it needs, and its .shx and .prj if it has them (pick or drop them at once), or add them zipped",
         ))),
         companions: &["dbf", "shx", "prj", "cpg", "cst"],
-        write: Some(Write { dialog_order: Some(3), path: PathWriter::Special(vector_write::shapefile), ..ZIPPED_SHAPEFILE }),
+        write: Some(Write { dialog_order: Some(3), path: PathWriter::Shapefile, ..ZIPPED_SHAPEFILE }),
         ask_link: true,
         linked_files: LinkedFiles::Shapefile,
         batch: true,
@@ -216,7 +216,7 @@ pub const FORMATS: &[Format] = &[
     Format {
         name: "KML",
         extensions: &["kml"],
-        read: Some(ReadBackend::Native(Reader::new(vector_read::kml, FirstLayer::Bytes).added_on_frame())),
+        read: Some(ReadBackend::Native(Reader::new(vector_read::kml, FirstLayer::Bytes).added_on_frame().with_path(vector_read::kml_path))),
         write: Some(Write { dialog_order: Some(6), losses: Losses::Kml, ..Write::text(TextWriter::KML) }),
         batch: true,
         ..LAYERS
@@ -224,7 +224,7 @@ pub const FORMATS: &[Format] = &[
     Format {
         name: "KMZ",
         extensions: &["kmz"],
-        read: Some(ReadBackend::Native(Reader::new(vector_read::kml, FirstLayer::Bytes).added_on_frame())),
+        read: Some(ReadBackend::Native(Reader::new(vector_read::kml, FirstLayer::Bytes).added_on_frame().with_path(vector_read::kml_path))),
         write: Some(Write { dialog_order: Some(7), losses: Losses::Kml, ..Write::text(TextWriter::KMZ) }),
         batch: true,
         ..LAYERS
@@ -394,6 +394,19 @@ pub(crate) fn package_text(what: &str) -> String {
     format!("{what}: unpack it, with 7-Zip for one, and add the data inside, such as its .gdb folder")
 }
 
+/// Files often beside a Shapefile that RustGIS doesn't read: spatial indexes and metadata.
+const SHAPEFILE_UNREAD: [&str; 8] = ["sbn", "sbx", "qix", "qpj", "qmd", "shp.xml", "shp.iso.xml", "shp.ea.iso.xml"];
+
+/// The name without its extension of an unread Shapefile part: `roads` for `roads.sbn` or
+/// `roads.shp.xml`, in any case; `None` for any other file.
+pub fn unread_shapefile_part(name: &str) -> Option<&str> {
+    SHAPEFILE_UNREAD.iter().find_map(|ext| {
+        let at = name.len().checked_sub(ext.len() + 1)?;
+        let tail = name.get(at..)?.strip_prefix('.')?;
+        tail.eq_ignore_ascii_case(ext).then(|| name.get(..at)).flatten()
+    })
+}
+
 /// Companion files keep belonging to their primary format when named on their own.
 pub(crate) fn is_companion(ext: &str) -> bool {
     FORMATS.iter().any(|format| format.companions.contains(&ext))
@@ -466,6 +479,33 @@ impl ExtensionList {
             i += 1;
         }
         extensions
+    }
+}
+
+#[cfg(test)]
+mod unread_part_tests {
+    use super::*;
+
+    /// Only a Shapefile's unread parts are recognised, by their whole extension and in any case;
+    /// short, bare and non-ASCII names are no trouble.
+    #[test]
+    fn unread_shapefile_parts_are_named_by_their_whole_extension() {
+        for (name, base) in [
+            ("roads.sbn", Some("roads")),
+            ("a.b.SHP.XML", Some("a.b")),
+            ("roads.shp.ea.iso.xml", Some("roads")),
+            (".sbn", Some("")),
+            ("\u{e9}.sbn", Some("\u{e9}")),
+            ("", None),
+            ("sbn", None),
+            ("shp.xml", None),
+            ("\u{e9}sbn", None),
+            ("roads.xml", None),
+            ("roads.qml", None),
+            ("roads.dbf", None),
+        ] {
+            assert_eq!(unread_shapefile_part(name), base, "{name}");
+        }
     }
 }
 

@@ -16,6 +16,7 @@ use tiny_skia::{
 use crate::cache::{self, Payload, State, Want};
 use crate::dem;
 use crate::mvt::GeomKind;
+use crate::shapes::{MAX_CIRCLE_RADIUS, MAX_CIRCLE_STROKE, MAX_LINE_WIDTH, OUTLINE_WIDTH, sane};
 use crate::source::{Resolve, Resolved, Spec, resolve};
 use crate::sprite::{self, Load, Sprite};
 use crate::style::{FeatureCtx, LayerKind, Rgba, Source, StyleLayer};
@@ -57,12 +58,21 @@ pub struct Drawn {
     pub elevation: ElevationGaps,
 }
 
-/// The elevation tiles in view (of `raster-dem` sources, drawn as hillshade or color relief) that
-/// drew nothing, so their ground is drawn flat: those the server has no data for, routine over the
-/// sea, and those that couldn't be read, a loss (#3282). These are said here rather than in a
-/// drawing's `error`.
+/// The tiles in view of `raster-dem` sources that drew nothing: those the server has no data for,
+/// routine over the sea, and those that couldn't be read, a loss (#3282). A relief layer leaves
+/// their ground flat; a plain raster layer leaves their part of its picture out. These are said
+/// here rather than in a drawing's `error`.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct ElevationGaps {
+    /// Gaps in tiles used by a hillshade or color-relief layer.
+    pub relief: ElevationGapCounts,
+    /// Gaps in tiles used by plain raster layers.
+    pub raster: ElevationGapCounts,
+}
+
+/// One kind of gap in tiles from `raster-dem` sources.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ElevationGapCounts {
     /// Tiles the server answered it hasn't (HTTP 404 or 410).
     pub no_data: usize,
     /// Tiles that couldn't be read: a server error, a timeout, a tile that isn't a picture of
@@ -72,9 +82,8 @@ pub struct ElevationGaps {
     pub reason: Option<String>,
 }
 
-impl ElevationGaps {
-    /// Adds what another selection of elevation tiles found (`other`).
-    pub fn add(&mut self, other: ElevationGaps) {
+impl ElevationGapCounts {
+    fn add(&mut self, other: ElevationGapCounts) {
         self.no_data = self.no_data.saturating_add(other.no_data);
         self.failed = self.failed.saturating_add(other.failed);
         if self.reason.is_none() {
@@ -82,9 +91,26 @@ impl ElevationGaps {
         }
     }
 
+    fn is_empty(&self) -> bool {
+        self.no_data == 0 && self.failed == 0
+    }
+}
+
+impl ElevationGaps {
+    /// Adds what another selection of elevation tiles found (`other`).
+    pub fn add(&mut self, other: ElevationGaps) {
+        self.relief.add(other.relief);
+        self.raster.add(other.raster);
+    }
+
     /// Whether every elevation tile in view drew.
     pub fn is_empty(&self) -> bool {
-        self.no_data == 0 && self.failed == 0
+        self.relief.is_empty() && self.raster.is_empty()
+    }
+
+    /// How many tiles couldn't be read, across both kinds of layer.
+    pub fn failed(&self) -> usize {
+        self.relief.failed.saturating_add(self.raster.failed)
     }
 }
 
@@ -145,6 +171,49 @@ pub(crate) struct TileSelection {
     pub(crate) failures: Vec<TileFailure>,
     /// See [`Drawn::elevation`]: an elevation source's failures are counted here, not in `error`.
     pub(crate) elevation: ElevationGaps,
+}
+
+/// The parts of an elevation selection whose gaps contribute to each kind of drawn layer.
+#[derive(Clone, Copy)]
+struct ElevationViews<'a> {
+    raster: Option<&'a Extent>,
+    relief: Option<ReliefView<'a>>,
+}
+
+/// The view of a relief layer (`hillshade` or `color-relief`) and whether any relief layer on
+/// this source blends neighbouring source texels across tile edges.
+#[derive(Clone, Copy)]
+struct ReliefView<'a> {
+    view: &'a Extent,
+    bilinear: bool,
+}
+
+#[derive(Default)]
+struct GapTally {
+    no_data: Vec<TileId>,
+    failed: Vec<TileId>,
+    reason: Option<String>,
+}
+
+impl GapTally {
+    fn record(&mut self, id: TileId, area: &Extent, counted: Option<&Extent>, reason: Option<&str>) {
+        if !counted.is_some_and(|extent| {
+            area.min_x < extent.max_x && area.max_x > extent.min_x && area.min_y < extent.max_y && area.max_y > extent.min_y
+        }) {
+            return;
+        }
+        let ids = if reason.is_some() { &mut self.failed } else { &mut self.no_data };
+        if !ids.contains(&id) {
+            ids.push(id);
+        }
+        if let Some(reason) = reason {
+            self.reason.get_or_insert_with(|| reason.to_string());
+        }
+    }
+
+    fn into_counts(self) -> ElevationGapCounts {
+        ElevationGapCounts { no_data: self.no_data.len(), failed: self.failed.len(), reason: self.reason }
+    }
 }
 
 /// What of a resolved style was left out, as a drawing's error (the style still draws): what
@@ -405,7 +474,46 @@ pub(crate) fn draw_layers_outcome(
             };
             let pad = if matches!(src, Source::RasterDem { .. }) { 2.0 * frame.m_per_px } else { f64::from(pixels) * frame.m_per_px };
             let reach = Extent::new(view.min_x - pad, view.min_y - pad, view.max_x + pad, view.max_y + pad);
-            let selected = tiles_in(src, &reach, None, frame, zoom, &mut out.pending, &mut out.error, status_view.map(|sv| (src_id, sv)));
+            let elevation_views = if matches!(src, Source::RasterDem { .. }) {
+                let (raster, relief, relief_bilinear) = r
+                    .style
+                    .layers
+                    .iter()
+                    .filter(|candidate| {
+                        candidate.source.as_deref() == Some(src_id)
+                            && candidate.visible_at(zoom)
+                            && drawable(candidate)
+                            && (candidate.kind != LayerKind::ColorRelief || candidate.color_relief_ramp(zoom).is_some())
+                    })
+                    .fold((false, false, false), |(raster, relief, bilinear), candidate| {
+                        let is_relief = matches!(candidate.kind, LayerKind::Hillshade | LayerKind::ColorRelief);
+                        (
+                            raster || candidate.kind == LayerKind::Raster,
+                            relief || is_relief,
+                            bilinear || (is_relief && !candidate.resampling_nearest(zoom)),
+                        )
+                    });
+                // Gaps count over the viewport (`status_view`), not a fetch margin a picture or GPU placement reaches.
+                let counted = status_view.unwrap_or(view);
+                Some(ElevationViews {
+                    raster: raster.then_some(counted),
+                    relief: relief.then_some(ReliefView { view: counted, bilinear: relief_bilinear }),
+                })
+            } else {
+                None
+            };
+            let selected = tiles_in_with(
+                src,
+                &reach,
+                None,
+                frame,
+                zoom,
+                &mut out.pending,
+                &mut out.error,
+                status_view.map(|sv| (src_id, sv)),
+                false,
+                elevation_views,
+            );
             retry |= selected.retry;
             outcome.merge(selected.outcome);
             if let Some(none) = selected.absent {
@@ -624,7 +732,18 @@ fn place_as(
         let Some(src_id) = layer.source.as_deref() else { continue };
         if !items.contains_key(src_id) {
             let Some(src) = r.style.sources.iter().find(|s| s.0 == src_id).map(|s| &s.1) else { continue };
-            let list = tiles_in(src, view, Some(reach), frame, zoom, &mut out.pending, &mut out.error, status_view.map(|sv| (src_id, sv)));
+            let list = tiles_in_with(
+                src,
+                view,
+                Some(reach),
+                frame,
+                zoom,
+                &mut out.pending,
+                &mut out.error,
+                status_view.map(|sv| (src_id, sv)),
+                false,
+                Some(ElevationViews { raster: Some(status_view.unwrap_or(view)), relief: None }),
+            );
             outcome.merge(list.outcome);
             if let Some(none) = list.absent {
                 add_error(&mut out.absent, of_source(&r, src_id, none));
@@ -737,21 +856,55 @@ pub fn pick(spec: &Spec, x: f64, y: f64, m_per_px: f64, tol_px: f32, limit: usiz
                     continue;
                 }
                 // How near counts, for what `draw` would draw of it (nothing: not reported).
+                let mut shape = layer.kind;
                 let reach = match layer.kind {
-                    LayerKind::Fill | LayerKind::FillExtrusion if f.kind == GeomKind::Polygon && layer.fill_color(&ctx).is_some() => tol_px,
-                    LayerKind::Line if matches!(f.kind, GeomKind::LineString | GeomKind::Polygon) && layer.line_color(&ctx).is_some() => {
+                    LayerKind::Fill | LayerKind::FillExtrusion if f.kind == GeomKind::Polygon && layer.fill_opacity(&ctx) > 0.0 => {
+                        // With only the outline visible, test the rings rather than their interior.
+                        if pattern(layer).is_some() || layer.fill_color(&ctx).is_some_and(|c| c[3] > 0) {
+                            tol_px
+                        } else if layer.fill_outline_color(&ctx).is_some_and(|c| c[3] > 0) {
+                            shape = LayerKind::Line;
+                            tol_px + OUTLINE_WIDTH / 2.0
+                        } else {
+                            continue;
+                        }
+                    }
+                    LayerKind::Line
+                        if matches!(f.kind, GeomKind::LineString | GeomKind::Polygon)
+                            && layer.line_opacity(&ctx) > 0.0
+                            && layer.line_color(&ctx).is_some_and(|c| c[3] > 0) =>
+                    {
                         let w = layer.line_width(&ctx);
                         if !(w.is_finite() && w > 0.0) {
                             continue;
                         }
-                        tol_px + w / 2.0
+                        tol_px + w.min(MAX_LINE_WIDTH) / 2.0
                     }
-                    LayerKind::Circle if f.kind == GeomKind::Point && layer.circle_color(&ctx).is_some() => {
+                    LayerKind::Circle if f.kind == GeomKind::Point && layer.circle_opacity(&ctx) > 0.0 => {
                         let r = layer.circle_radius(&ctx);
                         if !(r.is_finite() && r > 0.0) {
                             continue;
                         }
-                        tol_px + r
+                        let stroke = if layer.circle_stroke_color(&ctx).is_some_and(|c| c[3] > 0) {
+                            layer.circle_stroke_width(&ctx).clamp(0.0, MAX_CIRCLE_STROKE)
+                        } else {
+                            0.0
+                        };
+                        let radius = r.min(MAX_CIRCLE_RADIUS);
+                        if layer.circle_color(&ctx).is_none_or(|c| c[3] == 0) {
+                            // Only the stroke is visible. The centre of a hollow point isn't a hit.
+                            let inner = (radius - stroke / 2.0 - tol_px).max(0.0) * px;
+                            let outer = (radius + stroke / 2.0 + tol_px) * px;
+                            if stroke == 0.0
+                                || !f.geometry.iter().flatten().any(|q| {
+                                    let d = (q[0] - p[0]).hypot(q[1] - p[1]);
+                                    inner <= d && d <= outer
+                                })
+                            {
+                                continue;
+                            }
+                        }
+                        tol_px + radius + stroke / 2.0
                     }
                     // A label or icon's point, as near as a small symbol.
                     LayerKind::Symbol
@@ -762,7 +915,7 @@ pub fn pick(spec: &Spec, x: f64, y: f64, m_per_px: f64, tol_px: f32, limit: usiz
                     }
                     _ => continue,
                 };
-                if !hits(f, layer.kind, p, reach * px) || !seen.insert((src_id.to_string(), ti, l.name.clone(), fi)) {
+                if !hits(f, shape, p, reach * px) || !seen.insert((src_id.to_string(), ti, l.name.clone(), fi)) {
                     continue;
                 }
                 out.features.push(Picked { source_layer: l.name.clone(), id: f.id, kind: f.kind, props: f.props.clone() });
@@ -817,7 +970,7 @@ fn hits(f: &crate::mvt::Feature, kind: LayerKind, p: [f32; 2], reach: f32) -> bo
 fn tiles_for(src: &Source, view: &Extent, frame: &Frame, zoom: f32, errors: &mut Vec<TileFailure>) -> Vec<Item> {
     let mut pending = false;
     let mut error = None;
-    let selected = tiles_in_with(src, view, None, frame, zoom, &mut pending, &mut error, None, true);
+    let selected = tiles_in_with(src, view, None, frame, zoom, &mut pending, &mut error, None, true, None);
     for failure in selected.failures {
         add_failure(errors, failure);
     }
@@ -841,7 +994,8 @@ fn raster_zoom(frame: &Frame, view: &Extent, tile_size: u32, min_zoom: u8, max_z
 /// tiles still draw, even when another shard of the same source is refused. A picture tile the
 /// server hasn't (404, 410) is routine past a source's coverage and left clear unsaid, but when
 /// the server has none of those in view, which is how a moved or retired service looks, that
-/// is its `absent` ([`none_on_the_server`]).
+/// is its `absent` ([`none_on_the_server`]). Elevation gaps are counted for plain raster layers
+/// against `view` only; relief callers use `tiles_in_with`.
 #[expect(clippy::too_many_arguments, reason = "tile selection carries fetch/cache extents and optional status viewport")]
 pub(crate) fn tiles_in(
     src: &Source,
@@ -853,7 +1007,7 @@ pub(crate) fn tiles_in(
     error: &mut Option<String>,
     status: Option<(&str, &Extent)>,
 ) -> TileSelection {
-    tiles_in_with(src, view, reach, frame, zoom, pending, error, status, false)
+    tiles_in_with(src, view, reach, frame, zoom, pending, error, status, false, Some(ElevationViews { raster: Some(view), relief: None }))
 }
 
 #[expect(clippy::too_many_arguments, reason = "tile selection carries fetch/cache extents, optional status viewport and point-edge mode")]
@@ -867,11 +1021,13 @@ fn tiles_in_with(
     error: &mut Option<String>,
     status: Option<(&str, &Extent)>,
     point_edges: bool,
+    elevation_views: Option<ElevationViews<'_>>,
 ) -> TileSelection {
     // Only a source of pictures says it has no tile in view (see `none_on_the_server`); one of
     // elevations counts its tiles that drew nothing instead ([`ElevationGaps`]).
     let pictures = matches!(src, Source::Raster { .. });
     let heights = matches!(src, Source::RasterDem { .. });
+    let elevation_views = elevation_views.unwrap_or(ElevationViews { raster: None, relief: None });
     let (tiles, from, min_z, max_z, want, z) = match src {
         Source::Raster { tiles, from, tile_size, min_zoom, max_zoom, .. }
         | Source::RasterDem { tiles, from, tile_size, min_zoom, max_zoom, .. } => {
@@ -941,13 +1097,11 @@ fn tiles_in_with(
     let (mut asked, mut not_there, mut first_status) = (0, 0, None);
     let mut outcome = crate::status::FetchOutcome::default();
     // An elevation source's tiles in view the server hasn't, and those that failed, each once: a
-    // view of the whole world places a tile again a world over.
-    let (mut no_data_ids, mut failed_ids, mut unread) = (Vec::new(), Vec::new(), None);
-    let once = |ids: &mut Vec<TileId>, id: TileId| {
-        if heights && !ids.contains(&id) {
-            ids.push(id);
-        }
-    };
+    // view of the whole world places a tile again a world over. Relief candidates are held until
+    // the loop finishes so a bilinear border can take its source texel size from a ready decoded
+    // tile rather than only the declared `tile_size`.
+    let mut raster_gaps = GapTally::default();
+    let mut relief_candidates: Vec<(TileId, Extent, Option<String>)> = Vec::new();
     // A missing tile is stood in for by its nearest ancestor in the cache and, for raster tiles,
     // by its children in the cache, the ancestor only in the quarters they leave: zooming in, the
     // tiles of the zoom being passed through are often missing while those of the zoom it ends
@@ -1046,8 +1200,10 @@ fn tiles_in_with(
                     // a refused address (one a redirect led to, too) stays the drawing's error, as
                     // for any source.
                     if heights && !crate::address::is_refusal(&e) {
-                        once(&mut failed_ids, p.id);
-                        unread.get_or_insert(e);
+                        raster_gaps.record(p.id, &area, elevation_views.raster, Some(&e));
+                        if elevation_views.relief.is_some() {
+                            relief_candidates.push((p.id, area, Some(e)));
+                        }
                     } else {
                         omitted += 1;
                         first_error.get_or_insert(e);
@@ -1059,7 +1215,12 @@ fn tiles_in_with(
                 } else if let Some(status_code) = cache::http_status(&e).filter(|_| visible) {
                     not_there += 1;
                     first_status.get_or_insert(status_code);
-                    once(&mut no_data_ids, p.id);
+                    if heights {
+                        raster_gaps.record(p.id, &area, elevation_views.raster, None);
+                        if elevation_views.relief.is_some() {
+                            relief_candidates.push((p.id, area, None));
+                        }
+                    }
                     if let Some(src_id) = in_status {
                         outcome.record_tile(src_id, p.id, crate::status::TileState::Absent, None);
                     }
@@ -1079,7 +1240,42 @@ fn tiles_in_with(
     }
     // Stand-ins first, so the real tiles draw over their edges.
     stand_ins.extend(exact);
-    let elevation = ElevationGaps { no_data: no_data_ids.len(), failed: failed_ids.len(), reason: unread };
+    let mut relief_gaps = GapTally::default();
+    if let Some(relief) = elevation_views.relief
+        && !relief_candidates.is_empty()
+    {
+        let (mut border_x, mut border_y) = (frame.m_per_px, frame.m_per_px);
+        if relief.bilinear
+            && let Source::RasterDem { tile_size, .. } = src
+        {
+            let fallback = TileId::span(z) / f64::from((*tile_size).max(1));
+            let (mut texel_x, mut texel_y) = (0.0f64, 0.0f64);
+            for it in &stand_ins {
+                if let Payload::Image(pm) = &*it.payload
+                    && pm.width() > 0
+                    && pm.height() > 0
+                    && it.at.width() > 0.0
+                    && it.at.height() > 0.0
+                {
+                    texel_x = texel_x.max(it.at.width() / f64::from(pm.width()));
+                    texel_y = texel_y.max(it.at.height() / f64::from(pm.height()));
+                }
+            }
+            let (tx, ty) = if texel_x > 0.0 && texel_y > 0.0 { (texel_x, texel_y) } else { (fallback, fallback) };
+            border_x = border_x.max(0.5 * frame.m_per_px + 0.5 * tx);
+            border_y = border_y.max(0.5 * frame.m_per_px + 0.5 * ty);
+        }
+        let relief_extent = Extent::new(
+            relief.view.min_x - border_x,
+            relief.view.min_y - border_y,
+            relief.view.max_x + border_x,
+            relief.view.max_y + border_y,
+        );
+        for (id, area, reason) in relief_candidates {
+            relief_gaps.record(id, &area, Some(&relief_extent), reason.as_deref());
+        }
+    }
+    let elevation = ElevationGaps { relief: relief_gaps.into_counts(), raster: raster_gaps.into_counts() };
     if let Some(reason) = first_error {
         add_error(error, format!("{omitted} tiles left out: {reason}"));
     }
@@ -1397,7 +1593,7 @@ fn draw_vector(pm: &mut Pixmap, it: &Item, layer: &StyleLayer, frame: &Frame, zo
                         pm.stroke_path(
                             &outline,
                             &paint,
-                            &Stroke { width: ppp.max(1.0) * 0.75, ..Stroke::default() },
+                            &Stroke { width: ppp.max(1.0) * OUTLINE_WIDTH, ..Stroke::default() },
                             Transform::identity(),
                             None,
                         );
@@ -1406,19 +1602,19 @@ fn draw_vector(pm: &mut Pixmap, it: &Item, layer: &StyleLayer, frame: &Frame, zo
             }
             LayerKind::Line if matches!(f.kind, GeomKind::LineString | GeomKind::Polygon) => {
                 let Some(c) = layer.line_color(&ctx) else { continue };
-                let width = layer.line_width(&ctx) * ppp;
+                let width = sane(layer.line_width(&ctx), MAX_LINE_WIDTH) * ppp;
                 if !(width.is_finite() && width > 0.0) {
                     continue;
                 }
                 let join = layer.line_join(&ctx);
                 // Cut past the pixmap by as far as its stroke reaches (a mitred corner up to
                 // twice the width).
-                let edge = cut(if join == crate::style::LineJoin::Miter { 2.0 } else { 0.75 } * width.min(512.0) + 2.0);
+                let edge = cut(if join == crate::style::LineJoin::Miter { 2.0 } else { 0.75 } * width + 2.0);
                 let mut paint = Paint::default();
                 paint.set_color(color(c, layer.line_opacity(&ctx)));
                 paint.anti_alias = true;
                 let mut stroke = Stroke {
-                    width: width.min(512.0),
+                    width,
                     line_cap: match layer.line_cap(&ctx) {
                         crate::style::LineCap::Round => LineCap::Round,
                         crate::style::LineCap::Square => LineCap::Square,
@@ -1471,18 +1667,18 @@ fn draw_vector(pm: &mut Pixmap, it: &Item, layer: &StyleLayer, frame: &Frame, zo
             }
             LayerKind::Circle if f.kind == GeomKind::Point => {
                 let Some(c) = layer.circle_color(&ctx) else { continue };
-                let r = layer.circle_radius(&ctx) * ppp;
+                let r = sane(layer.circle_radius(&ctx), MAX_CIRCLE_RADIUS) * ppp;
                 if !(r.is_finite() && r > 0.0) {
                     continue;
                 }
                 let opacity = layer.circle_opacity(&ctx);
-                let stroke = layer.circle_stroke_color(&ctx).map(|sc| (sc, layer.circle_stroke_width(&ctx) * ppp));
+                let stroke = layer.circle_stroke_color(&ctx).map(|sc| (sc, sane(layer.circle_stroke_width(&ctx), MAX_CIRCLE_STROKE) * ppp));
                 for pt in f.geometry.iter().flatten() {
                     let (x, y) = to(pt);
                     if !inside(x, y, bounds) {
                         continue;
                     }
-                    let Some(path) = PathBuilder::from_circle(x, y, r.min(256.0)) else { continue };
+                    let Some(path) = PathBuilder::from_circle(x, y, r) else { continue };
                     let mut paint = Paint::default();
                     paint.set_color(color(c, opacity));
                     paint.anti_alias = true;
@@ -1491,7 +1687,7 @@ fn draw_vector(pm: &mut Pixmap, it: &Item, layer: &StyleLayer, frame: &Frame, zo
                         && sw > 0.0
                     {
                         paint.set_color(color(sc, opacity));
-                        pm.stroke_path(&path, &paint, &Stroke { width: sw.min(64.0), ..Stroke::default() }, Transform::identity(), None);
+                        pm.stroke_path(&path, &paint, &Stroke { width: sw, ..Stroke::default() }, Transform::identity(), None);
                     }
                 }
             }
@@ -2008,6 +2204,45 @@ pub(crate) mod tests {
         let (x, y) = at(1024.0 - 80.0, 2048.0);
         let empty = pick(&spec, x, y, m_per_px, 3.0, 10);
         assert!(empty.features.is_empty() && empty.errors.is_empty(), "{empty:?}");
+        // The same loaded tile, with an edited fill, stroke and point. Check pixels
+        // and the reach of identify, including a transparent stroke and a hollow circle.
+        let painted = Spec {
+            style_layers: r##"[
+                {"id":"p","type":"fill","source-layer":"parks","paint":{"fill-color":"#ff0000","fill-opacity":0.5}},
+                {"id":"r","type":"line","source-layer":"roads","paint":{"line-color":"#00ff00","line-width":12,"line-opacity":0}},
+                {"id":"c","type":"circle","source-layer":"pois","paint":{"circle-color":"transparent","circle-radius":9,"circle-stroke-width":6,"circle-stroke-color":"#0000ff"}}
+            ]"##.into(),
+            ..spec.clone()
+        };
+        let mut image = Pixmap::new(256, 256).unwrap();
+        let frame = Frame { left: -half, top: half, m_per_px, ppp: 1.0 };
+        let drawn = draw(&mut image, &painted, 1.0, &frame, false);
+        assert!(drawn.error.is_none(), "{:?}", drawn.error);
+        let park = image.pixel(128, 128).unwrap();
+        assert!((127..=128).contains(&park.alpha()) && park.red() == park.alpha());
+        assert_eq!(image.pixel(128, 31).unwrap().alpha(), 0);
+        assert_eq!(image.pixel(218, 218).unwrap().alpha(), 0);
+        assert_eq!(image.pixel(229, 218).unwrap().blue(), 255);
+        for (u, v, count) in [(2048.0, 2048.0, 1), (200.0, 500.0, 0), (3500.0, 3500.0, 0), (3676.0, 3500.0, 1)] {
+            let (x, y) = at(u, v);
+            assert_eq!(pick(&painted, x, y, m_per_px, 0.1, 10).features.len(), count, "{u}, {v}");
+        }
+        // Large circles and wide lines are as large at any pixels per point, so identify finds
+        // the ring where it is drawn.
+        let large = Spec {
+            style_layers: r##"[{"id":"c","type":"circle","source-layer":"pois","paint":{"circle-color":"transparent","circle-radius":200,"circle-stroke-width":8,"circle-stroke-color":"#0000ff"}}]"##.into(),
+            ..spec.clone()
+        };
+        let mut image = Pixmap::new(512, 512).unwrap();
+        let frame = Frame { left: -half, top: half, m_per_px: m_per_px / 2.0, ppp: 2.0 };
+        assert!(draw(&mut image, &large, 1.0, &frame, false).error.is_none());
+        // The point is at (218.75, 218.75) points; 200 to its left the ring, 128 away nothing.
+        for (left, ring) in [(200.0, true), (128.0, false), (0.0, false)] {
+            let (px, py) = (((218.75 - left) * 2.0) as u32, 437);
+            assert_eq!(image.pixel(px, py).unwrap().alpha() > 0, ring, "{left}");
+            let (x, y) = at((218.75 - left) * 16.0, 3500.0);
+            assert_eq!(pick(&large, x, y, m_per_px, 1.0, 10).features.len(), usize::from(ring), "{left}");
+        }
         // What a style doesn't draw isn't picked: a label with no text, a line drawn with a pattern.
         let styled = Spec {
             style_layers: r#"[{"id": "l", "type": "symbol", "source": "x", "source-layer": "pois", "layout": {"text-field": "{missing}"}},
@@ -2576,16 +2811,24 @@ pub(crate) mod tests {
             let Some(rest) = url.strip_prefix("https://relief-gaps.example/") else { return done(Err("http status: 404".into())) };
             let (case, _) = rest.split_once('/').unwrap_or((rest, ""));
             if rest.ends_with("style.json") {
+                let layers = match case {
+                    "mixed" => serde_json::json!([
+                        {"id": "picture", "type": "raster", "source": "dem"},
+                        {"id": "hs", "type": "hillshade", "source": "dem"}
+                    ]),
+                    "unused" => serde_json::json!([{"id": "area", "type": "fill", "source": "dem"}]),
+                    _ => serde_json::json!([{"id": "hs", "type": "hillshade", "source": "dem"}]),
+                };
                 let doc = serde_json::json!({"version": 8,
                     "sources": {"dem": {"type": "raster-dem", "maxzoom": 1,
                         "tiles": [format!("https://relief-gaps.example/{case}/{{z}}/{{x}}/{{y}}.png")]}},
-                    "layers": [{"id": "hs", "type": "hillshade", "source": "dem"}]});
+                    "layers": layers});
                 return done(Ok(doc.to_string().into_bytes()));
             }
             match case {
                 "gone" => done(Err("http status: 404".into())),
                 "retired" => done(Err("http status: 410".into())),
-                "broken" => done(Err("http status: 500".into())),
+                "broken" | "mixed" | "unused" => done(Err("http status: 500".into())),
                 "garbled" => done(Ok(b"not a picture".to_vec())),
                 // A redirect to an address that is never fetched, refused by the transport.
                 "redirected" => done(Err("redirected to http://127.0.0.1/: that peer address is never fetched".into())),
@@ -2600,6 +2843,9 @@ pub(crate) mod tests {
             ("gone", true, false),
             ("retired", true, false),
             ("broken", false, true),
+            // One failed source tile used by both kinds is counted once in each kind's bucket.
+            ("mixed", false, true),
+            ("unused", false, false),
             ("garbled", false, true),
             ("fine", false, false),
             ("redirected", false, false),
@@ -2616,11 +2862,31 @@ pub(crate) mod tests {
                     d = draw(&mut pm, &spec, 1.0, &frame, false);
                 }
                 assert!(!d.pending, "{case} {name}: still waiting");
-                let e = &d.elevation;
+                if case == "mixed" {
+                    let expected = ElevationGapCounts { no_data: 0, failed: 1, reason: Some("http status: 500".into()) };
+                    assert_eq!(d.elevation.relief, expected, "{case} {name}");
+                    assert_eq!(d.elevation.raster, expected, "{case} {name}");
+                } else if case == "unused" {
+                    assert_eq!(d.elevation.relief, ElevationGapCounts::default(), "{case} {name}");
+                    assert_eq!(d.elevation.raster, ElevationGapCounts::default(), "{case} {name}");
+                }
+                let e = &d.elevation.relief;
                 assert_eq!((e.no_data > 0, e.failed > 0), (no_data, failed), "{case} {name}: {e:?}");
                 assert_eq!(e.reason.is_some(), failed, "{case} {name}: {e:?}");
+                if case != "mixed" {
+                    assert_eq!(d.elevation.raster, ElevationGapCounts::default(), "{case} {name}: {:?}", d.elevation);
+                }
                 if case == "redirected" {
                     assert!(d.error.as_deref().is_some_and(|e| e.contains("never fetched")), "{case} {name}: {:?}", d.error);
+                    continue;
+                }
+                if case == "unused" {
+                    assert_eq!(
+                        d.error.as_deref(),
+                        Some("1 style layer(s) skipped because their source is missing, undefined or unsupported: area"),
+                        "{case} {name}"
+                    );
+                    assert_eq!(d.absent, None, "{case} {name}: an elevation source doesn't say it has none");
                     continue;
                 }
                 assert_eq!(d.error, None, "{case} {name}: said as elevation gaps, not an error");
@@ -2631,6 +2897,360 @@ pub(crate) mod tests {
                     assert_eq!(e.no_data, 1, "{case}");
                 }
             }
+        }
+        cache::clear();
+    }
+
+    fn solid_png(side: u32, rgba: [u8; 4]) -> Vec<u8> {
+        let mut pm = Pixmap::new(side, side).unwrap();
+        pm.fill(tiny_skia::Color::from_rgba8(rgba[0], rgba[1], rgba[2], rgba[3]));
+        pm.encode_png().unwrap()
+    }
+
+    fn raster_dem_padding_gaps(layer: &str) {
+        let _turn = cache::turn();
+        cache::clear();
+        let png = solid_png(256, [200, 30, 30, 255]);
+        cache::set_fetcher(move |url, done| {
+            let Some(rest) = url.strip_prefix("https://dem-padding.example/") else {
+                return done(Err("http status: 404".into()));
+            };
+            let mut parts = rest.split('/');
+            let (Some(layer), Some(case)) = (parts.next(), parts.next()) else {
+                return done(Err("unexpected test address".into()));
+            };
+            if rest.ends_with("style.json") {
+                let doc = serde_json::json!({"version": 8,
+                    "sources": {"dem": {"type": "raster-dem", "tileSize": 256, "maxzoom": 1,
+                        "tiles": [format!("https://dem-padding.example/{layer}/{case}/{{z}}/{{x}}/{{y}}.png")]}},
+                    "layers": [{"id": "dem", "type": layer, "source": "dem"}]});
+                return done(Ok(doc.to_string().into_bytes()));
+            }
+            let x = parts.nth(1).and_then(|value| value.parse::<u32>().ok());
+            let failed_x = if case.starts_with("padding") { 1 } else { 0 };
+            if x == Some(failed_x) {
+                if case.ends_with("gone") {
+                    done(Err("http status: 404".into()));
+                } else {
+                    done(Err("http status: 500".into()));
+                }
+            } else {
+                done(Ok(png.clone()));
+            }
+        });
+
+        let nw = TileId { z: 1, x: 0, y: 0 }.extent();
+        let m_per_px = nw.width() / 256.0;
+        // Its east edge is 1.5 pixels inside 1/0/0: the two-pixel selection reaches 1/1/0,
+        // while neither the drawn pixmap nor Grid's one-pixel border does.
+        let frame = Frame { left: nw.max_x - 65.5 * m_per_px, top: nw.max_y - 96.0 * m_per_px, m_per_px, ppp: 1.0 };
+        for (case, expected) in [("padding-gone", 0), ("padding-broken", 0), ("visible-gone", 1), ("visible-broken", 1)] {
+            let spec = test_spec(crate::source::Kind::Style, &format!("https://dem-padding.example/{layer}/{case}/style.json"));
+            let mut pm = Pixmap::new(64, 64).unwrap();
+            let mut drawn = draw(&mut pm, &spec, 1.0, &frame, false);
+            for _ in 0..10 {
+                if !drawn.pending {
+                    break;
+                }
+                cache::wait(std::time::Duration::from_secs(5)); // test-wait: the mock fetch completes on the tile cache's worker
+                drawn = draw(&mut pm, &spec, 1.0, &frame, false);
+            }
+            assert!(!drawn.pending, "{layer} {case}: still waiting");
+            let gaps = if layer == "raster" { &drawn.elevation.raster } else { &drawn.elevation.relief };
+            assert_eq!(gaps.no_data, usize::from(case.ends_with("gone")) * expected, "{layer} {case}");
+            assert_eq!(gaps.failed, usize::from(case.ends_with("broken")) * expected, "{layer} {case}");
+            assert_eq!(gaps.reason.as_deref(), (expected == 1 && case.ends_with("broken")).then_some("http status: 500"), "{layer} {case}");
+            let other = if layer == "raster" { &drawn.elevation.relief } else { &drawn.elevation.raster };
+            assert_eq!(other, &ElevationGapCounts::default(), "{layer} {case}");
+        }
+        cache::clear();
+    }
+
+    /// DEM selection reaches two pixels past the view, but plain raster gap notices describe only
+    /// the pixels clipped to the pixmap (#5317).
+    #[test]
+    fn raster_dem_padding_only_raster_gaps_are_not_counted() {
+        raster_dem_padding_gaps("raster");
+    }
+
+    /// DEM selection reaches two pixels past the view, but relief gap notices describe only
+    /// Grid's one-pixel border around the pixmap (#5317).
+    #[test]
+    fn raster_dem_padding_only_relief_gaps_are_not_counted() {
+        raster_dem_padding_gaps("hillshade");
+    }
+
+    /// Overzoomed bilinear relief blends half a source texel past the tile edge, so a failed
+    /// neighbour tile within the two-pixel selection still affects shading and is counted, while
+    /// nearest resampling does not read across the boundary (#5317).
+    #[test]
+    fn overzoomed_bilinear_relief_counts_sampled_neighbor_gap() {
+        let _turn = cache::turn();
+        cache::clear();
+        // Terrarium heights: 0 m (R=128, G=0, B=0) on the west tile, 2560 m (R=138, G=0, B=0) on
+        // the east tile so bilinear sampling across the boundary changes the shaded edge.
+        let west_png = solid_png(256, [128, 0, 0, 255]);
+        let east_png = solid_png(256, [138, 0, 0, 255]);
+        cache::set_fetcher(move |url, done| {
+            let Some(rest) = url.strip_prefix("https://dem-overzoom.example/") else {
+                return done(Err("http status: 404".into()));
+            };
+            let mut parts = rest.split('/');
+            let (Some(mode), Some(case)) = (parts.next(), parts.next()) else {
+                return done(Err("unexpected test address".into()));
+            };
+            if rest.ends_with("style.json") {
+                let paint = if mode == "nearest" { serde_json::json!({"resampling": "nearest"}) } else { serde_json::json!({}) };
+                let doc = serde_json::json!({"version": 8,
+                    "sources": {"dem": {"type": "raster-dem", "encoding": "terrarium", "tileSize": 256, "maxzoom": 1,
+                        "tiles": [format!("https://dem-overzoom.example/{mode}/{case}/{{z}}/{{x}}/{{y}}.png")]}},
+                    "layers": [{"id": "hs", "type": "hillshade", "source": "dem", "paint": paint}]});
+                return done(Ok(doc.to_string().into_bytes()));
+            }
+            let x = parts.nth(1).and_then(|value| value.parse::<u32>().ok());
+            if x == Some(1) {
+                match case {
+                    "ok" => done(Ok(east_png.clone())),
+                    "gone" => done(Err("http status: 404".into())),
+                    _ => done(Err("http status: 500".into())),
+                }
+            } else {
+                done(Ok(west_png.clone()))
+            }
+        });
+
+        let nw = TileId { z: 1, x: 0, y: 0 }.extent();
+        let m_per_px = nw.width() / 4096.0;
+        // East edge is 1.5 screen pixels west of 1/1/0 (outside Grid's 1-pixel screen border,
+        // inside the 2-pixel selection and well inside half a 256-px source texel = 8 screen px).
+        let frame = Frame { left: nw.max_x - 65.5 * m_per_px, top: nw.max_y - 96.0 * m_per_px, m_per_px, ppp: 1.0 };
+        let run = |mode: &str, case: &str| {
+            let spec = test_spec(crate::source::Kind::Style, &format!("https://dem-overzoom.example/{mode}/{case}/style.json"));
+            let mut pm = Pixmap::new(64, 64).unwrap();
+            let mut drawn = draw(&mut pm, &spec, 1.0, &frame, false);
+            for _ in 0..10 {
+                if !drawn.pending {
+                    break;
+                }
+                cache::wait(std::time::Duration::from_secs(5)); // test-wait: the mock fetch completes on the tile cache's worker
+                drawn = draw(&mut pm, &spec, 1.0, &frame, false);
+            }
+            assert!(!drawn.pending, "{mode} {case}: still waiting");
+            (pm, drawn)
+        };
+
+        let (pm_ok, drawn_ok) = run("linear", "ok");
+        let (pm_broken, drawn_broken) = run("linear", "broken");
+        assert_ne!(pm_ok.data(), pm_broken.data(), "overzoomed bilinear hillshade should read the east neighbour tile");
+        assert_eq!(drawn_ok.elevation, ElevationGaps::default());
+        assert_eq!(drawn_broken.elevation.relief, ElevationGapCounts { no_data: 0, failed: 1, reason: Some("http status: 500".into()) });
+
+        let (_, drawn_gone) = run("linear", "gone");
+        assert_eq!(drawn_gone.elevation.relief, ElevationGapCounts { no_data: 1, failed: 0, reason: None });
+
+        let (_, nearest_broken) = run("nearest", "broken");
+        assert_eq!(nearest_broken.elevation, ElevationGaps::default(), "nearest resampling does not sample across tile edges");
+        cache::clear();
+    }
+
+    /// On the GPU live placement path, `place_raster` fetches a margin past `status_view`; plain
+    /// raster gaps on a `raster-dem` source count only over `status_view`, not the off-screen
+    /// fetch margin (#5317).
+    #[test]
+    fn place_raster_excludes_margin_only_raster_dem_gaps() {
+        let _turn = cache::turn();
+        cache::clear();
+        let png = tiny_png();
+        cache::set_fetcher(move |url, done| {
+            let Some(rest) = url.strip_prefix("https://dem-live-margin.example/") else {
+                return done(Err("http status: 404".into()));
+            };
+            let mut parts = rest.split('/');
+            let Some(case) = parts.next() else {
+                return done(Err("unexpected test address".into()));
+            };
+            if rest.ends_with("style.json") {
+                let doc = serde_json::json!({"version": 8,
+                    "sources": {"dem": {"type": "raster-dem", "tileSize": 256, "maxzoom": 1,
+                        "tiles": [format!("https://dem-live-margin.example/{case}/{{z}}/{{x}}/{{y}}.png")]}},
+                    "layers": [{"id": "dem", "type": "raster", "source": "dem"}]});
+                return done(Ok(doc.to_string().into_bytes()));
+            }
+            let x = parts.nth(1).and_then(|value| value.parse::<u32>().ok());
+            let failed_x = if case.starts_with("margin") { 1 } else { 0 };
+            if x == Some(failed_x) {
+                if case.ends_with("gone") {
+                    done(Err("http status: 404".into()));
+                } else {
+                    done(Err("http status: 500".into()));
+                }
+            } else {
+                done(Ok(png.clone()));
+            }
+        });
+
+        let half = crate::template::HALF_WORLD;
+        let nw = TileId { z: 1, x: 0, y: 0 }.extent();
+        let ne = TileId { z: 1, x: 1, y: 0 }.extent();
+        let frame = Frame { left: nw.min_x, top: nw.max_y, m_per_px: 2.0 * half / 512.0, ppp: 1.0 };
+        let screen = Extent::new(
+            nw.min_x + nw.width() * 0.25,
+            nw.min_y + nw.height() * 0.25,
+            nw.max_x - nw.width() * 0.25,
+            nw.max_y - nw.height() * 0.25,
+        );
+        let fetch = Extent::new(screen.min_x, screen.min_y, ne.min_x + ne.width() * 0.25, screen.max_y);
+
+        for (case, expected) in [
+            ("margin-gone", ElevationGapCounts::default()),
+            ("margin-broken", ElevationGapCounts::default()),
+            ("screen-gone", ElevationGapCounts { no_data: 1, failed: 0, reason: None }),
+            ("screen-broken", ElevationGapCounts { no_data: 0, failed: 1, reason: Some("http status: 500".into()) }),
+        ] {
+            let spec = test_spec(crate::source::Kind::Style, &format!("https://dem-live-margin.example/{case}/style.json"));
+            let mut placed = None;
+            for _ in 0..10 {
+                let next = place_raster(&spec, 1.0, &frame, &fetch, &fetch, &screen);
+                if next.as_ref().is_some_and(|p| !p.pending) {
+                    placed = next;
+                    break;
+                }
+                cache::wait(std::time::Duration::from_secs(5)); // test-wait: the mock fetch completes on the tile cache's worker
+            }
+            let p = placed.unwrap_or_else(|| panic!("{case}: still waiting or declined"));
+            assert_eq!(p.elevation.raster, expected, "{case}");
+            assert_eq!(p.elevation.relief, ElevationGapCounts::default(), "{case}");
+        }
+        cache::clear();
+    }
+
+    /// Bilinear relief gap filtering uses the decoded image's texel width when a tile is ready,
+    /// not only the source's declared `tileSize` (#5317).
+    #[test]
+    fn bilinear_relief_border_uses_decoded_texel_size() {
+        let _turn = cache::turn();
+        cache::clear();
+        let png_256 = solid_png(256, [128, 0, 0, 255]);
+        let png_512 = solid_png(512, [128, 0, 0, 255]);
+        cache::set_fetcher(move |url, done| {
+            let Some(rest) = url.strip_prefix("https://dem-texel-size.example/") else {
+                return done(Err("http status: 404".into()));
+            };
+            let mut parts = rest.split('/');
+            let Some(case) = parts.next() else {
+                return done(Err("unexpected test address".into()));
+            };
+            if rest.ends_with("style.json") {
+                let tile_size = if case == "declared-512-actual-256" { 512 } else { 256 };
+                let doc = serde_json::json!({"version": 8,
+                    "sources": {"dem": {"type": "raster-dem", "encoding": "terrarium", "tileSize": tile_size, "maxzoom": 1,
+                        "tiles": [format!("https://dem-texel-size.example/{case}/{{z}}/{{x}}/{{y}}.png")]}},
+                    "layers": [{"id": "hs", "type": "hillshade", "source": "dem"}]});
+                return done(Ok(doc.to_string().into_bytes()));
+            }
+            let x = parts.nth(1).and_then(|value| value.parse::<u32>().ok());
+            if x == Some(1) {
+                done(Err("http status: 500".into()))
+            } else if case == "declared-512-actual-256" {
+                done(Ok(png_256.clone()))
+            } else {
+                done(Ok(png_512.clone()))
+            }
+        });
+
+        let nw = TileId { z: 1, x: 0, y: 0 }.extent();
+        let m_per_px = nw.width() / 1024.0;
+        // East edge is 1.75 frame pixels west of 1/1/0: a 256-px tile has a 4-frame-px source
+        // texel (border 2.5 frame px > 1.75 -> sampled and counted), while a 512-px tile has a
+        // 2-frame-px source texel (border 1.5 frame px < 1.75 -> unread and excluded).
+        let frame = Frame { left: nw.max_x - 65.75 * m_per_px, top: nw.max_y - 96.0 * m_per_px, m_per_px, ppp: 1.0 };
+        for (case, expected_failed) in [("declared-512-actual-256", 1), ("declared-256-actual-512", 0)] {
+            let spec = test_spec(crate::source::Kind::Style, &format!("https://dem-texel-size.example/{case}/style.json"));
+            let mut pm = Pixmap::new(64, 64).unwrap();
+            let mut drawn = draw(&mut pm, &spec, 1.0, &frame, false);
+            for _ in 0..10 {
+                if !drawn.pending {
+                    break;
+                }
+                cache::wait(std::time::Duration::from_secs(5)); // test-wait: the mock fetch completes on the tile cache's worker
+                drawn = draw(&mut pm, &spec, 1.0, &frame, false);
+            }
+            assert!(!drawn.pending, "{case}: still waiting");
+            assert_eq!(drawn.elevation.relief.failed, expected_failed, "{case}");
+        }
+        cache::clear();
+    }
+
+    /// On the prepared-picture placement path (`place` -> `picture::cover` -> `draw_layers_outcome`),
+    /// raster and relief gaps on a `raster-dem` source count over `status_view`, not the wider
+    /// off-screen fetch margin (#5317).
+    #[test]
+    fn place_excludes_margin_only_picture_dem_gaps() {
+        let _turn = cache::turn();
+        cache::clear();
+        let png = solid_png(256, [128, 0, 0, 255]);
+        cache::set_fetcher(move |url, done| {
+            let Some(rest) = url.strip_prefix("https://dem-picture-margin.example/") else {
+                return done(Err("http status: 404".into()));
+            };
+            let mut parts = rest.split('/');
+            let Some(case) = parts.next() else {
+                return done(Err("unexpected test address".into()));
+            };
+            if rest.ends_with("style.json") {
+                let doc = serde_json::json!({"version": 8,
+                "sources": {"dem": {"type": "raster-dem", "encoding": "terrarium", "tileSize": 256, "maxzoom": 1,
+                    "tiles": [format!("https://dem-picture-margin.example/{case}/{{z}}/{{x}}/{{y}}.png")]}},
+                "layers": [
+                    {"id": "hs", "type": "hillshade", "source": "dem"},
+                    {"id": "img", "type": "raster", "source": "dem"}
+                ]});
+                return done(Ok(doc.to_string().into_bytes()));
+            }
+            let x = parts.nth(1).and_then(|value| value.parse::<u32>().ok());
+            let failed_x = if case.starts_with("margin") { 1 } else { 0 };
+            if x == Some(failed_x) {
+                if case.ends_with("gone") {
+                    done(Err("http status: 404".into()));
+                } else {
+                    done(Err("http status: 500".into()));
+                }
+            } else {
+                done(Ok(png.clone()));
+            }
+        });
+
+        let half = crate::template::HALF_WORLD;
+        let nw = TileId { z: 1, x: 0, y: 0 }.extent();
+        let ne = TileId { z: 1, x: 1, y: 0 }.extent();
+        let frame = Frame { left: nw.min_x, top: nw.max_y, m_per_px: 2.0 * half / 512.0, ppp: 1.0 };
+        let screen = Extent::new(
+            nw.min_x + nw.width() * 0.25,
+            nw.min_y + nw.height() * 0.25,
+            nw.max_x - nw.width() * 0.25,
+            nw.max_y - nw.height() * 0.25,
+        );
+        let fetch = Extent::new(screen.min_x, screen.min_y, ne.min_x + ne.width() * 0.25, screen.max_y);
+
+        for (case, expected) in [
+            ("margin-gone", ElevationGapCounts::default()),
+            ("margin-broken", ElevationGapCounts::default()),
+            ("screen-gone", ElevationGapCounts { no_data: 1, failed: 0, reason: None }),
+            ("screen-broken", ElevationGapCounts { no_data: 0, failed: 1, reason: Some("http status: 500".into()) }),
+        ] {
+            let spec = test_spec(crate::source::Kind::Style, &format!("https://dem-picture-margin.example/{case}/style.json"));
+            let mut placed = None;
+            for _ in 0..10 {
+                let next = place(&spec, 1.0, &frame, &fetch, &fetch, None, &screen);
+                if next.as_ref().is_some_and(|p| !p.pending) {
+                    placed = next;
+                    break;
+                }
+                cache::wait(std::time::Duration::from_secs(5)); // test-wait: the mock fetch completes on the tile cache's worker
+            }
+            let p = placed.unwrap_or_else(|| panic!("{case}: still waiting or declined"));
+            assert_eq!(p.elevation.raster, expected, "{case}");
+            assert_eq!(p.elevation.relief, expected, "{case}");
         }
         cache::clear();
     }
@@ -2666,8 +3286,8 @@ pub(crate) mod tests {
         let frame = Frame { left: -half, top: half, m_per_px: 2.0 * half / 512.0, ppp: 1.0 };
         let view = frame.extent(512, 512);
         for (case, expected) in [
-            ("gone", ElevationGaps { no_data: 1, failed: 0, reason: None }),
-            ("broken", ElevationGaps { no_data: 0, failed: 1, reason: Some("http status: 500".into()) }),
+            ("gone", ElevationGapCounts { no_data: 1, failed: 0, reason: None }),
+            ("broken", ElevationGapCounts { no_data: 0, failed: 1, reason: Some("http status: 500".into()) }),
         ] {
             let spec = test_spec(crate::source::Kind::Style, &format!("https://placed-relief-gaps.example/{case}/style.json"));
             for route in ["place_raster", "place"] {
@@ -2684,7 +3304,8 @@ pub(crate) mod tests {
                     cache::wait(std::time::Duration::from_secs(5)); // test-wait: the mock fetch completes on the tile cache's worker
                 }
                 let p = placed.unwrap_or_else(|| panic!("{case} {route}: still waiting or declined"));
-                assert_eq!(p.elevation, expected, "{case} {route}");
+                assert_eq!(p.elevation.raster, expected, "{case} {route}");
+                assert_eq!(p.elevation.relief, ElevationGapCounts::default(), "{case} {route}");
                 assert_eq!(p.error, None, "{case} {route}: elevation gaps are not drawing errors");
                 assert_eq!(p.absent, None, "{case} {route}: elevation gaps are not absent sources");
                 assert!(p.tiles.is_empty(), "{case} {route}: failed elevation tiles cannot be placed");

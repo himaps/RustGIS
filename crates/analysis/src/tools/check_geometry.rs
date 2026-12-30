@@ -97,7 +97,7 @@ fn run_with_room(
         crate::control::check()?;
         crate::control::reached(i);
         let Some(f) = ds.features.row(*row) else { continue };
-        let checked = check(f.geometry());
+        let checked = check(f.geometry().as_deref());
         tally.unrelated += usize::from(checked.unrelated);
         let codes = checked.codes();
         if codes.is_empty() {
@@ -121,7 +121,7 @@ fn run_with_room(
         let detail = details(&checked.problems).map_err(no_memory)?;
         found.try_reserve(1).map_err(no_memory)?;
         flagged.try_reserve(1).map_err(no_memory)?;
-        let fingerprint = Fingerprint::of_geometry(f.geometry());
+        let fingerprint = Fingerprint::of_geometry(f.geometry().as_deref());
         flagged.push(crate::findings::Flagged {
             fingerprint,
             id: f.id(),
@@ -141,7 +141,8 @@ fn run_with_room(
             .filter_map(|item| {
                 let f = ds.features.row(item.row)?;
                 let geometry = f.geometry().filter(|_| !item.non_finite);
-                Some(row_bytes(f.values(), width, out.fields.len(), &[&item.problem, &item.detail], geometry))
+                let zm = crate::heights::bytes(f.zm().as_deref(), geometry.as_ref().map_or(0, |g| g.coord_count()));
+                Some(row_bytes(f.values(), width, out.fields.len(), &[&item.problem, &item.detail], geometry.as_deref()).saturating_add(zm))
             })
             .fold(0u64, u64::saturating_add);
         if !has_room(need) {
@@ -153,8 +154,10 @@ fn run_with_room(
         }
     }
     let no_memory = |e: TryReserveError| format!("{TOOL}: not enough memory for the {} with problems: {e}", features(n));
-    let mut list: Vec<Feature> = Vec::new();
-    list.try_reserve_exact(n).map_err(no_memory)?;
+    // Each row goes into the output layer as it is copied, each part of the layer packed as it
+    // fills (as a reader's are), so the rows are never held whole.
+    let mut list = rustgis_data::Features::default();
+    let mut zm_dropped = 0usize;
     for item in found {
         // The copies can take a while for many large features: a cancel still stops them.
         crate::control::check()?;
@@ -167,14 +170,18 @@ fn run_with_room(
         attrs.resize(width, Value::Null);
         attrs.push(Value::Text(item.problem));
         attrs.push(Value::Text(item.detail));
-        let geometry =
-            if item.non_finite { None } else { f.geometry().map(crate::merge::clone_geometry).transpose().map_err(no_memory)? };
+        zm_dropped += usize::from(item.non_finite && f.zm().is_some());
+        let shape = if item.non_finite { None } else { f.try_shape().map_err(no_memory)? };
         // The input's id, so a row leads back to its feature.
-        list.push(Feature::new(f.id(), geometry, attrs));
+        if let Err(e) = list.try_push_shape(f.id(), shape, attrs) {
+            drop(list);
+            return Err(no_memory(e));
+        }
     }
-    out.features = list.into();
+    out.features = list;
 
-    let (mut messages, losses) = notices(&tally, &problem_field);
+    let (mut messages, mut losses) = notices(&tally, &problem_field);
+    losses.extend(crate::heights::dropped(TOOL, zm_dropped, "a geometry with non-finite coordinates is left out"));
     messages.extend(notes);
     flagged.shrink_to_fit();
     // Which rows a partial check read, so a later look keeps what it didn't cover of an earlier

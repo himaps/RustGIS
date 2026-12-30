@@ -46,6 +46,7 @@ image = { workspace = true }
 # A layer's rows as a slice, for tests written before they became columns (#2431).
 [dev-dependencies]
 egui_kittest = { workspace = true, features = ["wgpu", "snapshot"] }
+tempfile = "3"
 rustgis-data = { workspace = true, features = ["row-slice"] }
 
 # macOS: reads the native title bar's geometry (window buttons, height) so the header can sit in it.

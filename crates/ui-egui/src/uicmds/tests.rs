@@ -34,6 +34,7 @@ fn ui_commands_handle_hostile_params() {
         json!({"on": [], "name": {}, "layer": [], "url": false, "path": [], "format": {}, "command": []}),
     ];
     let bad_toggle = [json!({"on": []})];
+    let bad_stop = [json!({"stop": []}), json!({"stop": true})];
     let bad_port = [json!({"port": []})];
     for id in ui_command_ids() {
         let cases = match id {
@@ -44,6 +45,8 @@ fn ui_commands_handle_hostile_params() {
             // Default arguments change process-wide settings or start the loopback listener.
             "ui.datumGrids" | "ui.sharpTiles" => &bad_toggle[..],
             "ui.mcpRelay" => &bad_port[..],
+            // Any others start (or download) JupyterLab.
+            "ui.jupyterLab" => &bad_stop[..],
             _ => &common[..],
         };
         let mut app = RustGisApp::new(Session::new(Project::default()));
@@ -60,14 +63,15 @@ fn ui_commands_handle_hostile_params() {
         // Synchronous file open/save dialogs already cancel in unit tests.
         let mut h = Harness::builder().build_ui_state(|ui, app: &mut RustGisApp| app.frame_ctx = Some(ui.ctx().clone()), app);
         for params in cases {
-            let outcome = catch_unwind(AssertUnwindSafe(|| h.state_mut().run_ui(id, params)))
-                .unwrap_or_else(|_| panic!("{id} panicked with {params}"));
+            let outcome = catch_unwind(AssertUnwindSafe(|| h.state_mut().run_ui(id, params))).unwrap_or_else(|_| {
+                panic!("{id} panicked with {params}. Handle malformed parameters without panicking and add a regression test")
+            });
             if let Err(error) = outcome {
                 assert!(
                     !error.starts_with("unknown command ") && ErrorCode::from_message(&error) != Some(ErrorCode::UnknownCommand),
-                    "{id} with {params}: {error}"
+                    "{id} with {params}: {error}. Wire the registered id into run_ui or correct its registration"
                 );
-                assert!(incident::named(&error).is_none(), "{id} with {params}: {error}");
+                assert!(incident::named(&error).is_none(), "{id} with {params}: {error}. Fix the caught panic and add a regression test");
             }
         }
     }

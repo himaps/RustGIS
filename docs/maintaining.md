@@ -83,8 +83,11 @@ same files. New and changed code follows these rules; not every existing reader 
   (`rustgis_shortcuts` version 1) and saved keymap preferences list `requires` whenever any saved
   binding's `params` need a capability (using an object envelope `{"requires", "bindings"}` in
   preferences so older builds expecting a plain array refuse instead of misinterpreting them), and
-  refuse unknown capabilities on load (#2642). Presentation and notebook readers
-  don't check `requires` yet. A release reads
+  refuse unknown capabilities on load (#2642). A presentation (`.rgispres`) or notebook
+  (`.rgisnb`) saved on its own has the header only when it needs a capability. Reports, bookmarks,
+  colour ramps and locators hold nothing that needs one yet, so they are written without a header,
+  but their readers refuse one they don't know. A deep learning package has its version in
+  `package.json`. A release reads
   `.rgis` format 2 before any writes it (`READ_FORMAT` and `CAPABILITIES` in
   `crates/engine/src/project.rs`), so what is added to format 2 after that comes with a capability
   name, added to `CAPABILITIES` where it is read.
@@ -127,11 +130,18 @@ diagram cut to a circle or to polygons), `terrain-block-polygon` (one cut to pol
 `layer.mask` step whose `"mask"` is an object),
 `layer-shadow` (a vector layer's drop shadow, stored as `shadow` or set by a saved `layer.shadow` step),
 `layer-glow` (a vector layer's outer glow, stored as `glow` or set by a saved `layer.glow` step),
+`layer-tone` (a raster or tile layer's own saturation, brightness and contrast, stored as `tone` or
+set by a saved `layer.tone` step),
+`layer-tone-mask` (a tone applied only inside or outside a polygon layer, stored as `tone.mask` or
+given as `mask` by a saved `layer.tone` step),
 `layer-credit` (a layer's own credit, stored as `credit` or set by a saved `layer.credit` step),
 `unique-keep-order` (Unique Values classes kept in the order they are listed in, stored as
 `keep_order` on a layer or in a saved style, or brought by a saved `style.add`, `style.import`,
 `layer.addLayerFile`, `map.import` or `project.openText` step whose inline text has it),
 `shaded-relief-effects` (cast shadows, sky visibility, fill light or rock colour),
+`shaded-relief-rock-hachures` (a Shaded Relief's rock hachures, stored as `rock_hachures`, left out
+when none, or set by a saved step's `"rockHachures"` object on a Shaded Relief or in a recorded
+relief preset's settings, where `false` and `null` are none),
 `shaded-relief-light` (a Shaded Relief's ambient or balanced light),
 `shaded-relief-shadow-softness` (a softness stored for a Shaded Relief's cast shadows, or set by a saved step;
 `raster.symbology` stores the default as none),
@@ -165,6 +175,8 @@ applied),
 "manual"` or `"breaks"`, which an older reader refuses, or runs as five Natural Breaks classes with
 at most an "ignores 'breaks'" notice (#4074); a Classify layer saved with manual breaks needs
 nothing, as an older reader draws and keeps it as saved),
+`scan-fit` (a scan fitted in its own layer by `raster.georeference` with `keepSource`: the layer's `georef`, the points and parameters the pixels are made from again on open, which an older reader would draw unfitted),
+`scan-turn` (a scan turned about the centre of its box by `raster.moveScan` with `turn`: the layer's `turn`, the degrees clockwise its pixels are made from the file again on open, which an older reader would draw unturned in the box),
 `scan-exif` (a placed JPEG's file grid, stored as `scan_exif`, or a saved import that may
 apply JPEG orientation). A box over the original JPEG records a turn or mirror. Reopening checks
 the tag and computes the sampling step anew. A placement embedded as a GeoTIFF keeps the original
@@ -176,10 +188,15 @@ bytes, so an ordinary PNG or plain KML upload needs no marker,
 `raster-scaled` (a raster layer whose values are in physical units, a band's scale and offset
 applied, stored as `scaled`, which an older reader would read as stored and save without; or a
 GeoTIFF tile layer's `#scaled=1`, or a saved step that adds or switches one so),
+`tile-public-dates` (a dated tile layer some of whose dates are read from public storage without a
+login, stored as `timePublic`, which an older reader would send the layer's login with, and save
+without saying which dates are public),
 `shaded-relief-texture` (a Shaded Relief's texture shading, stored as `texture`, left out at 0, or
 set by a saved step's `"texture"` on a Shaded Relief, where 0 and `null` are none),
 `shared-item-remote` (a shared item published to a server, such as a GeoLens dataset, whose
 `remote` holds the dataset key every publish of it sends, which an older reader would save without),
+`shared-item-map` (a shared item of a whole map published to a server, whose `remote` lists each
+layer's dataset key, which an older reader would save without),
 `blank-paper` (a blank basemap's paper colour), `blank-paper-white` (a saved command that fixes a Blank map's paper to white) and
 `normalized-legend-urls` for normalized legend addresses. Project
 requirements include offline map snapshots. `table-export-order` protects saved task commands,
@@ -206,12 +223,20 @@ refuses them instead of moving the empty group to the end of its level and savin
 without the anchor. Groups that hold layers, and unanchored empty groups (`before` omitted),
 require nothing.
 
+Projects and map files with a map theme (`themes` on a map, #4887), or with a saved `map.theme.*`
+step, require `map-themes`, so an older reader refuses them instead of saving the map again without
+its themes. A map without themes leaves the key out.
+
 Projects, model files and web tools that save a percent-slope function require `slope-percent`:
 an older reader must refuse them rather than run the saved function in degrees. Project
 requirements also cover executable task steps, replayable history and notebook command cells.
 The same saved containers require `terrain-method` for `raster.function` or `raster.functionChain`
 terrain steps (`slope`, `aspect`, `hillshade`) with `"method": "ground"`, so older readers refuse
 instead of running them as planar; omitted `method` and `"planar"` require nothing extra.
+They require `terrain-edges` for those steps when `"computeEdges"` reads as false (`false`, `0`,
+`"false"`, or unreadable text such as `"maybe"`), so older readers refuse instead of computing
+the clamped or centre-filled edges the step asks to leave empty; omitted `computeEdges`, `true`,
+and ignored non-text values require nothing extra.
 The same saved containers require `tabulate-intersection-unit` for Tabulate Intersection
 with a non-default `areaUnit`, so older readers refuse instead of silently using km².
 Omitted units and explicit `km2` require nothing extra; omitted zone fields need no
@@ -222,6 +247,15 @@ The same containers require `dggs-system` when Generate Tessellation or Aggregat
 (`a5Grid`, `a5Aggregate`) is given a `system` other than A5: those were A5's tools, and an older
 reader would make A5 cells, warning only that it ignored the key. A blank `system`, `A5` or none
 needs nothing.
+The same containers require `raster-pmtiles-format` for Raster to PMTiles with a non-default
+`format`, so older readers refuse the file rather than writing PNG tiles instead of WebP.
+
+The `model-layer-lists` capability protects array inputs on multi-layer step ports, wired
+names containing a semicolon and tool results feeding multi-layer ports. A result can inherit
+a semicolon from its source or get one at run time. Older runners split one such name into
+several layers. The same capability protects a literal such as `" %1 "` on a single-layer
+port because older converters trim it and connect the first step instead. A text list of
+ordinary names still needs no capability.
 
 Every capability a saved command can need, except `table-export-order` (no tool node runs
 `share.exportTable`), also reads a `model.run` whose `graph` is given inline, in a saved task step,
@@ -336,6 +370,19 @@ blended and saving it again without the setting. So do projects with a saved `ma
 `map.setTiles` step (in a task, a model or a script) that sets it: an older reader would run the
 step without it, saying nothing.
 
+A saved `map.setTiles` step that sets or clears `layers` or `styleLayers` requires
+`tile-source-style`: an older reader would run it without changing the look. The tile layer
+itself and `map.addTiles` already keep both and need nothing new.
+
+A saved `map.addTiles` step choosing a Protomaps basemap `flavour` requires `pmtiles-flavour`.
+An older reader would replay it with the automatic style. The tile layer itself keeps ordinary
+`styleLayers` and needs no new capability.
+
+Projects and map files that keep what an Earth Engine layer shows (`earthEngine` on a tile layer or a
+raster read from a box, written by `ee.add`) require `earth-engine-source`, as do saved `ee.add` steps
+with an expression and `ee.renew` steps. Saved `ee.composite` steps require `earth-engine-composite`.
+A reader that can renew a layer from its expression may still lack the command to build one.
+
 Projects with an ink on a legend, colorbar, table or chart (`color` on those elements) require
 `layout-element-ink`, so an older reader refuses them instead of drawing those elements in dark
 grey and saving them again without it. Saved `layout.addElement` and `layout.update` commands
@@ -366,6 +413,28 @@ saving it again without it. Saved `layout.addElement` and `layout.update` comman
 `"align": "justify"` require it too, since an older reader refuses the alignment; any other
 alignment needs nothing. A saved `layout.import` whose `text` has a justified text requires it as
 well, and a layout file (`.rgislayout`) with one lists it in its header.
+
+Projects with a layout text whose marks are read (`markup` on a text element, #5198) require
+`layout-text-markup`, so an older reader refuses them instead of drawing the marks as typed and
+saving it again without it. Saved `layout.addElement` and `layout.update` commands with
+`"markup": true` require it too, since an older reader ignores the key; `false` and `null` need
+nothing. A saved `layout.import` whose `text` has such a text requires it as well, and a layout
+file (`.rgislayout`) with one lists it in its header.
+
+Projects with a layout text drawn as typed (`literal` on a text element, #5303) require
+`layout-text-literal`, so an older reader refuses them instead of filling in its dynamic text and
+saving it again without the setting. Saved `layout.addElement` and `layout.update` commands with
+`"literal": true` require it too; `false` and `null` need nothing. A saved `layout.import` whose
+`text` has such a text requires it as well, and a layout file (`.rgislayout`) with one lists it in
+its header.
+
+Projects with a layout line or arrow curved through points (`points` on a line element, #5199)
+require `layout-curved-lines`, so an older reader refuses them instead of drawing the line straight
+and saving it again without its points. Saved `layout.addElement` and `layout.update` commands that
+give a line `points` require it too, since an older reader's `layout.update` ignores them; `null`
+needs nothing, nor do a map frame's `points`, given with its `shape`. A saved `layout.import` whose
+`text` has such a line requires it as well, and a layout file (`.rgislayout`) with one lists it in its
+header.
 
 Projects with a layout chart grouped by a field, or with a statistic, an order or a number of bars
 other than the defaults, or with an Other bar (`group`, `statistic`, `order`, `bars`, `other` on a
@@ -440,6 +509,16 @@ it is stored, even on a chart that doesn't read it (bars, or values off). Saved
 require it too (only a chart takes the key); `false` and `null` need nothing. A saved
 `layout.import` whose `text` has such a chart requires it as well.
 
+Projects with a layout chart drawn as a range (`"form": "range"` on a chart element), or with a
+range's second field, end colours, end names, minimum or order by difference (`field2`,
+`end_colors`, `end_names`, `min`, `"order": "difference"`), require `layout-chart-range`, so an
+older reader refuses them instead of drawing its bars and saving the chart again without them
+(#5314). It is required whenever they are stored, even where the chart draws bars. Saved
+`layout.addElement` commands for a chart and `layout.update` commands that set `"form": "range"`, a
+`field2` other than `""`, `"order": "difference"`, or `endColors` or `endNames` other than `null`
+require it too, as does a `min` in a chart's `layout.addElement` (in a `layout.update` it may be a
+profile's); a saved `layout.import` whose `text` has such a chart requires it as well.
+
 Projects saved with a layout open (`open_layout`) require `project-open-layout`, so an older
 reader refuses them instead of saving them again without it (#3446). A project saved on the map
 view has no such key and requires nothing for it.
@@ -448,6 +527,12 @@ Projects with a dBASE encoding override in a layer, table or saved command that 
 dBASE text require `dbf-encoding`. Older readers refuse the project before they can drop the
 setting or read a linked Shapefile with a different decoder. An override on a command whose
 source names a format that ignores it adds no requirement.
+
+Projects with a time zone set on a date-time field (`zone` on a field of a layer or table, #1994),
+or with a saved `edit.fieldTimeZone` command that sets one, require `field-time-zone`, so an older
+reader refuses them instead of comparing those date-times as UTC and saving the project without
+the zone. The zone is an IANA name; a reader whose time-zone database lacks it refuses the project,
+naming it.
 
 Projects with a non-empty definition query on a standalone table (`definition_query` on a table in
 `tables`, #4075) require `table-definition-query`, so an older reader refuses them instead of
@@ -635,12 +720,34 @@ saved `layout.addElement` of a section requires it too, and so does a `layout.up
 `section` object, which an older reader warns that it ignores. A saved `layout.import` whose `text`
 has such a frame requires it as well.
 
+Projects with a section over the ground (`direction` line or path), or a profile with an
+`exaggeration`, require `layout-section-line` (#5194), and so do the saved commands and layout
+files that add one.
+
+Projects with a section that has `ticks`, or a profile at its frame's scale (`scale`, saved as
+`frame_scale`), require `layout-section-scale` (#5194), and so do the saved commands and layout
+files that give them.
+
+A profile with `fills` (#5194) requires `layout-profile-fills`, and so do the saved commands and
+layout files that give it one.
+
 Projects with a profile beside a map frame (an element of kind `Profile`) require `layout-profile`,
 so an older reader refuses them instead of dropping the element (#2863 part 2). A saved
 `layout.addElement` of a profile requires it too, and so does a `layout.update` with a key only a
 profile reads (`band`, `side`, `gap`, `thickness`, `unit`, `lineColor`, `lineWidth`, `guides`,
 `min`, or a `section` given as a name). A saved `layout.import` whose `text` has one requires it as
 well.
+
+Projects with the key of a layer drawn by two variables (an element of kind `Bivariate`) require
+`layout-bivariate`, so an older reader refuses them instead of dropping the element (#5197). A saved
+`layout.addElement` of one requires it too, and so does a `layout.update` with a key only it reads
+(`xTitle`, `yTitle`, `xClasses`, `yClasses`, `shares`) and a saved `layout.import` whose `text` has
+one.
+
+Projects with a bivariate key that writes its cells' shares (`shares`) require
+`layout-bivariate-shares` besides, so an older reader refuses them instead of drawing the key without
+the numbers (#5197). A saved `layout.addElement` or `layout.update` that gives `shares` requires it
+too, and so does a saved `layout.import` whose `text` has such a key.
 
 Projects with a legend, a scale bar or a grid whose text isn't its default size (`text_size` on
 a legend, 9 points by default, or on a scale bar, 8; `label_size` on a frame's grid, 8) require
@@ -675,6 +782,18 @@ commands whose `hiddenClasses` name a class require it too; `null`, an empty lis
 object need nothing. A saved `layout.import` whose `text` has such a legend requires it as well,
 and a layout file (`.rgislayout`) with one lists it in its header.
 
+Projects with a legend that gives a class a code, title or text (`class_details` on a legend element) require
+`layout-legend-class-titles`, so an older reader refuses them instead of drawing the labels alone
+and saving the legend again without them (#5196). The first readers of this name keep a code and
+say that they don't draw it, so a code asks for no other name (a saved
+command that gives one is refused there, which is said). They keep a text too and say that they don't
+draw it, so a legend with one asks for no other name, but a saved command that gives one requires
+`layout-legend-class-texts` as well, even with a `null` or blank `text`: those readers refuse the
+key whatever it holds. Saved `layout.addElement` and `layout.update` commands whose `classDetails`
+give a code, a title or a text require `layout-legend-class-titles`; those that only take them off,
+with `null`, a blank one or an empty object, don't. A saved `layout.import` whose `text` has such a legend requires it as
+well, and a layout file (`.rgislayout`) with one lists it in its header.
+
 Projects with a legend that gives a layer or class a patch of its own (`patches` on a legend
 element) require `layout-legend-patches`, so an older reader refuses them instead of drawing the
 symbols and saving the legend again without them (#3735). Saved `layout.addElement` and
@@ -705,6 +824,13 @@ and saving the legend again without the shape (#3835). Saved `layout.addElement`
 `layout.update` commands whose `patchShape` is `rounded` or `circle` require it too; `rectangle`
 and `null` need nothing. A saved `layout.import` or `report.existingTemplate` carrying such a
 legend requires it as well, and a layout file (`.rgislayout`) with one lists it in its header.
+
+Projects with a legend whose line rows are straight (`line_patch` on a legend element) require
+`layout-legend-line-patch`, so an older reader refuses them instead of drawing zigzags and saving
+the legend again without it (#3736). Saved `layout.addElement` and `layout.update` commands whose
+`linePatch` is `straight` require it too; `zigzag` and `null` need nothing. A saved
+`layout.import` or `report.existingTemplate` carrying such a legend requires it as well, and a
+layout file (`.rgislayout`) with one lists it in its header.
 
 Projects with a legend whose names and labels are broken at a width (`wrap_width` on a legend
 element) require `layout-legend-wrap`, so an older reader refuses them instead of drawing one line
@@ -770,6 +896,14 @@ graticule and saving the frame again without the setting (#3261). Saved `layout.
 `true` and `null` need nothing. A saved `layout.import` or `report.existingTemplate` carrying such a
 frame requires it as well, as does a saved `project.openText` whose project has one, and a layout
 file (`.rgislayout`) with one lists it in its header.
+
+Projects with a map frame that follows a map theme (`theme` on a map frame element) require
+`layout-frame-theme`, so an older reader refuses them instead of drawing the layers the map shows and
+saving the frame again without the theme (#4887). Saved `layout.addFrame` and `layout.update`
+commands that give a `theme` require it too (`null` doesn't). A saved `layout.import` or
+`report.existingTemplate` carrying such a frame requires it as well, as does a saved
+`project.openText` whose project has one, and a layout file (`.rgislayout`) with one lists it in its
+header.
 
 Projects with a map frame whose extent indicator is filled (`extent_fill` on a map frame element, or
 `fill` on one of its `more_extents`) require `layout-extent-fill`, so an older reader refuses them
@@ -893,14 +1027,18 @@ streamed source, is saved as before and requires nothing (#2032 C2d).
 
 A layer or table may also record the vertical coordinate system of its heights in a block beside
 `held_in` (`crs_block`, `Dataset::crs_block`, #1853 piece 7): `{"vertical": {…}}` with a PROJJSON
-`VerticalCRS`, or `{"vertical": "unknown"}` when it has heights in a system the file didn't give.
-Its horizontal system is `held_in`, so the two can't disagree. The block is recorded, not applied:
-converting the layer into another system leaves it as it is. Projects, map files and layer files
-with one require `crs-block`, a window onto a streamed source too, since reading the source again
-doesn't give it back. A vertical system this version can't use, or a word other than `unknown`, is
-taken as unknown, said once as the file is read (`assumed.vertical-crs`), and saved again unchanged.
-Nothing writes the block yet: the reader came first, and heights (#726) and `held_in` (#2032) move
-into it later. A coordinate epoch is left for a capability of its own.
+`VerticalCRS`, `{"vertical": "unknown"}` when it has heights in a system the file didn't give, or
+`{"vertical": "ellipsoidal"}` for heights above the ellipsoid of the layer's own datum, which a
+release from before that word takes as unknown and keeps.
+Its horizontal system is `held_in`, so the two can't disagree. Converting the layer into another
+horizontal system leaves the block as it is, and the heights too, but for ellipsoidal ones: they are
+above the ellipsoid of the new system's datum then. Projects, map files and layer files
+with one require `crs-block`, a window onto a streamed source too. A vertical system this version
+can't use, or any other word, is taken as unknown, said once as the file is read
+(`assumed.vertical-crs`), and saved again unchanged. Reading a file with heights records it
+(`Dataset::record_vertical`), and exports to GeoPackage, FlatGeobuf and GeoParquet write it into the
+file's own system (`file_crs`). A layer saved without a block opens without one, in a geographic 3D
+system (`EPSG:4979`) too, as 0.13.0 saved them: its heights may be from another surface. A coordinate epoch is left for a capability of its own.
 
 A layer or table whose source says each polygon lies on the left of its rings (GeoParquet's
 `"orientation": "counterclockwise"`, SQL Server's `geography`) is saved with `polygon_on_left: true`
@@ -908,6 +1046,15 @@ A layer or table whose source says each polygon lies on the left of its rings (G
 pole then encloses the side on its left rather than its smaller side. Projects, map files and layer
 files with it require `polygon-on-left`, as an older reader would read such a ring as its smaller
 side and save the project again without the flag.
+
+A feature whose vertices have heights (Z) or measures (M) is saved with `z` and `m` beside its
+`geometry` (#726): a number for each vertex, in the order the geometry lists them, and `null` for a
+vertex without one; a feature in x and y alone has neither key. Projects, map files and layer files
+with either require `feature-heights`, in a layer, a table, a layer's archive of edits or a conflict
+an offline area keeps, as an older reader would open the features in x and y alone, say nothing, and
+save the project again without them. Lists that aren't one value for each vertex of the geometry are
+refused as the file is read, naming the feature: there is no telling which vertices the values are
+of.
 
 A coordinate system read from WKT is saved with its PROJ definition, which older readers read,
 and its WKT beside it (`wkt`), which this release reads first. Projects, map files and layer

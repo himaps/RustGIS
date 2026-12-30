@@ -195,7 +195,7 @@ fn plugins_accept_up_to_256_commands() {
         }
     }
     let e = Manifest::parse(&with_commands(257).to_string()).unwrap_err();
-    assert!(e.contains("at most 256 commands and 64 tools"), "{e}");
+    assert!(e.contains("at most 256 commands and 1024 tools"), "{e}");
 
     // Even a large catalog still needs unique command ids.
     let mut repeated = with_commands(256);
@@ -204,7 +204,29 @@ fn plugins_accept_up_to_256_commands() {
     assert!(e.contains("command id 'h0' is invalid or repeated"), "{e}");
 }
 
-/// More commands do not raise the limits on tools or their parameters.
+/// Plugin packages load with up to 1,024 tools, including catalogs past the old limit.
+#[test]
+fn plugins_accept_up_to_1024_tools() {
+    let wasm = testing::wasm();
+    let with_tools = |count: usize| {
+        json!({"id": "unit-tool-limit", "name": "Catalog", "version": "1.0.0",
+            "tools": (0..count).map(|i| json!({"id": format!("t{i}"), "name": format!("Tool {i}")})).collect::<Vec<_>>()})
+    };
+    for count in [65, 1_024] {
+        let text = with_tools(count).to_string();
+        let zip = testing::zip_of(&[("plugin.json", text.as_bytes()), ("plugin.wasm", &wasm)]);
+        let plugin = crate::load(Package::from_zip(&zip).unwrap(), "test").unwrap();
+        assert_eq!(plugin.manifest.tools.len(), count);
+        assert!(crate::unload("unit-tool-limit"));
+    }
+
+    let text = with_tools(1_025).to_string();
+    let zip = testing::zip_of(&[("plugin.json", text.as_bytes()), ("plugin.wasm", &wasm)]);
+    let e = Package::from_zip(&zip).unwrap_err();
+    assert_eq!(e, "plugin.json: at most 256 commands and 1024 tools");
+}
+
+/// A large tool catalog does not raise the limits on each tool's parameters.
 #[test]
 fn plugin_tool_and_parameter_limits_stay_bounded() {
     let mut m = json!({"id": "bounded", "name": "Bounded", "version": "1.0.0",
@@ -217,10 +239,6 @@ fn plugin_tool_and_parameter_limits_stay_bounded() {
         m["tools"][0]["params"] = params(n);
         assert!(Manifest::parse(&m.to_string()).is_ok(), "{n} parameters");
     }
-    let mut too_many_tools = m.clone();
-    too_many_tools["tools"].as_array_mut().unwrap().push(json!({"id": "t64", "name": "Tool"}));
-    let e = Manifest::parse(&too_many_tools.to_string()).unwrap_err();
-    assert!(e.contains("at most 256 commands and 64 tools"), "{e}");
     // A command's dialog fields are held to the same limit.
     let mut wide_dialog = m.clone();
     wide_dialog["commands"][0]["form"] = params(64);
@@ -567,6 +585,35 @@ fn geojson_input_renames_reach_the_plugin_tool_result() {
         }
     }
     crate::unload("unit-rename-tool");
+}
+
+/// A layer given under two spellings has its rings around a pole counted once (#5280).
+#[test]
+fn a_layer_given_twice_counts_its_left_rings_once() {
+    use rustgis_data::{Dataset, Geometry, GeometryType};
+    struct Caps(Dataset);
+    impl rustgis_analysis::Inputs for Caps {
+        fn dataset(&self, _: &str) -> Option<&Dataset> {
+            Some(&self.0)
+        }
+        fn selection(&self, _: &str) -> &[usize] {
+            &[]
+        }
+    }
+    let mut manifest: Value = serde_json::from_str(&testing::manifest("unit-side-tool", &[])).unwrap();
+    manifest["tools"][0]["params"][1] = json!({"name":"other","label":"Other","kind":"vectorLayer"});
+    let bytes = testing::zip_of(&[("plugin.json", manifest.to_string().as_bytes()), ("plugin.wasm", &testing::wasm())]);
+    let plugin = crate::load(Package::from_zip(&bytes).unwrap(), "test").unwrap();
+    let ring = [0.0, -90.0, 180.0, 90.0, 0.0].iter().map(|x| rustgis_data::Coord::new(*x, 80.0)).collect();
+    // Westward: the side on its left isn't the smaller one.
+    let mut caps = Caps(Dataset::new("caps", GeometryType::Polygon, vec![]));
+    caps.0.push(Some(Geometry::Polygon(vec![vec![ring]])), vec![]);
+    caps.0.polygon_on_left = true;
+    let job = crate::tools::prepare_pinned(&plugin, "m", &caps, &json!({"input":"caps","other":"CAPS"})).unwrap();
+    let result = job.run(&crate::tools::Control::default()).unwrap();
+    let sides: Vec<_> = result.losses.iter().filter(|m| m.code == rustgis_data::loss::LossCode::DroppedRingSide).collect();
+    assert!(sides.len() == 1 && sides[0].text.contains("of caps says") && sides[0].text.contains("1 ring(s)"), "{sides:?}");
+    crate::unload("unit-side-tool");
 }
 
 /// Old prepared tool jobs cannot run after their plugin is toggled, replaced or removed.
@@ -1551,6 +1598,15 @@ fn a_tree_search_reads_the_label_folded_once() {
     let folded: Vec<&str> = st.items["catalogue"].nodes.iter().map(|n| n.folded.as_str()).collect();
     assert_eq!(folded, ["arvore", "ica", "agua rios"]);
     assert_eq!(TreeNode::fold("Ñandú Çà Åland İzmir"), "nandu ca aland izmir");
+    assert_eq!(TreeNode::fold("ASCII 123"), "ascii 123");
+    // Hangul syllables stay recomposed so "가" does not match inside "각", and kana voiced marks
+    // stay distinct so "か" does not match "が".
+    assert_eq!(TreeNode::fold("가"), "가");
+    assert!(!TreeNode::fold("각").contains(&TreeNode::fold("가")));
+    assert_eq!(TreeNode::fold("が"), "が");
+    assert_eq!(TreeNode::fold("ぱ"), "ぱ");
+    assert!(!TreeNode::fold("が").contains(&TreeNode::fold("か")));
+    assert!(!TreeNode::fold("ぱ").contains(&TreeNode::fold("は")));
 }
 
 #[test]
@@ -1957,7 +2013,7 @@ fn process_tools_show_progress_and_can_be_cancelled() {
     let p = crate::load(Package::from_dir(&dir).unwrap(), "test").unwrap();
     let job = crate::tools::Job {
         plugin: p.clone(),
-        input_renames: None,
+        input_losses: Vec::new(),
         name: "Work Forever".into(),
         request: json!({"abi": 1, "kind": "tool", "id": "w", "params": {}, "layers": {}, "lang": "en"}),
     };
@@ -1981,7 +2037,7 @@ fn process_tools_show_progress_and_can_be_cancelled() {
     // Progress shows while a tool runs, but isn't kept in its messages as log lines are.
     let job = crate::tools::Job {
         plugin: p,
-        input_renames: None,
+        input_losses: Vec::new(),
         name: "Make Points".into(),
         request: json!({"abi": 1, "kind": "tool", "id": "m", "params": {}, "layers": {}, "lang": "en"}),
     };
@@ -2542,6 +2598,14 @@ fn python_environment_preparations_wait_for_the_lock() {
     assert!(!prep.is_finished(), "it waits while the lock is held");
     let waiting = said.lock().unwrap().clone();
     assert_eq!(waiting, ["Waiting for another preparation of this environment to finish"]);
+
+    // Cancel ends the wait of one, and leaves the other's (#2008).
+    let stop = Arc::new(std::sync::atomic::AtomicBool::new(true));
+    let cancelled = std::thread::spawn(move || {
+        let _probe = rustgis_data::progress::also_stop_when(stop);
+        crate::pyenv::prepare("pyenv-wait", &mut |_| {})
+    });
+    assert_eq!(cancelled.join().unwrap().unwrap_err(), rustgis_data::DataError::Cancelled.to_string());
 
     // Meanwhile, "the other preparation" makes the environment, then lets go.
     let python = crate::pyenv::python_in(&env);
@@ -3273,7 +3337,7 @@ fn plugin_settings_are_for_commands_not_tools() {
     // The tool `t` sends its params to the host as a request (see `testing`).
     let job = |params: Value| crate::tools::Job {
         plugin: plugin.clone(),
-        input_renames: None,
+        input_losses: Vec::new(),
         name: "Remember".into(),
         request: json!({"abi": 1, "kind": "tool", "id": "t", "params": params, "layers": {}, "lang": "en"}),
     };
@@ -3546,7 +3610,7 @@ fn tool_layer_crs_gives_features_in_the_system_asked_for() {
     let got = utm(&request_text(&layer, &inputs, &params).unwrap());
     assert_eq!(got["crs"], json!({"type": "name", "properties": {"name": "EPSG:32637"}}));
     // The layer's own coordinates, as held, with no conversion there and back.
-    let own = inputs.own.features.geometry(0).unwrap().clone();
+    let own = inputs.own.features.geometry(0).unwrap().into_owned();
     let rustgis_data::Geometry::Point(p) = own else { panic!("{own:?}") };
     assert_eq!(got["features"][0]["geometry"]["coordinates"], json!([p.x, p.y]));
     assert!((p.x - 500_000.0).abs() < 1e-3, "{p:?}");
@@ -3662,4 +3726,18 @@ fn tool_layer_crs_hostile_manifests_are_refused() {
     for ok in ["layer", " MAP ", "EPSG:32637", "32637", "engineering"] {
         Manifest::parse(&crs_manifest("unit-crs-ok", Some(json!(ok)), None).to_string()).unwrap();
     }
+}
+
+/// A package file is read no further than a package may be large, whatever its size.
+#[test]
+fn a_package_file_that_is_too_large_is_refused() {
+    let dir = std::env::temp_dir().join(format!("rustgis-test-large-package-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("large.rgplugin");
+    std::fs::File::create(&path).unwrap().set_len(crate::package::MAX_PACKAGE as u64 + 1).unwrap();
+    assert!(crate::package::read_file(&path).unwrap_err().ends_with("large.rgplugin is larger than 64 MB"));
+    std::fs::write(&path, b"small").unwrap();
+    assert_eq!(crate::package::read_file(&path).unwrap(), b"small");
+    assert!(crate::package::read_file(&dir.join("none.rgplugin")).unwrap_err().contains("none.rgplugin: "));
+    std::fs::remove_dir_all(&dir).ok();
 }

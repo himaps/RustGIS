@@ -9,7 +9,7 @@
 //!    would be overwritten. And it reads now as the layer was read: rows that weren't edited are
 //!    written as the file holds them, not as an older read held them.
 //! 2. The file as it was read, written again the same way, holds what the file holds: the same
-//!    shapes (no Z or M values dropped, none left out), the same columns and the same values,
+//!    shapes (with their heights and measures, none left out), the same columns and the same values,
 //!    compared as the `.dbf` holds them, not as read: the column descriptors byte for byte, and
 //!    text cells too but for the padding after them (text a read trims, a code page's
 //!    characters); numbers by value (`003.50` is `3.5`, `-0` is `0`), logicals by meaning (`Y`,
@@ -30,11 +30,17 @@ use crate::io::DbfStyle;
 use crate::raster::Crs;
 use crate::sidecar::Sidecars;
 use crate::sync::{FileSync, Synced};
-use crate::{DataError, Dataset, FieldType, Geometry, Result, Value, ValueRef};
+use crate::{DataError, Dataset, FieldType, Geometry, GeometryType, Result, Value, ValueRef};
 use std::path::{Path, PathBuf};
 
+mod geoparquet;
 mod json;
-pub use json::geojson;
+#[cfg(test)]
+mod other_programs;
+#[cfg(test)]
+mod zm_tests;
+pub use geoparquet::{geoparquet, geoparquet_known};
+pub use json::{geojson, geojson_known};
 
 /// How far an edited shape may read back from where the layer has it, relative to the size of its
 /// coordinates, in a file in another system than longitude/latitude: the layer's shape is
@@ -154,6 +160,33 @@ fn read_part(p: &Path, size_error: fn(&str, u64) -> String) -> Result<Option<Vec
     Ok(Some(bytes))
 }
 
+/// Whether the file at `path` holds exactly `bytes`: a staged part checked against what was meant
+/// to be written, read a block at a time rather than whole, Cancel looked at between blocks.
+fn holds(path: &Path, bytes: &[u8]) -> Result<bool> {
+    use std::io::Read;
+    let mut file = std::fs::File::open(path)?;
+    let mut block = vec![0; 1 << 20];
+    let mut rest = bytes;
+    loop {
+        crate::progress::check()?;
+        let n = loop {
+            match file.read(&mut block) {
+                Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
+                read => break read?,
+            }
+        };
+        let Some(read) = block.get(..n) else { return Ok(false) };
+        if n == 0 {
+            return Ok(rest.is_empty());
+        }
+        let Some((expected, after)) = rest.split_at_checked(n) else { return Ok(false) };
+        if read != expected {
+            return Ok(false);
+        }
+        rest = after;
+    }
+}
+
 impl Original {
     /// Reads the parts of the Shapefile `files` found: its `.shp` and `.dbf` must be there; its
     /// `.shx`, `.prj` and `.cpg` may be.
@@ -163,7 +196,16 @@ impl Original {
         let missing = |ext: &str| refused(path, format!("its .{ext} isn't there"));
         let shp = read(path)?.ok_or_else(|| missing("shp"))?;
         let dbf = read(&files.path("dbf"))?.ok_or_else(|| missing("dbf"))?;
-        let shx = read(&files.path("shx"))?;
+        // Its `.shx` as every reader takes it. A reader reads past one it can't follow, pairing
+        // shapes and rows in file order, but publishing would write a new `.shx` over it: refused,
+        // before anything is written. A folder or a link there is refused before this is read.
+        let found = crate::sidecar::shx_kind(crate::sidecar::shx_entry(files))?;
+        if let crate::sidecar::ShxFound::File(at) = &found {
+            crate::io::check_size_with(at, crate::io::shapefile_too_large)?;
+        }
+        let shx = crate::io::shx_whole(found)?.map_err(|why| {
+            refused(path, format!("its .shx {why}, and publishing would write a new one over it; export the layer to a new Shapefile instead, or repair or delete the .shx"))
+        })?;
         let prj = read(&files.path("prj"))?;
         let cpg_path = files.path("cpg");
         let cpg = read(&cpg_path)?.map(|bytes| (cpg_path, bytes));
@@ -181,6 +223,8 @@ impl Original {
             name,
             crs,
             override_name,
+            // Compared, never kept: what it can't place isn't said, and its box isn't needed.
+            false,
         )
     }
 
@@ -197,15 +241,44 @@ impl Original {
 
 /// Writes `ds`, read whole from the Shapefile at `path` when it and its files were as `synced`
 /// records, back over that Shapefile: see the module's documentation for what it checks first
-/// and what it keeps. Its work grows with the file: it is hashed twice, read twice, written in
-/// memory twice and read back, the hashing and writing counting progress, and it stops once the
-/// run is cancelled (before the last part is placed, which puts the old file back). Reading the
-/// file into memory and back, and comparing the shapes, table and rows (one pass each, without
-/// a check), are steps that run to their end before Cancel is seen. Hashing the prepared bytes
-/// and writing/syncing each staged part likewise run as single steps. Retaining numeric cells
-/// adds four streaming geometry-serialization traversals (source and output for both proofs),
-/// checking Cancel between features; serializing one geometry runs to its end.
+/// and what it keeps. What the layer and the file's parts alone show will be refused (field
+/// names, shapes a read leaves out or a write changes in kind, a system a `.prj` can't describe)
+/// is refused before the file is written in memory. Its work grows with the file: it is hashed
+/// twice, read once, written in memory twice and read back, the hashing and writing counting
+/// progress, and it stops once the run is cancelled (before the last part is placed, which puts
+/// the old file back). Reading the file into memory and back, and comparing the rows (one pass,
+/// without a check), are steps that run to their end before Cancel is seen; comparing the shapes
+/// and the table, and the staged parts with the bytes meant, look at Cancel between shapes,
+/// records and blocks. Hashing the prepared bytes and writing/syncing each staged part run as
+/// single steps. Retaining numeric cells adds three streaming geometry-serialization traversals
+/// (the source once, and the output of both proofs), checking Cancel between features;
+/// serializing one geometry runs to its end. It holds the file's parts, the file as read and one
+/// of its two writes at a time; each is let go once its check passes.
 pub fn shapefile(ds: &Dataset, path: &Path, synced: &Synced) -> Result<Published> {
+    shapefile_with(ds, path, synced, None)
+}
+
+/// [`shapefile`], of the layer `known` holds, given its digests made before
+/// ([`crate::sync::Known`]): when the file reads back as the layer is, to the bit, they are the
+/// rows read back's too, which aren't hashed again.
+pub fn shapefile_known(known: &crate::sync::Known<'_>, path: &Path, synced: &Synced) -> Result<Published> {
+    shapefile_with(known.layer(), path, synced, Some(known))
+}
+
+/// Whether any feature of `ds` has a height, looking at Cancel as it goes ([`crate::sync::Pace`]).
+fn any_height(ds: &Dataset) -> Result<bool> {
+    let mut pace = crate::sync::Pace::default();
+    for row in ds.features.rows() {
+        pace.row(row)?;
+        if crate::has_height(row) {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+/// [`shapefile`], with any digests of `ds` made before: `known`, of `ds` itself.
+fn shapefile_with(ds: &Dataset, path: &Path, synced: &Synced, known: Option<&crate::sync::Known<'_>>) -> Result<Published> {
     let _lock = source_lock(path)?;
     // Its parts, found once: each is read from and written back to the name it has.
     let files = Sidecars::shapefile(path);
@@ -239,6 +312,10 @@ pub fn shapefile(ds: &Dataset, path: &Path, synced: &Synced) -> Result<Published
         Err(refused(path, format!("{} changed {when}, and writing the layer would overwrite that", changed.join(", "))))
     };
     unchanged(&files, "since the layer was read")?;
+    // What the layer alone says will be refused, said before the file is read.
+    if let Some(note) = crate::io::shapefile_names_note(&ds.fields, &name_of(path)) {
+        return Err(refused(path, note.text));
+    }
     // A `.prj` a record from an older RustGIS couldn't speak for.
     let unverified_prj: Vec<String> =
         synced.files.unverified_among(&now).into_iter().filter(|n| n.to_ascii_lowercase().ends_with(".prj")).collect();
@@ -246,7 +323,7 @@ pub fn shapefile(ds: &Dataset, path: &Path, synced: &Synced) -> Result<Published
     let crs = ds.crs.filter(|c| *c != Crs::LonLat);
     let written_crs = crs.unwrap_or(Crs::LonLat);
     let mut notes = crate::loss::Notes::default();
-    let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    let name = name_of(path);
 
     let Some(table) = crate::dbf::raw_table(&original.dbf) else {
         return Err(refused(path, "its .dbf's header doesn't describe its records"));
@@ -268,6 +345,40 @@ pub fn shapefile(ds: &Dataset, path: &Path, synced: &Synced) -> Result<Published
     // would be written in UTF-8 under the file's language driver.
     if let Some(note) = encoding_notes.first() {
         return Err(refused(path, format!("{}, so its text can't be written in its own code page", note.as_str())));
+    }
+    // The layer in another system than the file's needs a `.prj` of its own.
+    let new_prj = if Some(written_crs) == original.crs() || (ds.crs.is_none() && original.crs().is_none()) {
+        None
+    } else {
+        match crs {
+            None => Some(crate::io::WGS84_PRJ.to_string()),
+            Some(c) => match crate::raster::wkt::to_wkt(c) {
+                Some(prj) => Some(prj),
+                None => return Err(refused(path, format!("the layer is in {}, which a .prj can't describe", written_crs.label()))),
+            },
+        }
+    };
+    // The heights would stay and the file no longer say what they are in, nor anything else.
+    let names_vertical = |prj: &str| crate::raster::wkt::vertical_note(prj).is_some();
+    if new_prj.as_deref().is_some_and(|prj| !names_vertical(prj)) && original.prj_text().is_some_and(names_vertical) && any_height(ds)? {
+        return Err(refused(
+            path,
+            format!(
+                "its .prj names the vertical system of its heights, and the one written for the layer, in {}, wouldn't; export a copy instead",
+                written_crs.label()
+            ),
+        ));
+    }
+    // The shapes a read leaves out, which the file's `.shp` alone shows.
+    let kinds = match shape_kinds(&original.shp)? {
+        Ok(kinds) => kinds,
+        Err(e) => return Err(refused(path, format!("written again, its shapes wouldn't be the same: its shapes couldn't be read ({e})"))),
+    };
+    if let Some(why) = unkept_shapes(&kinds) {
+        return Err(refused(path, format!("written again, its shapes wouldn't be the same: {why}")));
+    }
+    if let Some(why) = left_out_refusal(ds) {
+        return Err(refused(path, why));
     }
     let style = DbfStyle { encoding, ldid, columns: table.columns.clone() };
 
@@ -295,26 +406,32 @@ pub fn shapefile(ds: &Dataset, path: &Path, synced: &Synced) -> Result<Published
             return Err(refused(path, why));
         }
     }
-    let raw = match crs {
-        Some(_) => Some(original.read_as(&name, Some(Crs::LonLat), ds.dbf_encoding.as_deref())?.0),
-        None => None,
-    };
+    // The reader keeps each shape as the file holds it, in the file's own coordinates, whatever
+    // system it's read in: the file as read is the file as held too, and one read serves both.
+    let as_held = crs.map(|_| &as_read);
+    // What a written shape of the file as read would be, seen without writing it.
+    if let Some(why) = kinds_refusal(&kinds, &as_read)? {
+        return Err(refused(path, format!("written again, its shapes wouldn't be the same: {why}")));
+    }
+    let kind_was = kinds.first().copied();
+    drop(kinds);
+    // Each source shape's key, found once for both writes.
+    let source_shapes = SourceShapes::of(&as_read, &table)?;
     fn part_slice<'a>(parts: &'a [(&str, Vec<u8>)], ext: &str) -> &'a [u8] {
         parts.iter().find(|(e, _)| *e == ext).map(|(_, b)| b.as_slice()).unwrap_or(&[])
     }
 
     // 2. The file as read, written again, is the file.
     {
-        let as_held = raw.as_ref().map(|raw| (&as_read, raw));
         crate::progress::begin(as_read.features.len());
         let file_read = in_file(&as_read, crs, as_held)?;
-        let (mut again, _, _) = crate::io::shapefile_parts_styled(&file_read, written_crs, Some(&style))?;
-        retain_source_numbers(&mut again, &table, raw.as_ref().unwrap_or(&as_read), &file_read)?;
+        let mut again = written_in_memory(&file_read, written_crs, &style, path)?.parts;
+        retain_source_numbers(&mut again, &table, &source_shapes, &file_read)?;
         drop(file_read);
-        if let Some(why) = same_shapes(&original.shp, part_slice(&again, "shp"), 0.0) {
+        if let Some(why) = same_shapes(&original.shp, part_slice(&again, "shp"), 0.0)? {
             return Err(refused(path, format!("written again, its shapes wouldn't be the same: {why}")));
         }
-        if let Some(why) = same_table(&table, part_slice(&again, "dbf")) {
+        if let Some(why) = same_table(&table, part_slice(&again, "dbf"))? {
             return Err(refused(path, format!("written again, its table wouldn't be the same: {why}")));
         }
     }
@@ -322,27 +439,20 @@ pub fn shapefile(ds: &Dataset, path: &Path, synced: &Synced) -> Result<Published
     original.shp = Vec::new();
     original.shx = None;
 
-    // 3. The layer, written, reads back as the layer.
-    if let Some(note) = crate::io::shapefile_names_note(&ds.fields, &name) {
-        return Err(refused(path, note.text));
-    }
-    let (mut parts, widened) = {
-        let as_held = raw.as_ref().map(|raw| (&as_read, raw));
+    // 3. The layer, written, reads back as the layer. (Its names were checked first of all.)
+    let (mut parts, widened, zm_notes) = {
         crate::progress::begin(ds.features.len());
         let file_layer = in_file(ds, crs, as_held)?;
-        let (mut parts, left_out, widened) = crate::io::shapefile_parts_styled(&file_layer, written_crs, Some(&style))?;
+        let crate::io::StyledParts { mut parts, left_out, widened, zm_notes } = written_in_memory(&file_layer, written_crs, &style, path)?;
         if left_out > 0 {
-            return Err(refused(
-                path,
-                format!("{left_out} of the layer's features have no shape a Shapefile of its kind holds (none, or one of another kind)"),
-            ));
+            return Err(refused(path, left_out_text(left_out)));
         }
-        retain_source_numbers(&mut parts, &table, raw.as_ref().unwrap_or(&as_read), &file_layer)?;
-        (parts, widened)
+        retain_source_numbers(&mut parts, &table, &source_shapes, &file_layer)?;
+        (parts, widened, zm_notes)
     };
-    // Release the original `.dbf` and read datasets before allocating the read-back dataset.
+    // Release the original `.dbf`, the file as read and its keys before reading back.
+    drop(source_shapes);
     original.dbf = Vec::new();
-    drop(raw);
     drop(as_read);
     // The `.cpg` as the file had it, unless the layer was read with an encoding given for it: the
     // `.dbf` is written in that one, so the `.cpg` names it (one is added if the file had none),
@@ -365,6 +475,9 @@ pub fn shapefile(ds: &Dataset, path: &Path, synced: &Synced) -> Result<Published
         &name,
         crs,
         ds.dbf_encoding.as_deref(),
+        // Its report is thrown away, and should the layer take these rows, it finds their box
+        // in longitude/latitude when first asked, as for rows without one kept.
+        false,
     )?;
     // Compared as they are when the layer holds its coordinates in the system the file is read
     // back in (its own): written unconverted, they read back exactly. Otherwise both in
@@ -388,6 +501,12 @@ pub fn shapefile(ds: &Dataset, path: &Path, synced: &Synced) -> Result<Published
 
     if projected && let Some(note) = projection_note(&layer, &back)? {
         notes.push(format!("{}: {note}", path.display()));
+    }
+    notes.extend(zm_notes);
+    // The file's one kind of shape follows the layer's heights and measures.
+    let kind_now = written_kind(ds)?;
+    if let Some(was) = kind_was.filter(|was| *was != kind_now) {
+        notes.push(format!("{}: its shapes are now {kind_now}, as the layer's are, and were {was}", path.display()));
     }
 
     // The file's columns no field of the layer has now (deleted or renamed): left out, and said.
@@ -437,37 +556,35 @@ pub fn shapefile(ds: &Dataset, path: &Path, synced: &Synced) -> Result<Published
 
     // The `.prj` and `.cpg` as the file had them, unless the layer is in another system.
     parts.retain(|(e, _)| !matches!(*e, "prj" | "cpg"));
-    if Some(written_crs) == original.crs() || (ds.crs.is_none() && original.crs().is_none()) {
-        if let Some(prj) = &original.prj {
-            parts.push(("prj", prj.clone()));
+    match new_prj {
+        None => {
+            if let Some(prj) = &original.prj {
+                parts.push(("prj", prj.clone()));
+            }
         }
-    } else {
-        let Some(prj) = (match crs {
-            None => Some(crate::io::WGS84_PRJ.to_string()),
-            Some(c) => crate::raster::wkt::to_wkt(c),
-        }) else {
-            return Err(refused(path, format!("the layer is in {}, which a .prj can't describe", written_crs.label())));
-        };
-        notes.push(format!("{}: its .prj now says {}, the system the layer is in", path.display(), written_crs.label()));
-        // The old one's vertical system goes with it.
-        let vertical = original.prj_text().and_then(crate::raster::wkt::vertical_note);
-        notes.extend(vertical.map(|n| n.prefixed(&format!("{}: its old .prj is replaced", path.display()))));
-        parts.push(("prj", prj.into_bytes()));
+        Some(prj) => {
+            notes.push(format!("{}: its .prj now says {}, the system the layer is in", path.display(), written_crs.label()));
+            // The old one's vertical system goes with it.
+            let vertical = original.prj_text().and_then(crate::raster::wkt::vertical_note);
+            notes.extend(vertical.map(|n| n.prefixed(&format!("{}: its old .prj is replaced", path.display()))));
+            parts.push(("prj", prj.into_bytes()));
+        }
     }
     let mut targets: Vec<(PathBuf, Vec<u8>)> = parts.into_iter().map(|(e, bytes)| (files.path(e), bytes)).collect();
     if let Some((at, bytes)) = &cpg {
         targets.push((at.clone(), bytes.clone()));
     }
-    let (rows, native) = crate::sync::digests(&read_back)?;
     // The record of the files as they will be, made before any is placed: once they are, the
-    // publish has happened, whatever comes after.
-    let record = FileSync::of_written_among(&now, &targets)?;
+    // publish has happened, whatever comes after. Hashed while the rows read back are, unless
+    // they are the layer's, to the bit.
+    let same = known.and_then(|k| k.of_same(&read_back));
+    let ((rows, native), record) = crate::sync::digests_and_record(&read_back, same, || FileSync::of_written_among(&now, &targets))?;
 
     // Written beside the old parts, checked, and placed.
     let staged = crate::io::stage_shapefile(&targets)?;
     let checked = (|| -> Result<Sidecars> {
         for ((tmp, _), (_, bytes)) in staged.iter().zip(&targets) {
-            if std::fs::read(tmp)? != *bytes {
+            if !holds(tmp, bytes)? {
                 return Err(refused(path, format!("{} didn't read back as written", tmp.display())));
             }
         }
@@ -540,43 +657,44 @@ pub fn shapefile(ds: &Dataset, path: &Path, synced: &Synced) -> Result<Published
     Ok(Published { files: record, read: read_back, rows, native, features: ds.features.len(), notes })
 }
 
+#[cfg(test)]
+thread_local! {
+    /// How many times this thread's publishes wrote a layer in memory, for a test to see a
+    /// refusal come before that work.
+    static WRITTEN: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// `ds` written as the parts of the Shapefile `path` in memory, in the file's `style`
+/// ([`crate::io::shapefile_parts_styled`]).
+fn written_in_memory(ds: &Dataset, crs: Crs, style: &DbfStyle, path: &Path) -> Result<crate::io::StyledParts> {
+    #[cfg(test)]
+    WRITTEN.with(|n| n.set(n.get() + 1));
+    crate::io::shapefile_parts_styled(ds, crs, style, &path.display().to_string())
+}
+
 /// `ds` in the file's coordinate system `crs` (`None`: longitude/latitude), from the system it
-/// holds its coordinates in ([`Dataset::coord_crs`]). Given the file as read and in its own
-/// coordinates (`as_held`, the same rows), a feature of a layer held in longitude/latitude whose
-/// shape is the one read takes the file's coordinates as they are; any other is projected. A native
-/// shape the read left without geometry is refused: missing geometry cannot identify its source
-/// shape.
-fn in_file<'a>(ds: &'a Dataset, crs: Option<Crs>, as_held: Option<(&Dataset, &Dataset)>) -> Result<std::borrow::Cow<'a, Dataset>> {
-    // A native shape the read left without geometry (a coordinate that isn't a number; one with
-    // no place in longitude/latitude is kept, #2032 C2f-4b) can't be told apart from a feature
-    // without one, whatever system the layer holds its coordinates in.
-    if let Some((read, raw)) = as_held {
-        for (i, (f, r)) in read.features.rows().zip(raw.features.rows()).enumerate() {
-            crate::progress::check()?;
-            if f.geometry().is_none() && r.geometry().is_some() {
-                return Err(DataError::Format(format!(
-                    "source shape {} was read without its geometry (a coordinate that isn't a number), so its native geometry can't be matched safely; add the file again; nothing was written",
-                    i + 1
-                )));
-            }
-        }
-    }
+/// holds its coordinates in ([`Dataset::coord_crs`]). Given the file as read (`as_held`, which
+/// holds each shape in the file's own coordinates), a feature of a layer held in
+/// longitude/latitude whose shape is the one read takes the file's coordinates as they are; any
+/// other is projected.
+fn in_file<'a>(ds: &'a Dataset, crs: Option<Crs>, as_held: Option<&Dataset>) -> Result<std::borrow::Cow<'a, Dataset>> {
     // From the system the layer holds its coordinates in: as they are when that is the file's.
     let (c, from) = (crs.unwrap_or(Crs::LonLat), ds.coord_crs());
     if c == from {
         return Ok(std::borrow::Cow::Borrowed(ds));
     }
-    let t = from.to(c).map_err(DataError::Format)?;
+    let t = ds.conversion_to(c).map_err(DataError::Format)?;
+    let heights = ds.heights_to(c);
     // The file as read is matched by its longitude/latitude: only a layer held in them is.
     let as_held = as_held.filter(|_| from == Crs::LonLat);
     // The file as read, in longitude/latitude as the layer reads it (converted from the file's
     // own system by the conversion that gave the layer its copy).
     let read_in_lonlat = match as_held {
-        Some((read, _)) => Some(read.in_lonlat().map_err(DataError::of_conversion)?),
+        Some(read) => Some(read.in_lonlat().map_err(DataError::of_conversion)?),
         None => None,
     };
     let (read, raw): (Vec<crate::RowRef<'_>>, Vec<crate::RowRef<'_>>) = match (&read_in_lonlat, as_held) {
-        (Some(read), Some((_, raw))) => (read.features.rows().collect(), raw.features.rows().collect()),
+        (Some(read), Some(raw)) => (read.features.rows().collect(), raw.features.rows().collect()),
         _ => (Vec::new(), Vec::new()),
     };
     // File reads number rows anew; persistent layer ids can have gaps after a deletion.
@@ -594,7 +712,7 @@ fn in_file<'a>(ds: &'a Dataset, crs: Option<Crs>, as_held: Option<(&Dataset, &Da
     let mut at: std::collections::HashMap<u64, RowBucket> = std::collections::HashMap::with_capacity(read.len());
     for (i, f) in read.iter().enumerate() {
         crate::progress::check()?;
-        let hash = number_geometry_key(f.geometry())?;
+        let hash = number_geometry_key(f.geometry().as_deref());
         match at.entry(hash) {
             std::collections::hash_map::Entry::Vacant(slot) => {
                 slot.insert(RowBucket::One { first: i, ambiguous: false });
@@ -624,7 +742,7 @@ fn in_file<'a>(ds: &'a Dataset, crs: Option<Crs>, as_held: Option<(&Dataset, &Da
     for f in ds.features.rows() {
         // A shape taken as the file holds it is quick, but a layer of many is not.
         crate::progress::check()?;
-        let hash = number_geometry_key(f.geometry())?;
+        let hash = number_geometry_key(f.geometry().as_deref());
         let matched = at.get(&hash).and_then(|bucket| match bucket {
             RowBucket::One { first, ambiguous } => {
                 read.get(*first).is_some_and(|r| r.geometry() == f.geometry()).then_some((*first, *ambiguous))
@@ -639,7 +757,17 @@ fn in_file<'a>(ds: &'a Dataset, crs: Option<Crs>, as_held: Option<(&Dataset, &Da
         let held = matched.and_then(|(i, _)| raw.get(i));
         let mut row = f.to_feature();
         match held {
-            Some(h) => row.geometry = h.geometry().cloned(),
+            Some(h) => {
+                // Its heights are the layer's, given above the ellipsoid of the file's datum where they
+                // are above one.
+                if let Some(g) = f.geometry() {
+                    let refused = |e| DataError::Format(format!("feature {}: {e}", f.id()));
+                    if let Some(zm) = heights.of(&g, f.zm().as_deref()).map_err(refused)? {
+                        row.zm = Some(Box::new(zm));
+                    }
+                }
+                row.geometry = h.geometry().map(std::borrow::Cow::into_owned);
+            }
             // Looks at Cancel without counting: the write that follows counts the features.
             None => crate::io::project_each(std::slice::from_mut(&mut row), &t, false)?,
         }
@@ -651,23 +779,69 @@ fn in_file<'a>(ds: &'a Dataset, crs: Option<Crs>, as_held: Option<(&Dataset, &Da
     Ok(std::borrow::Cow::Owned(out))
 }
 
-/// A bounded geometry key without retaining a second serialized copy of source coordinates.
-/// Hash collisions and duplicate geometry keys are treated as ambiguous, never as a match.
-fn number_geometry_key(geometry: Option<&Geometry>) -> Result<u64> {
+/// A bounded geometry key without retaining a second copy of source coordinates: its kind, how
+/// its parts nest and each coordinate's bits, hashed as they are. Two equal shapes (`==`, for
+/// which 0 and -0 are the same number) share a key unless a coordinate is 0 in one and -0 in the
+/// other, which then isn't taken for a match. Hash collisions and duplicate geometry keys are
+/// treated as ambiguous, never as a match.
+fn number_geometry_key(geometry: Option<&Geometry>) -> u64 {
     use std::hash::Hasher;
-    struct Key(std::collections::hash_map::DefaultHasher);
-    impl std::io::Write for Key {
-        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
-            self.0.write(bytes);
-            Ok(bytes.len())
-        }
-        fn flush(&mut self) -> std::io::Result<()> {
-            Ok(())
+    fn coords(h: &mut impl Hasher, cs: &[crate::Coord]) {
+        h.write_usize(cs.len());
+        for c in cs {
+            h.write_u64(c.x.to_bits());
+            h.write_u64(c.y.to_bits());
         }
     }
-    let mut key = Key(std::collections::hash_map::DefaultHasher::new());
-    serde_json::to_writer(&mut key, &geometry).map_err(|e| DataError::Format(e.to_string()))?;
-    Ok(key.0.finish())
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    match geometry {
+        None => h.write_u8(0),
+        Some(Geometry::Point(c)) => {
+            h.write_u8(1);
+            coords(&mut h, std::slice::from_ref(c));
+        }
+        Some(Geometry::MultiPoint(cs)) => {
+            h.write_u8(2);
+            coords(&mut h, cs);
+        }
+        Some(Geometry::Line(parts)) => {
+            h.write_u8(3);
+            h.write_usize(parts.len());
+            parts.iter().for_each(|p| coords(&mut h, p));
+        }
+        Some(Geometry::Polygon(polygons)) => {
+            h.write_u8(4);
+            h.write_usize(polygons.len());
+            for rings in polygons {
+                h.write_usize(rings.len());
+                rings.iter().for_each(|r| coords(&mut h, r));
+            }
+        }
+    }
+    h.finish()
+}
+
+/// Each source shape's key ([`number_geometry_key`]) and the record holding it: `None` when
+/// several records hold the shape. Found once for both writes that keep the file's numbers.
+/// Empty, keeping nothing, when the file as read has another count of rows than its table.
+struct SourceShapes<'d> {
+    source: &'d Dataset,
+    by_shape: std::collections::HashMap<u64, Option<usize>>,
+}
+
+impl<'d> SourceShapes<'d> {
+    /// The keys of `source`'s shapes, the file as read from `table`. Looks at Cancel between rows.
+    fn of(source: &'d Dataset, table: &RawTable<'_>) -> Result<Self> {
+        let mut by_shape = std::collections::HashMap::new();
+        if source.features.len() == table.len() {
+            by_shape.reserve(source.features.len());
+            for (i, row) in source.features.rows().enumerate() {
+                crate::progress::check()?;
+                by_shape.entry(number_geometry_key(row.geometry().as_deref())).and_modify(|entry| *entry = None).or_insert(Some(i));
+            }
+        }
+        Ok(SourceShapes { source, by_shape })
+    }
 }
 
 /// Restores a source number's bytes only for an unchanged, exactly representable decimal in
@@ -677,14 +851,20 @@ fn number_geometry_key(geometry: Option<&Geometry>) -> Result<u64> {
 /// the existing loss refusal. Matching by geometry survives reordered, deleted and renumbered
 /// rows, and a shape several records share falls back to the record at the same place; it
 /// retains one small key per source row, not another geometry or attribute copy.
-fn retain_source_numbers(parts: &mut [(&str, Vec<u8>)], original: &RawTable<'_>, source: &Dataset, written: &Dataset) -> Result<()> {
-    if source.features.len() != original.records.len() {
+fn retain_source_numbers(
+    parts: &mut [(&str, Vec<u8>)],
+    original: &RawTable<'_>,
+    shapes: &SourceShapes<'_>,
+    written: &Dataset,
+) -> Result<()> {
+    let SourceShapes { source, by_shape } = shapes;
+    if source.features.len() != original.len() {
         return Ok(());
     }
     let Some((_, bytes)) = parts.iter_mut().find(|(ext, _)| *ext == "dbf") else { return Ok(()) };
     let columns = {
         let Some(table) = crate::dbf::raw_table(bytes) else { return Ok(()) };
-        if table.records.len() != written.features.len() {
+        if table.len() != written.features.len() {
             return Ok(());
         }
         table.columns
@@ -694,21 +874,16 @@ fn retain_source_numbers(parts: &mut [(&str, Vec<u8>)], original: &RawTable<'_>,
     // Each numeric column's place in the original table, found once rather than for every row.
     let source_of: Vec<Option<usize>> =
         columns.iter().map(|c| if matches!(c.ty, b'N' | b'F') { original.columns.iter().position(|old| old == c) } else { None }).collect();
-    let mut by_shape = std::collections::HashMap::<u64, Option<usize>>::new();
-    for (i, row) in source.features.rows().enumerate() {
-        crate::progress::check()?;
-        by_shape.entry(number_geometry_key(row.geometry())?).and_modify(|entry| *entry = None).or_insert(Some(i));
-    }
     for (row_index, row) in written.features.rows().enumerate() {
         crate::progress::check()?;
         // A shape several records hold (stacked parcels) is matched to the record at the same place.
-        let index = match by_shape.get(&number_geometry_key(row.geometry())?) {
+        let index = match by_shape.get(&number_geometry_key(row.geometry().as_deref())) {
             Some(Some(index)) => *index,
             Some(None) => row_index,
             None => continue,
         };
         let Some(before) = source.features.row(index).filter(|before| before.geometry() == row.geometry()) else { continue };
-        let Some(record) = original.records.get(index) else { continue };
+        let Some(record) = original.record(index) else { continue };
         let mut offset = 1usize;
         for (column_index, column) in columns.iter().enumerate() {
             let start = header.checked_add(row_index.saturating_mul(stride)).and_then(|v| v.checked_add(offset));
@@ -761,28 +936,69 @@ fn shown(bytes: &[u8]) -> String {
     format!("'{}'", crate::io::dbf_notice_name(&String::from_utf8_lossy(bytes)))
 }
 
-/// A shape as the file holds it: its kind, and its coordinates part by part.
-fn shape_parts(shape: &shapefile::Shape) -> (&'static str, Vec<Vec<(f64, f64)>>) {
+/// A shape's kind as a notice names it.
+fn shape_kind(shape: &shapefile::Shape) -> &'static str {
     use shapefile::Shape;
-    let xy = |ps: &[shapefile::Point]| ps.iter().map(|p| (p.x, p.y)).collect::<Vec<_>>();
-    let xym = |ps: &[shapefile::PointM]| ps.iter().map(|p| (p.x, p.y)).collect::<Vec<_>>();
-    let xyz = |ps: &[shapefile::PointZ]| ps.iter().map(|p| (p.x, p.y)).collect::<Vec<_>>();
     match shape {
-        Shape::NullShape => ("no shape", Vec::new()),
-        Shape::Point(p) => ("Point", vec![vec![(p.x, p.y)]]),
-        Shape::PointM(p) => ("PointM", vec![vec![(p.x, p.y)]]),
-        Shape::PointZ(p) => ("PointZ", vec![vec![(p.x, p.y)]]),
-        Shape::Multipoint(m) => ("Multipoint", vec![xy(m.points())]),
-        Shape::MultipointM(m) => ("MultipointM", vec![xym(m.points())]),
-        Shape::MultipointZ(m) => ("MultipointZ", vec![xyz(m.points())]),
-        Shape::Polyline(l) => ("Polyline", l.parts().iter().map(|p| xy(p)).collect()),
-        Shape::PolylineM(l) => ("PolylineM", l.parts().iter().map(|p| xym(p)).collect()),
-        Shape::PolylineZ(l) => ("PolylineZ", l.parts().iter().map(|p| xyz(p)).collect()),
-        Shape::Polygon(p) => ("Polygon", p.rings().iter().map(|r| xy(r.points())).collect()),
-        Shape::PolygonM(p) => ("PolygonM", p.rings().iter().map(|r| xym(r.points())).collect()),
-        Shape::PolygonZ(p) => ("PolygonZ", p.rings().iter().map(|r| xyz(r.points())).collect()),
-        Shape::Multipatch(_) => ("Multipatch", Vec::new()),
+        Shape::NullShape => "no shape",
+        Shape::Point(_) => "Point",
+        Shape::PointM(_) => "PointM",
+        Shape::PointZ(_) => "PointZ",
+        Shape::Multipoint(_) => "Multipoint",
+        Shape::MultipointM(_) => "MultipointM",
+        Shape::MultipointZ(_) => "MultipointZ",
+        Shape::Polyline(_) => "Polyline",
+        Shape::PolylineM(_) => "PolylineM",
+        Shape::PolylineZ(_) => "PolylineZ",
+        Shape::Polygon(_) => "Polygon",
+        Shape::PolygonM(_) => "PolygonM",
+        Shape::PolygonZ(_) => "PolygonZ",
+        Shape::Multipatch(_) => "Multipatch",
     }
+}
+
+/// A vertex to compare: its place, its height and its measure, NaN for one it doesn't have.
+#[derive(Clone, Copy, Debug)]
+struct Vertex {
+    x: f64,
+    y: f64,
+    z: f64,
+    m: f64,
+}
+
+impl Vertex {
+    /// One a Shapefile holds: any number below -1e38 is no value there.
+    fn held(x: f64, y: f64, z: f64, m: f64) -> Self {
+        let known = |v: f64| if v < -1e38 { f64::NAN } else { v };
+        Self { x, y, z: known(z), m: known(m) }
+    }
+}
+
+/// A shape as the file holds it: its kind, and its vertices part by part.
+fn shape_parts(shape: &shapefile::Shape) -> (&'static str, Vec<Vec<Vertex>>) {
+    use shapefile::Shape;
+    let of = |p: &shapefile::Point| Vertex::held(p.x, p.y, f64::NAN, f64::NAN);
+    let of_m = |p: &shapefile::PointM| Vertex::held(p.x, p.y, f64::NAN, p.m);
+    let of_z = |p: &shapefile::PointZ| Vertex::held(p.x, p.y, p.z, p.m);
+    let xy = |ps: &[shapefile::Point]| ps.iter().map(of).collect::<Vec<_>>();
+    let xym = |ps: &[shapefile::PointM]| ps.iter().map(of_m).collect::<Vec<_>>();
+    let xyz = |ps: &[shapefile::PointZ]| ps.iter().map(of_z).collect::<Vec<_>>();
+    let parts = match shape {
+        Shape::NullShape | Shape::Multipatch(_) => Vec::new(),
+        Shape::Point(p) => vec![vec![of(p)]],
+        Shape::PointM(p) => vec![vec![of_m(p)]],
+        Shape::PointZ(p) => vec![vec![of_z(p)]],
+        Shape::Multipoint(m) => vec![xy(m.points())],
+        Shape::MultipointM(m) => vec![xym(m.points())],
+        Shape::MultipointZ(m) => vec![xyz(m.points())],
+        Shape::Polyline(l) => l.parts().iter().map(|p| xy(p)).collect(),
+        Shape::PolylineM(l) => l.parts().iter().map(|p| xym(p)).collect(),
+        Shape::PolylineZ(l) => l.parts().iter().map(|p| xyz(p)).collect(),
+        Shape::Polygon(p) => p.rings().iter().map(|r| xy(r.points())).collect(),
+        Shape::PolygonM(p) => p.rings().iter().map(|r| xym(r.points())).collect(),
+        Shape::PolygonZ(p) => p.rings().iter().map(|r| xyz(r.points())).collect(),
+    };
+    (shape_kind(shape), parts)
 }
 
 /// Whether `a` and `b` are within `tolerance` of each other, relative to their size.
@@ -790,98 +1006,254 @@ fn near(a: f64, b: f64, tolerance: f64) -> bool {
     a == b || (a - b).abs() <= tolerance * a.abs().max(b.abs()).max(1.0)
 }
 
-/// Whether two lists of parts hold the same coordinates, within `tolerance`.
-fn same_coords(a: &[Vec<(f64, f64)>], b: &[Vec<(f64, f64)>], tolerance: f64) -> bool {
-    a.len() == b.len()
-        && a.iter()
-            .zip(b)
-            .all(|(p, q)| p.len() == q.len() && p.iter().zip(q).all(|(s, t)| near(s.0, t.0, tolerance) && near(s.1, t.1, tolerance)))
+/// Whether two lists of parts hold the same coordinates within `tolerance`, and the same heights
+/// and measures, which no projection changes, exactly.
+fn same_coords(a: &[Vec<Vertex>], b: &[Vec<Vertex>], tolerance: f64) -> bool {
+    let same = |a: f64, b: f64| a == b || a.is_nan() && b.is_nan();
+    let vertex = |(s, t): (&Vertex, &Vertex)| near(s.x, t.x, tolerance) && near(s.y, t.y, tolerance) && same(s.z, t.z) && same(s.m, t.m);
+    a.len() == b.len() && a.iter().zip(b).all(|(p, q)| p.len() == q.len() && p.iter().zip(q).all(vertex))
+}
+
+/// A `.shp` file's bytes to read its shapes from in order, as [`same_shapes`] does: with its
+/// header's length made the file's when it's stale, without copying the rest of the file.
+enum ShpBytes<'a> {
+    Patched { header: [u8; 100], tail: &'a [u8], pos: usize },
+    Plain(std::io::Cursor<&'a [u8]>),
+}
+
+impl<'a> ShpBytes<'a> {
+    fn of(bytes: &'a [u8]) -> Self {
+        if let (Some(mut header), Some(tail)) = (bytes.get(..100).and_then(|h| <[u8; 100]>::try_from(h).ok()), bytes.get(100..))
+            && crate::io::patch_shp_header_length(&mut header, bytes.len())
+        {
+            return ShpBytes::Patched { header, tail, pos: 0 };
+        }
+        ShpBytes::Plain(std::io::Cursor::new(bytes))
+    }
+
+    /// Its shapes, read in order.
+    fn reader(bytes: &'a [u8]) -> std::result::Result<shapefile::ShapeReader<Self>, String> {
+        shapefile::ShapeReader::new(Self::of(bytes)).map_err(|e| e.to_string())
+    }
+}
+
+impl std::io::Read for ShpBytes<'_> {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        let (header, tail, pos) = match self {
+            ShpBytes::Plain(cursor) => return cursor.read(buf),
+            ShpBytes::Patched { header, tail, pos } => (header, tail, pos),
+        };
+        let src = if let Some(rest) = header.get(*pos..)
+            && !rest.is_empty()
+        {
+            rest
+        } else {
+            let tail_pos = pos.saturating_sub(header.len());
+            tail.get(tail_pos..).unwrap_or(&[])
+        };
+        let n = src.len().min(buf.len());
+        if let (Some(dst), Some(slice)) = (buf.get_mut(..n), src.get(..n)) {
+            dst.copy_from_slice(slice);
+        }
+        *pos = pos.saturating_add(n);
+        Ok(n)
+    }
+}
+
+impl std::io::Seek for ShpBytes<'_> {
+    fn seek(&mut self, from: std::io::SeekFrom) -> std::io::Result<u64> {
+        let (header, tail, pos) = match self {
+            ShpBytes::Plain(cursor) => return cursor.seek(from),
+            ShpBytes::Patched { header, tail, pos } => (header, tail, pos),
+        };
+        let len = header.len().saturating_add(tail.len());
+        let target: i128 = match from {
+            std::io::SeekFrom::Start(n) => i128::from(n),
+            std::io::SeekFrom::Current(d) => i128::try_from(*pos).unwrap_or(i128::MAX) + i128::from(d),
+            std::io::SeekFrom::End(d) => i128::try_from(len).unwrap_or(i128::MAX) + i128::from(d),
+        };
+        if target < 0 {
+            return Err(std::io::Error::new(std::io::ErrorKind::InvalidInput, "invalid seek to a negative position"));
+        }
+        *pos = usize::try_from(target).unwrap_or(usize::MAX);
+        Ok(u64::try_from(target).unwrap_or(u64::MAX))
+    }
+}
+
+/// The kind of each shape of `.shp` file `shp`, read in order as [`same_shapes`] reads them, or
+/// why they couldn't be read. Looks at Cancel between shapes.
+fn shape_kinds(shp: &[u8]) -> Result<std::result::Result<Vec<&'static str>, String>> {
+    let mut reader = match ShpBytes::reader(shp) {
+        Ok(reader) => reader,
+        Err(e) => return Ok(Err(e)),
+    };
+    let mut kinds = Vec::new();
+    for shape in reader.iter_shapes() {
+        crate::progress::check()?;
+        match shape {
+            Ok(shape) => kinds.push(shape_kind(&shape)),
+            Err(e) => return Ok(Err(e.to_string())),
+        }
+    }
+    Ok(Ok(kinds))
+}
+
+/// The shapes a read leaves out, by the `kinds` of a file's shapes ([`shape_kinds`]): each kind
+/// counted, with the first record holding one. `None` when there are none.
+fn unkept_shapes(kinds: &[&str]) -> Option<String> {
+    let mut out = Vec::new();
+    for kind in ["no shape", "Multipatch"] {
+        let mut held = kinds.iter().enumerate().filter(|(_, k)| **k == kind).map(|(i, _)| i + 1);
+        if let Some(first) = held.next() {
+            let what = if kind == "no shape" { "have no shape" } else { "are multipatches" };
+            out.push(format!("{} records {what}, which RustGIS leaves out (the first, record {first})", 1 + held.count()));
+        }
+    }
+    (!out.is_empty()).then(|| out.join("; "))
+}
+
+/// The kind of shape `ds` is written as ([`shape_kind`]): one with heights, or with measures, when
+/// any of its features has them. Looks at Cancel as it goes.
+fn written_kind(ds: &Dataset) -> Result<&'static str> {
+    let (mut multi_points, mut pace) = (false, crate::sync::Pace::default());
+    for row in ds.features.rows() {
+        pace.row(row)?;
+        if row.is_multi_point() {
+            multi_points = true;
+            break;
+        }
+    }
+    let [flat, z, m] = match ds.geometry_type {
+        GeometryType::Point if multi_points => ["Multipoint", "MultipointZ", "MultipointM"],
+        GeometryType::Point => ["Point", "PointZ", "PointM"],
+        GeometryType::Polyline => ["Polyline", "PolylineZ", "PolylineM"],
+        GeometryType::Polygon => ["Polygon", "PolygonZ", "PolygonM"],
+        GeometryType::None => return Ok("no shape"),
+    };
+    Ok(match crate::io::shapefile_holds(ds)? {
+        (true, _) => z,
+        (false, true) => m,
+        (false, false) => flat,
+    })
+}
+
+/// Why shapes of kind `was` would be of another, for a file whose shapes have a place for heights
+/// or measures and no value in it: the layer has none to write.
+fn no_values(was: &str) -> &'static str {
+    if was.ends_with('Z') || was.ends_with('M') { ", as the file gives no height or measure for that kind" } else { "" }
+}
+
+/// What [`same_shapes`] would say of the file as read (`as_read`) written again, by the `kinds`
+/// of the file's shapes ([`shape_kinds`]) and the shapes the writer keeps, seen without writing
+/// them: another count of shapes, or shapes of another kind. `None` when neither shows (the
+/// shapes are compared once written) or when the layer can't be written as a Shapefile at all,
+/// which writing it says.
+fn kinds_refusal(kinds: &[&str], as_read: &Dataset) -> Result<Option<String>> {
+    let gt = as_read.geometry_type;
+    let written = written_kind(as_read)?;
+    let count = as_read.features.rows().filter(|f| crate::io::shapefile_keeps(f.geometry().as_deref(), gt)).count();
+    if count == 0 {
+        return Ok(None);
+    }
+    if kinds.len() != count {
+        return Ok(Some(format!("{} shapes would be {count}", kinds.len())));
+    }
+    let mut changed = kinds.iter().enumerate().filter(|(_, k)| **k != written);
+    let Some((first, was)) = changed.next() else { return Ok(None) };
+    let zm = no_values(was);
+    Ok(Some(format!("{} shapes would change kind{zm} (the first, record {}: {was} to {written})", 1 + changed.count(), first + 1)))
+}
+
+/// The refusal of a layer with features a Shapefile of its kind can't hold (none, or one of
+/// another kind), `None` when it has none or has nothing a Shapefile holds, which writing it says.
+fn left_out_refusal(ds: &Dataset) -> Option<String> {
+    let left_out = ds.features.rows().filter(|f| !crate::io::shapefile_keeps(f.geometry().as_deref(), ds.geometry_type)).count();
+    (left_out > 0 && left_out < ds.features.len()).then(|| left_out_text(left_out))
+}
+
+fn left_out_text(left_out: usize) -> String {
+    format!("{left_out} of the layer's features have no shape a Shapefile of its kind holds (none, or one of another kind)")
+}
+
+/// A Shapefile's file name, as its notices name the file.
+fn name_of(path: &Path) -> String {
+    path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()
 }
 
 /// Why the shapes of `.shp` file `b` aren't those of `a`, or `None` when they are: one shape for
 /// each, of the same kind, with the same coordinates within `tolerance`. Counts each kind of
-/// difference and names the first shape of it.
-fn same_shapes(a: &[u8], b: &[u8], tolerance: f64) -> Option<String> {
-    /// Views a `.shp` slice with a patched 100-byte header without copying the rest of the file.
-    struct PatchedShp<'a> {
-        header: [u8; 100],
-        tail: &'a [u8],
-        pos: usize,
-    }
-    impl std::io::Read for PatchedShp<'_> {
-        fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
-            let src = if let Some(rest) = self.header.get(self.pos..)
-                && !rest.is_empty()
-            {
-                rest
-            } else {
-                let tail_pos = self.pos.saturating_sub(self.header.len());
-                self.tail.get(tail_pos..).unwrap_or(&[])
-            };
-            let n = src.len().min(buf.len());
-            if let (Some(dst), Some(slice)) = (buf.get_mut(..n), src.get(..n)) {
-                dst.copy_from_slice(slice);
-            }
-            self.pos = self.pos.saturating_add(n);
-            Ok(n)
-        }
-    }
-    impl std::io::Seek for PatchedShp<'_> {
-        fn seek(&mut self, from: std::io::SeekFrom) -> std::io::Result<u64> {
-            let len = self.header.len().saturating_add(self.tail.len());
-            let target: i128 = match from {
-                std::io::SeekFrom::Start(n) => i128::from(n),
-                std::io::SeekFrom::Current(d) => i128::try_from(self.pos).unwrap_or(i128::MAX) + i128::from(d),
-                std::io::SeekFrom::End(d) => i128::try_from(len).unwrap_or(i128::MAX) + i128::from(d),
-            };
-            if target < 0 {
-                return Err(std::io::Error::new(std::io::ErrorKind::InvalidInput, "invalid seek to a negative position"));
-            }
-            self.pos = usize::try_from(target).unwrap_or(usize::MAX);
-            Ok(u64::try_from(target).unwrap_or(u64::MAX))
-        }
-    }
-    fn read_all<R: std::io::Read + std::io::Seek>(r: R) -> std::result::Result<Vec<shapefile::Shape>, String> {
-        let mut reader = shapefile::ShapeReader::new(r).map_err(|e| e.to_string())?;
-        reader.iter_shapes().collect::<std::result::Result<Vec<_>, _>>().map_err(|e| e.to_string())
-    }
-    let read = |bytes: &[u8]| -> std::result::Result<Vec<shapefile::Shape>, String> {
-        if let (Some(mut header), Some(tail)) = (bytes.get(..100).and_then(|h| <[u8; 100]>::try_from(h).ok()), bytes.get(100..))
-            && crate::io::patch_shp_header_length(&mut header, bytes.len())
-        {
-            return read_all(PatchedShp { header, tail, pos: 0 });
-        }
-        read_all(std::io::Cursor::new(bytes))
-    };
-    let (a, b) = match (read(a), read(b)) {
+/// difference and names the first shape of it. Reads both a shape at a time, looking at Cancel
+/// between shapes.
+fn same_shapes(a: &[u8], b: &[u8], tolerance: f64) -> Result<Option<String>> {
+    let unreadable = |e: String| Ok(Some(format!("its shapes couldn't be read ({e})")));
+    let (mut a, mut b) = match (ShpBytes::reader(a), ShpBytes::reader(b)) {
         (Ok(a), Ok(b)) => (a, b),
-        (Err(e), _) | (_, Err(e)) => return Some(format!("its shapes couldn't be read ({e})")),
+        (Err(e), _) | (_, Err(e)) => return unreadable(e),
     };
-    let (a, b): (Vec<_>, Vec<_>) = (a.iter().map(shape_parts).collect(), b.iter().map(shape_parts).collect());
-    // Each kind of shape a read leaves out, with the first record holding one.
-    let mut out = Vec::new();
-    for kind in ["no shape", "Multipatch"] {
-        let held: Vec<usize> = a.iter().enumerate().filter(|(_, (k, _))| *k == kind).map(|(i, _)| i + 1).collect();
-        if let Some(first) = held.first() {
-            let what = if kind == "no shape" { "have no shape" } else { "are multipatches" };
-            out.push(format!("{} records {what}, which RustGIS leaves out (the first, record {first})", held.len()));
+    let (mut a, mut b) = (a.iter_shapes(), b.iter_shapes());
+    // Read side by side to the end of each; the first that can't be read ends its side, and one
+    // of `a` is said before one of `b`.
+    let (mut a_ended, mut b_ended, mut b_error) = (false, false, None);
+    let (mut count_a, mut count_b) = (0usize, 0usize);
+    let mut kinds_a = Vec::new();
+    let (mut kinds, mut first_kind) = (0usize, None);
+    let (mut moved, mut first_moved) = (0usize, None);
+    while !(a_ended && b_ended) {
+        crate::progress::check()?;
+        let s = if a_ended { None } else { a.next() };
+        let t = if b_ended { None } else { b.next() };
+        let s = match s {
+            Some(Ok(s)) => Some(shape_parts(&s)),
+            Some(Err(e)) => return unreadable(e.to_string()),
+            None => {
+                a_ended = true;
+                None
+            }
+        };
+        let t = match t {
+            Some(Ok(t)) => Some(shape_parts(&t)),
+            Some(Err(e)) => {
+                b_error.get_or_insert(e.to_string());
+                b_ended = true;
+                None
+            }
+            None => {
+                b_ended = true;
+                None
+            }
+        };
+        if let Some((kind, _)) = &s {
+            count_a += 1;
+            kinds_a.push(*kind);
+        }
+        count_b += usize::from(t.is_some());
+        if let (Some((was, p)), Some((now, q))) = (&s, &t) {
+            let at = count_a - 1;
+            if was != now {
+                kinds += 1;
+                first_kind.get_or_insert((at, *was, *now));
+            }
+            if !same_coords(p, q, tolerance) {
+                moved += 1;
+                first_moved.get_or_insert(at);
+            }
         }
     }
-    if !out.is_empty() {
-        return Some(out.join("; "));
+    if let Some(e) = b_error {
+        return unreadable(e);
     }
-    if a.len() != b.len() {
-        return Some(format!("{} shapes would be {}", a.len(), b.len()));
+    // Each kind of shape a read leaves out, with the first record holding one.
+    if let Some(why) = unkept_shapes(&kinds_a) {
+        return Ok(Some(why));
     }
-    let kinds: Vec<usize> = a.iter().zip(&b).enumerate().filter(|(_, (s, t))| s.0 != t.0).map(|(i, _)| i).collect();
-    if let Some(&first) = kinds.first() {
-        let (was, now) = (a.get(first).map_or("", |s| s.0), b.get(first).map_or("", |s| s.0));
-        let zm = if was.ends_with('Z') || was.ends_with('M') { ", as RustGIS doesn't keep Z or M values" } else { "" };
-        return Some(format!("{} shapes would change kind{zm} (the first, record {}: {was} to {now})", kinds.len(), first + 1));
+    if count_a != count_b {
+        return Ok(Some(format!("{count_a} shapes would be {count_b}")));
     }
-    let moved: Vec<usize> =
-        a.iter().zip(&b).enumerate().filter(|(_, (s, t))| !same_coords(&s.1, &t.1, tolerance)).map(|(i, _)| i).collect();
-    moved.first().map(|first| format!("{} shapes would change (the first, record {})", moved.len(), first + 1))
+    if let Some((first, was, now)) = first_kind {
+        let zm = no_values(was);
+        return Ok(Some(format!("{kinds} shapes would change kind{zm} (the first, record {}: {was} to {now})", first + 1)));
+    }
+    Ok(first_moved.map(|first| format!("{moved} shapes would change (the first, record {})", first + 1)))
 }
 
 /// A `.dbf` value as a value, for comparing what two files hold: text without the spaces or NULs
@@ -1012,11 +1384,11 @@ fn column(c: &Column) -> String {
 
 /// Why the `.dbf` `b` doesn't hold what `a` holds, or `None` when it does: the same columns
 /// (names, types, widths, decimals) and, record by record, the same values ([`cell`]). Counts the
-/// values that differ and names the first.
-fn same_table(a: &RawTable, b: &[u8]) -> Option<String> {
-    let Some(b) = crate::dbf::raw_table(b) else { return Some("its .dbf couldn't be written".into()) };
+/// values that differ and names the first. Looks at Cancel between records.
+fn same_table(a: &RawTable, b: &[u8]) -> Result<Option<String>> {
+    let Some(b) = crate::dbf::raw_table(b) else { return Ok(Some("its .dbf couldn't be written".into())) };
     if a.columns.len() != b.columns.len() {
-        return Some(format!("it has {} columns and would have {}", a.columns.len(), b.columns.len()));
+        return Ok(Some(format!("it has {} columns and would have {}", a.columns.len(), b.columns.len())));
     }
     let changed: Vec<String> = a
         .columns
@@ -1026,22 +1398,23 @@ fn same_table(a: &RawTable, b: &[u8]) -> Option<String> {
         .map(|(s, t)| format!("{} would be {}", column(s), column(t)))
         .collect();
     if !changed.is_empty() {
-        return Some(format!("its columns would change: {}", changed.join(", ")));
+        return Ok(Some(format!("its columns would change: {}", changed.join(", "))));
     }
-    if a.records.len() != b.records.len() {
-        return Some(format!("{} records would be {}", a.records.len(), b.records.len()));
+    if a.len() != b.len() {
+        return Ok(Some(format!("{} records would be {}", a.len(), b.len())));
     }
     let mut first = None;
     let mut count = 0usize;
-    for (row, (r, s)) in a.records.iter().zip(&b.records).enumerate() {
-        for (c, (x, y)) in a.columns.iter().zip(r.iter().zip(s)) {
+    for (row, (r, s)) in a.records().zip(b.records()).enumerate() {
+        crate::progress::check()?;
+        for (c, (x, y)) in a.columns.iter().zip(r.cells().zip(s.cells())) {
             if cell(c.ty, x) != cell(c.ty, y) {
                 count += 1;
-                first.get_or_insert((row, c, *x, *y));
+                first.get_or_insert((row, c, x, y));
             }
         }
     }
-    first.map(|(row, c, x, y)| {
+    Ok(first.map(|(row, c, x, y)| {
         format!(
             "{count} values would change (the first, record {} of '{}': {} would be {})",
             row + 1,
@@ -1049,7 +1422,7 @@ fn same_table(a: &RawTable, b: &[u8]) -> Option<String> {
             shown(x),
             shown(y)
         )
-    })
+    }))
 }
 
 /// Whether two values of a field of type `ty` are the same once written to a `.dbf` and read:
@@ -1070,24 +1443,33 @@ fn same_value(ty: FieldType, a: ValueRef<'_>, b: ValueRef<'_>) -> bool {
 
 /// A geometry as its parts of coordinates: a point is a part of one, each polygon ring closed
 /// and turned to run the same way whichever way it was drawn (a Shapefile orders a ring's
-/// vertices by whether it is a hole).
-fn geometry_parts(g: Option<&Geometry>) -> Vec<Vec<(f64, f64)>> {
-    let xy = |cs: &[crate::Coord]| cs.iter().map(|c| (c.x, c.y)).collect::<Vec<_>>();
-    match g {
+/// vertices by whether it is a hole). Each vertex with its height and measure.
+fn geometry_parts(row: crate::RowRef<'_>) -> Vec<Vec<Vertex>> {
+    let zm = row.zm();
+    let (z, m) = zm.as_deref().map_or((None, None), |zm| (zm.z(), zm.m()));
+    let mut at = 0usize;
+    let mut vertex = |c: &crate::Coord| {
+        let of = |values: Option<&[f64]>| values.and_then(|v| v.get(at)).copied().unwrap_or(f64::NAN);
+        let v = Vertex { x: c.x, y: c.y, z: of(z), m: of(m) };
+        at += 1;
+        v
+    };
+    let mut xy = |cs: &[crate::Coord]| cs.iter().map(&mut vertex).collect::<Vec<_>>();
+    match row.geometry().as_deref() {
         None => Vec::new(),
-        Some(Geometry::Point(c)) => vec![vec![(c.x, c.y)]],
-        Some(Geometry::MultiPoint(cs)) => cs.iter().map(|c| vec![(c.x, c.y)]).collect(),
+        Some(Geometry::Point(c)) => vec![xy(std::slice::from_ref(c))],
+        Some(Geometry::MultiPoint(cs)) => cs.iter().map(|c| xy(std::slice::from_ref(c))).collect(),
         Some(Geometry::Line(parts)) => parts.iter().map(|p| xy(p)).collect(),
         Some(Geometry::Polygon(polys)) => polys
             .iter()
             .flatten()
             .map(|r| {
                 let mut ring = xy(r);
-                if ring.first() != ring.last() {
+                if ring.first().map(|v| (v.x, v.y)) != ring.last().map(|v| (v.x, v.y)) {
                     ring.extend(ring.first().copied());
                 }
                 // Twice the signed area: positive runs anticlockwise.
-                let area: f64 = ring.windows(2).map(|w| w.first().zip(w.get(1)).map_or(0.0, |(p, q)| p.0 * q.1 - q.0 * p.1)).sum();
+                let area: f64 = ring.windows(2).map(|w| w.first().zip(w.get(1)).map_or(0.0, |(p, q)| p.x * q.y - q.x * p.y)).sum();
                 if area < 0.0 {
                     ring.reverse();
                 }
@@ -1103,7 +1485,7 @@ fn projection_note(ds: &Dataset, back: &Dataset) -> Result<Option<String>> {
     let (mut count, mut first, mut largest) = (0usize, 0usize, 0.0_f64);
     for (k, (f, g)) in ds.features.rows().zip(back.features.rows()).enumerate() {
         crate::progress::check()?;
-        let (p, q) = (geometry_parts(f.geometry()), geometry_parts(g.geometry()));
+        let (p, q) = (geometry_parts(f), geometry_parts(g));
         if same_coords(&p, &q, 0.0) {
             continue;
         }
@@ -1112,7 +1494,7 @@ fn projection_note(ds: &Dataset, back: &Dataset) -> Result<Option<String>> {
         }
         count += 1;
         for (a, b) in p.iter().flatten().zip(q.iter().flatten()) {
-            largest = largest.max((a.0 - b.0).abs()).max((a.1 - b.1).abs());
+            largest = largest.max((a.x - b.x).abs()).max((a.y - b.y).abs());
         }
     }
     Ok((count > 0).then(|| {
@@ -1142,12 +1524,12 @@ fn same_rows(ds: &Dataset, back: &Dataset, tolerance: f64) -> Option<String> {
             }
         }
         // Points are compared as parts of one point each, so a point and a multipoint of one agree.
-        let (p, q) = (geometry_parts(f.geometry()), geometry_parts(g.geometry()));
+        let (p, q) = (geometry_parts(f), geometry_parts(g));
         let grouping = |g: Option<&Geometry>| match g {
             Some(Geometry::Polygon(polys)) => Some(polys.iter().map(Vec::len).collect::<Vec<_>>()),
             _ => None,
         };
-        if grouping(f.geometry()) != grouping(g.geometry()) || !same_coords(&p, &q, tolerance) {
+        if grouping(f.geometry().as_deref()) != grouping(g.geometry().as_deref()) || !same_coords(&p, &q, tolerance) {
             shapes += 1;
             first_shape.get_or_insert(k);
         }
@@ -1197,7 +1579,7 @@ mod tests {
         ds.held_in = utm;
         let same = in_file(&ds, Some(utm), None).unwrap();
         assert!(matches!(same, std::borrow::Cow::Borrowed(_)));
-        let other = in_file(&ds, Some(etrs), Some((&ds, &ds))).unwrap();
+        let other = in_file(&ds, Some(etrs), Some(&ds)).unwrap();
         assert_eq!(other.features[0].geometry, Some(Geometry::Point(utm.to(etrs).unwrap().point(at).unwrap())));
         assert_eq!(other.coord_crs(), etrs);
     }
@@ -1301,6 +1683,24 @@ mod tests {
         assert_eq!(again.value(0, 0), &Value::Text("東京".into()));
     }
 
+    /// A file that reads back as the layer is, to the bit, takes the layer's digests made before;
+    /// one that reads back otherwise (an empty text, which a Shapefile can't tell from no value,
+    /// reads back as none) is hashed as it reads. Either way the record is the file's as it reads.
+    #[test]
+    fn a_file_read_back_to_the_bit_takes_the_layers_digests() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("parcels.shp");
+        for (value, same) in [(Value::Text("Jones".into()), true), (Value::Text(String::new()), false)] {
+            let (mut ds, sync) = written(&parcels(), &path);
+            ds.features.set_value(0, 0, value);
+            let known = crate::sync::Known::of(&ds, true).unwrap();
+            let published = shapefile_known(&known, &path, &sync).unwrap();
+            let (again, _) = crate::io::read_path(&path).unwrap();
+            assert_eq!((published.rows, published.native), crate::sync::digests(&again).unwrap());
+            assert_eq!(Some(published.rows) == known.rows(), same);
+        }
+    }
+
     /// An edit is written back: the file reads as the layer, keeps its columns and `.prj`, and
     /// its new record matches the files as they are.
     #[test]
@@ -1393,16 +1793,16 @@ mod tests {
         let published = shapefile(&ds, &path, &sync).unwrap();
         let after = std::fs::read(path.with_extension("dbf")).unwrap();
         let raw = crate::dbf::raw_table(&after).unwrap();
-        assert_eq!(raw.records[0][1], literals[1]);
-        assert_eq!(raw.records[1][1], literals[0]);
+        assert_eq!(raw.rows()[0][1], literals[1]);
+        assert_eq!(raw.rows()[1][1], literals[0]);
         assert_eq!(published.read.features.value(0, 0), &Value::Text("Jonas".into()));
         let (mut ds, sync) = read(&path);
         ds.features = ds.features.iter().skip(1).cloned().collect::<Vec<_>>().into();
         shapefile(&ds, &path, &sync).unwrap();
         let after = std::fs::read(path.with_extension("dbf")).unwrap();
         let raw = crate::dbf::raw_table(&after).unwrap();
-        assert_eq!(raw.records.len(), 1);
-        assert_eq!(raw.records[0][1], literals[0]);
+        assert_eq!(raw.len(), 1);
+        assert_eq!(raw.rows()[0][1], literals[0]);
     }
 
     /// Numbers a `.dbf` holds in exponent notation, as ArcGIS writes its float columns
@@ -1469,10 +1869,10 @@ mod tests {
         assert_eq!(raw.columns, columns);
         for (row, pair) in cells.iter().enumerate() {
             for (column, text) in pair.iter().enumerate().filter(|&(column, _)| (row, column) != (2, 0)) {
-                assert_eq!(raw.records[row][column + 1], padded(text));
+                assert_eq!(raw.rows()[row][column + 1], padded(text));
             }
         }
-        assert_eq!(raw.records[2][1], padded("3.50000000000e+08"));
+        assert_eq!(raw.rows()[2][1], padded("3.50000000000e+08"));
         let (back, _) = crate::io::read_path(&path).unwrap();
         assert_eq!(back.value(2, 1).as_f64(), Some(3.5e8));
         assert_eq!(back.value(1, 1).as_f64(), Some(2.5e8));
@@ -2485,6 +2885,75 @@ mod tests {
         assert_eq!(std::fs::metadata(&dbf).unwrap().len(), max_bytes() + 1);
     }
 
+    /// A reader reads past a `.shx` it can't follow, in file order, but publishing would write a
+    /// new one over it: refused before anything is written, saying what is wrong with it and the
+    /// way out. (A folder or a link there is refused before the file is read.) One it can follow,
+    /// listing the shapes out of file order, is read with each shape on the row it lists, and
+    /// refused as on main: written again, the `.shp` would hold them in another order.
+    #[test]
+    fn a_shx_that_cant_be_followed_or_lists_shapes_out_of_order_is_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        let edited = |ds: &mut Dataset| {
+            let mut rows: Vec<_> = ds.features.iter().cloned().collect();
+            rows[0].attrs[0] = Value::Text("Smyth".into());
+            ds.features = rows.into();
+        };
+        type Make = fn(&mut Vec<u8>);
+        let cases: [(&str, Make, &str); 3] = [
+            ("not one", |b| b[..4].fill(0), "isn't one"),
+            ("cut short", |b| b.truncate(b.len() - 8), "gives a length"),
+            ("a length past its end", |b| b[24..28].copy_from_slice(&1000i32.to_be_bytes()), "gives a length"),
+        ];
+        for (case, make, says) in cases {
+            let path = dir.path().join(format!("{}.shp", case.replace(' ', "_")));
+            crate::io::write_path(&parcels(), &path).unwrap();
+            let shx = path.with_extension("shx");
+            let mut bytes = std::fs::read(&shx).unwrap();
+            make(&mut bytes);
+            std::fs::write(&shx, &bytes).unwrap();
+            let parts = |p: &Path| ["shp", "shx", "dbf"].map(|e| std::fs::read(p.with_extension(e)).unwrap());
+            let before = parts(&path);
+            let (mut ds, sync) = read(&path);
+            edited(&mut ds);
+            let e = shapefile(&ds, &path, &sync).err().expect("refused").to_string();
+            assert!(e.contains(&format!("its .shx {says}")) && e.contains("export the layer to a new Shapefile"), "{case}: {e}");
+            assert!(e.contains("nothing was written"), "{case}: {e}");
+            assert_eq!(parts(&path), before, "{case}: the files as they were");
+        }
+
+        // Without the right to read it, where rights hold (not for root): the record of the files
+        // can't be made then either, so this is the original read alone.
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let path = dir.path().join("locked.shp");
+            crate::io::write_path(&parcels(), &path).unwrap();
+            let shx = path.with_extension("shx");
+            std::fs::set_permissions(&shx, std::fs::Permissions::from_mode(0o000)).unwrap();
+            if std::fs::File::open(&shx).is_err() {
+                let e = Original::read(&Sidecars::shapefile(&path)).err().expect("refused").to_string();
+                assert!(e.contains("its .shx can't be read") && e.contains("repair or delete the .shx"), "{e}");
+            }
+            std::fs::set_permissions(&shx, std::fs::Permissions::from_mode(0o644)).unwrap();
+        }
+
+        // Listed backwards: the first row's shape is the file's second.
+        let path = dir.path().join("backwards.shp");
+        crate::io::write_path(&parcels(), &path).unwrap();
+        let shx = path.with_extension("shx");
+        let bytes = std::fs::read(&shx).unwrap();
+        let entries: Vec<&[u8]> = bytes[100..].chunks(8).rev().collect();
+        std::fs::write(&shx, [&bytes[..100], &entries.concat()].concat()).unwrap();
+        let before = ["shp", "shx", "dbf"].map(|e| std::fs::read(path.with_extension(e)).unwrap());
+        let (mut ds, sync) = read(&path);
+        let shapes = |ds: &Dataset| ds.features.rows().map(|f| f.geometry().map(std::borrow::Cow::into_owned)).collect::<Vec<_>>();
+        assert_eq!(shapes(&ds).first(), shapes(&parcels()).get(1), "read as the .shx lists them");
+        edited(&mut ds);
+        let e = shapefile(&ds, &path, &sync).err().expect("refused").to_string();
+        assert!(e.contains("written again, its shapes wouldn't be the same") && e.contains("nothing was written"), "{e}");
+        assert_eq!(["shp", "shx", "dbf"].map(|e| std::fs::read(path.with_extension(e)).unwrap()), before);
+    }
+
     /// A duplicated descriptor must not keep a finished publisher's lock alive.
     #[test]
     fn a_source_lock_releases_while_a_duplicate_descriptor_stays_open() {
@@ -2620,7 +3089,7 @@ mod tests {
             let defined = crate::io::define_projection(&ds, crs).unwrap();
             let published = shapefile(&defined, &path, &sync).unwrap();
             if source.is_none() {
-                assert!(same_shapes(&before, &std::fs::read(&path).unwrap(), 0.0).is_none());
+                assert!(same_shapes(&before, &std::fs::read(&path).unwrap(), 0.0).unwrap().is_none());
             }
             assert!(published.notes.iter().any(|n| n.contains(".prj now says")), "{:?}", published.notes);
             let (back, next) = read(&path);
@@ -3029,8 +3498,8 @@ mod tests {
         let after = std::fs::read(path.with_extension("dbf")).unwrap();
         let (a, b) = (crate::dbf::raw_table(&before).unwrap(), crate::dbf::raw_table(&after).unwrap());
         assert_eq!(a.columns, b.columns);
-        for (a, b) in a.records.iter().zip(&b.records) {
-            assert_eq!(a[1], b[1]);
+        for (a, b) in a.records().zip(b.records()) {
+            assert_eq!(a.get(1), b.get(1));
         }
     }
 
@@ -3079,7 +3548,7 @@ mod tests {
         let sync = Synced { files: published.files, rows: published.rows, native: None };
         let before = std::fs::read(&path).unwrap();
         shapefile(&ds, &path, &sync).unwrap();
-        assert!(same_shapes(&before, &std::fs::read(&path).unwrap(), 0.0).is_none());
+        assert!(same_shapes(&before, &std::fs::read(&path).unwrap(), 0.0).unwrap().is_none());
     }
 
     /// The writer uses UTF-8 name bytes even with a legacy code page: a rewrite is refused
@@ -3160,7 +3629,7 @@ mod tests {
             let published = shapefile(&ds, &path, &sync).unwrap();
             assert!(published.notes.is_empty(), "{code}: {:?}", published.notes);
             // Every shape as it was, to the bit: none was edited.
-            assert!(same_shapes(&before, &std::fs::read(&path).unwrap(), 0.0).is_none(), "{code}");
+            assert!(same_shapes(&before, &std::fs::read(&path).unwrap(), 0.0).unwrap().is_none(), "{code}");
             // A shape moved is projected; the others stay as they were.
             let (mut ds, sync) = read(&path);
             let mut rows: Vec<_> = ds.features.iter().cloned().collect();
@@ -3192,8 +3661,8 @@ mod tests {
                 r.iter_shapes().map(|s| shape_parts(&s.unwrap()).1).collect()
             };
             let (was, now) = (shapes(&before), shapes(&std::fs::read(&path).unwrap()));
-            assert_eq!(was[0], now[0], "{code}");
-            assert_ne!(was[1], now[1], "{code}");
+            assert!(same_coords(&was[0], &now[0], 0.0), "{code}");
+            assert!(!same_coords(&was[1], &now[1], 0.0), "{code}");
         }
     }
 
@@ -3205,7 +3674,7 @@ mod tests {
             .iter()
             .zip(back.features.iter())
             .enumerate()
-            .filter(|(_, (f, g))| !same_coords(&geometry_parts(f.geometry.as_ref()), &geometry_parts(g.geometry.as_ref()), 0.0))
+            .filter(|(_, (f, g))| !same_coords(&geometry_parts(f.as_row()), &geometry_parts(g.as_row()), 0.0))
             .map(|(k, _)| k + 1)
             .collect()
     }
@@ -3304,6 +3773,26 @@ mod tests {
         );
     }
 
+    /// A shape's key tells kinds and the nesting of parts apart, and 0 from -0, which a match
+    /// then doesn't take for the same shape; equal shapes share it.
+    #[test]
+    fn a_shapes_key_tells_kinds_and_parts_apart() {
+        let c = |x: f64| Coord::new(x, 1.0);
+        let key = |g: Geometry| number_geometry_key(Some(&g));
+        let line = |parts: Vec<Vec<Coord>>| Geometry::Line(parts);
+        let shape = line(vec![vec![c(1.0), c(2.0)]]);
+        assert_eq!(key(shape.clone()), key(shape));
+        assert_ne!(key(line(vec![vec![c(1.0), c(2.0)], vec![c(3.0)]])), key(line(vec![vec![c(1.0)], vec![c(2.0), c(3.0)]])));
+        assert_ne!(key(Geometry::MultiPoint(vec![c(1.0), c(2.0)])), key(line(vec![vec![c(1.0), c(2.0)]])));
+        assert_ne!(key(Geometry::Polygon(vec![vec![vec![c(1.0)]]])), key(line(vec![vec![c(1.0)]])));
+        assert_ne!(
+            key(Geometry::Polygon(vec![vec![vec![c(1.0)], vec![c(2.0)]]])),
+            key(Geometry::Polygon(vec![vec![vec![c(1.0)]], vec![vec![c(2.0)]]]))
+        );
+        assert_ne!(key(Geometry::Point(c(0.0))), key(Geometry::Point(c(-0.0))));
+        assert_ne!(number_geometry_key(None), key(Geometry::MultiPoint(Vec::new())));
+    }
+
     /// `same_shapes` compares a stale-header `.shp` against a clean rewrite without copying the
     /// whole `.shp`, matching identical shapes and still catching a moved coordinate.
     #[test]
@@ -3318,10 +3807,107 @@ mod tests {
         let clean = std::fs::read(&path).unwrap();
         let mut stale = clean.clone();
         stale[24..28].copy_from_slice(&50i32.to_be_bytes());
-        assert!(same_shapes(&stale, &clean, 0.0).is_none());
+        assert!(same_shapes(&stale, &clean, 0.0).unwrap().is_none());
         let mut moved = clean.clone();
         // First point's X coordinate (after 100-byte header + 8-byte record header + 4-byte shape type).
         moved[112..120].copy_from_slice(&99.0f64.to_le_bytes());
-        assert!(same_shapes(&stale, &moved, 0.0).is_some());
+        assert!(same_shapes(&stale, &moved, 0.0).unwrap().is_some());
+    }
+    #[test]
+    fn holds_needs_the_same_bytes() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("stage");
+        std::fs::write(&path, b"abc").unwrap();
+        assert!(holds(&path, b"abc").unwrap());
+        for other in [&b"abd"[..], b"ab", b"abcd", b""] {
+            assert!(!holds(&path, other).unwrap(), "{other:?}");
+        }
+        // Past a block, a difference in the last byte is seen.
+        let long = vec![7u8; (1 << 20) + 3];
+        std::fs::write(&path, &long).unwrap();
+        assert!(holds(&path, &long).unwrap());
+        let mut other = long.clone();
+        *other.last_mut().unwrap() = 8;
+        assert!(!holds(&path, &other).unwrap());
+    }
+
+    /// A refusal that the layer or the file's parts show is said before the layer is written in
+    /// memory, with what writing it would have shown: field names a Shapefile can't hold, a
+    /// feature without a shape of the layer's kind.
+    #[test]
+    fn a_refusal_the_layer_or_file_shows_comes_before_writing() {
+        let refusal = |ds: &Dataset, path: &Path, sync: &Synced| {
+            WRITTEN.with(|n| n.set(0));
+            let e = shapefile(ds, path, sync).err().expect("refused").to_string();
+            assert_eq!(WRITTEN.with(std::cell::Cell::get), 0, "written before refusing: {e}");
+            e
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("parcels.shp");
+        let (layer, sync) = written(&parcels(), &path);
+        let before = file_bytes(&path);
+        // A field whose name a Shapefile can't hold.
+        let mut ds = layer.clone();
+        ds.fields.push(Field::new("OWNER_NAME_LONGER", FieldType::Text));
+        let mut rows: Vec<_> = ds.features.iter().cloned().collect();
+        rows.iter_mut().for_each(|r| r.attrs.push(Value::Null));
+        ds.features = rows.into();
+        let note = crate::io::shapefile_names_note(&ds.fields, "parcels.shp").unwrap();
+        assert!(refusal(&ds, &path, &sync).contains(&note.text));
+        // A feature whose shape was taken away.
+        let mut ds = layer.clone();
+        let mut rows: Vec<_> = ds.features.iter().cloned().collect();
+        rows[0].geometry = None;
+        ds.features = rows.into();
+        assert!(refusal(&ds, &path, &sync).contains(&left_out_text(1)));
+        assert_eq!(file_bytes(&path), before);
+    }
+
+    /// The bytes of each part of the Shapefile at `path` there is.
+    fn file_bytes(path: &Path) -> Vec<Option<Vec<u8>>> {
+        ["shp", "shx", "dbf", "prj", "cpg"].iter().map(|e| std::fs::read(path.with_extension(e)).ok()).collect()
+    }
+
+    /// A Cancel at any of a publish's checks stops it as a cancellation, not a refusal, and leaves
+    /// the file as it was, with nothing staged beside it; with no Cancel, it publishes the edit.
+    #[test]
+    fn a_cancel_at_any_check_leaves_the_file_as_it_was() {
+        use crate::progress::tests::Counted;
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("parcels.shp");
+        let (layer, _) = written(&parcels(), &path);
+        let before = file_bytes(&path);
+        // Every file there, hidden ones too (a part staged beside the file), but the lock a
+        // publisher keeps.
+        let entries = |dir: &Path| -> std::collections::BTreeSet<String> {
+            std::fs::read_dir(dir)
+                .unwrap()
+                .map(|e| e.unwrap().file_name().into_string().unwrap())
+                .filter(|n| !n.ends_with(".rustgis-lock"))
+                .collect()
+        };
+        let names = entries(dir.path());
+        let mut ds = layer.clone();
+        let mut rows: Vec<_> = ds.features.iter().cloned().collect();
+        rows[0].attrs[0] = Value::Text("Jones".into());
+        ds.features = rows.into();
+        let finished = (0..10_000).find(|&at| {
+            let (_, sync) = read(&path);
+            let probe = std::sync::Arc::new(Counted { after_checks: Some(at), ..Default::default() });
+            let result = {
+                let _installed = crate::progress::install(Some(probe));
+                shapefile(&ds, &path, &sync)
+            };
+            match &result {
+                Err(e) => {
+                    assert!(matches!(e, DataError::Cancelled), "cancelled at check {at}: {e}");
+                    assert_eq!(file_bytes(&path), before, "cancelled at check {at}");
+                    assert_eq!(entries(dir.path()), names, "cancelled at check {at}");
+                }
+                Ok(_) => assert_ne!(file_bytes(&path), before),
+            }
+            result.is_ok()
+        });
+        assert!(finished.is_some_and(|at| at > 0), "{finished:?}");
     }
 }

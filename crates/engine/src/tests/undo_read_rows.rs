@@ -63,6 +63,7 @@ fn counted(reads: &Arc<AtomicUsize>, n: usize) -> Counted {
         indexed: true,
         notes: Default::default(),
         zm_dropped: false,
+        crs_block: None,
     };
     Counted { info, ds, reads: reads.clone() }
 }
@@ -287,4 +288,67 @@ fn a_failed_read_is_not_kept_by_undo() {
     let l = s.map().layer(id).unwrap();
     assert_eq!((l.dataset.features.len(), l.source.as_ref().and_then(|src| src.error.clone())), (4, None));
     assert_eq!(reads.load(Ordering::SeqCst), 2);
+}
+
+/// Save Edits leaves its table's rows as they are when a step before it is undone: a layer with a
+/// selection, whose rows Undo and Redo don't keep, still counts what the table has (#5816).
+#[test]
+fn a_selection_does_not_bring_back_the_count_before_save_edits() {
+    let mut s = Session::new(Project::default());
+    let id = s.map_mut().add_streamed("Parcels", parcels(&Arc::default()));
+    draw(&mut s);
+    let counts = |s: &Session| {
+        let l = s.map().layer(id).unwrap();
+        (l.feature_count(), l.source.as_ref().unwrap().saved_count)
+    };
+    assert_eq!(counts(&s), (Some(4), Some(4)));
+    s.map_mut().layer_mut(id).unwrap().selection = vec![0];
+    s.run("layout.new", &json!({"name": "Page"})).unwrap();
+    s.map_mut().layer_mut(id).unwrap().source.as_mut().unwrap().count_written(0, 1);
+    for command in ["edit.undo", "edit.redo"] {
+        s.run(command, &json!({})).unwrap();
+        assert_eq!(counts(&s), (Some(3), Some(3)), "{command}");
+    }
+}
+
+/// A selection keeps the rows from being carried over, so the layer is read again: that isn't an
+/// edit of a layer read in place, which would refuse the restore (#4884).
+#[test]
+fn restoring_a_checkpoint_with_a_selection_reads_the_layer_again() {
+    for selected_when_taken in [false, true] {
+        let (mut s, _, id) = session();
+        let select = |s: &mut Session| drop(s.run("select.rows", &json!({"layer": id, "rows": [2]})).unwrap());
+        if selected_when_taken {
+            select(&mut s);
+        }
+        s.run("project.checkpoint", &json!({"name": "a"})).unwrap();
+        if !selected_when_taken {
+            select(&mut s);
+        }
+        s.run("layout.new", &json!({"name": "Page"})).unwrap();
+        s.run("project.restore", &json!({"name": "a"})).unwrap();
+        draw(&mut s);
+        assert!(s.project.layouts.is_empty());
+        assert_eq!(shown(&s, id), (4, 4));
+    }
+}
+
+/// After a script restores a checkpoint, later commands in the same transaction still cannot edit
+/// a streamed layer's rows or schema (#4884).
+#[test]
+fn a_script_cannot_edit_a_streamed_layer_after_restoring_a_checkpoint() {
+    let (mut s, _, id) = session();
+    s.run("project.checkpoint", &json!({"name": "a"})).unwrap();
+    s.run("layout.new", &json!({"name": "Page"})).unwrap();
+    // Restore brings the layer back with its 4 rows kept; emptying it in the same transaction must
+    // still be caught by `edited_streamed` and rolled back.
+    let err = s
+        .guarded("Script", true, |s| {
+            s.run("project.restore", &json!({"name": "a"}))?;
+            s.map_mut().layer_mut(id).unwrap().dataset.features = Vec::new().into();
+            Ok(Value::Null)
+        })
+        .unwrap_err();
+    assert!(err.contains("read in place"), "{err}");
+    assert_eq!(shown(&s, id), (4, 4));
 }

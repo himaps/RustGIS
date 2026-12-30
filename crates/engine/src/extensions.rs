@@ -46,7 +46,7 @@ pub const IMAGERY: Extension = Extension {
     description: "Ortho and reality mapping, georeferencing, image analysis and classification, deep learning, mensuration and hosted imagery, on a tab of its own.",
     tab: Some("Imagery"),
     place: None,
-    default_on: false,
+    default_on: true,
     commands: &[
         "imagery.workspace",
         "imagery.workspaceOptions",
@@ -54,7 +54,10 @@ pub const IMAGERY: Extension = Extension {
         "imagery.mesh",
         "imagery.hostedImagery",
         "raster.georeference",
+        "raster.moveScan",
         "raster.gcpFit",
+        "raster.gcpRead",
+        "raster.gcpWrite",
         "raster.change",
         "raster.spectral",
         "raster.classify",
@@ -262,14 +265,17 @@ mod tests {
 
     #[test]
     fn a_session_of_its_own_has_every_extension_on_and_the_apps_start_at_the_defaults() {
-        const { assert!(!IMAGERY.default_on) };
+        const { assert!(IMAGERY.default_on) };
         assert!(State::default().is_on("imagery"));
         let (apps, said) = State::from_setting(None);
         assert_eq!(said, None);
-        assert!(!apps.is_on("imagery"));
-        assert!(apps.blocks("raster.classify").is_some());
+        assert!(apps.is_on("imagery"));
+        assert_eq!(apps.blocks("raster.classify"), None);
         let (chosen, _) = State::from_setting(Some(r#"{"imagery": true}"#));
         assert!(chosen.is_on("imagery"));
+        let (off, _) = State::from_setting(Some(r#"{"imagery": false}"#));
+        assert!(!off.is_on("imagery"));
+        assert!(off.blocks("raster.classify").is_some());
     }
 
     #[test]
@@ -299,8 +305,9 @@ mod tests {
             assert_eq!(apps.blocks(c), None);
             assert_eq!(registry.iter().find(|s| s.id == c).map(|s| s.location), Some("Analyze › Raster"), "{c}");
         }
+        let (off, _) = State::from_setting(Some(r#"{"imagery": false}"#));
         for c in IMAGERY.commands {
-            assert!(apps.blocks(c).is_some_and(|w| w.starts_with(c)), "{c}");
+            assert!(off.blocks(c).is_some_and(|w| w.starts_with(c)), "{c}");
         }
     }
 
@@ -371,7 +378,7 @@ mod tests {
         assert_eq!(State::from_setting(None), (at_defaults.clone(), None));
         assert_eq!(State::from_setting(Some("  ")), (at_defaults.clone(), None));
         let (mut st, said) = State::from_setting(Some("[1, 2]"));
-        assert!(!st.is_on("imagery"));
+        assert!(st.is_on("imagery"), "the unreadable setting falls back to the defaults");
         assert!(said.is_some_and(|s| s.contains("isn't a JSON object")));
         // Never written over, even after a change.
         assert!(st.set("imagery", true).is_ok());
@@ -379,7 +386,7 @@ mod tests {
         let long = "x".repeat(MAX_ID + 1);
         let (mut st, said) = State::from_setting(Some(&format!(r#"{{"imagery": "no", "{long}": true, "ok": false, "foo": {{"x": 1}}}}"#)));
         // Left at its default.
-        assert!(!st.is_on("imagery"));
+        assert!(st.is_on("imagery"));
         assert!(said.is_some_and(|s| s.starts_with("3 entries")));
         // Kept as they were, unless a choice replaces one.
         let text = st.to_setting().unwrap_or_default();

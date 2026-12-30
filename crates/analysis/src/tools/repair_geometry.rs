@@ -153,7 +153,7 @@ fn run_with_room(
         crate::control::reached(i);
         let Some(f) = ds.features.row(*row) else { continue };
         tally.extra += usize::from(f.values().skip(width).any(|v| !v.is_null()));
-        let (repairs, geometry) = match repair(f.geometry(), rule) {
+        let (repairs, geometry) = match repair(f.geometry().as_deref(), rule) {
             Outcome::Valid => (String::new(), Written::Same),
             Outcome::Repaired(r) => {
                 tally.repaired += 1;
@@ -216,9 +216,13 @@ fn run_with_room(
                 let geometry = match &item.geometry {
                     Written::Same => f.geometry(),
                     Written::Without => None,
-                    Written::Repaired(g) => Some(g),
+                    Written::Repaired(g) => Some(std::borrow::Cow::Borrowed(g)),
                 };
-                Some(row_bytes(f.values(), width, out.fields.len(), &[&item.repairs], geometry))
+                let zm = match &item.geometry {
+                    Written::Same => crate::heights::bytes(f.zm().as_deref(), geometry.as_ref().map_or(0, |g| g.coord_count())),
+                    Written::Without | Written::Repaired(_) => 0,
+                };
+                Some(row_bytes(f.values(), width, out.fields.len(), &[&item.repairs], geometry.as_deref()).saturating_add(zm))
             })
             .fold(0u64, u64::saturating_add);
         if !has_room(need) {
@@ -230,8 +234,11 @@ fn run_with_room(
         }
     }
     let no_memory = |e: TryReserveError| format!("{TOOL}: not enough memory for the {}: {e}", features(n));
-    let mut list: Vec<Feature> = Vec::new();
-    list.try_reserve_exact(n).map_err(no_memory)?;
+    // Each row goes into the output layer as it is copied, each part of the layer packed as it
+    // fills (as a reader's are), so the rows are never held whole.
+    let mut list = rustgis_data::Features::default();
+    // Of features repaired, and of those written without geometry.
+    let (mut zm_repaired, mut zm_removed) = (0usize, 0usize);
     for item in items {
         // The copies can take a while for many large features: a cancel still stops them.
         crate::control::check()?;
@@ -243,22 +250,39 @@ fn run_with_room(
         }
         attrs.resize(width, Value::Null);
         attrs.push(Value::Text(item.repairs));
-        let geometry = match item.geometry {
-            Written::Same => f.geometry().map(crate::merge::clone_geometry).transpose().map_err(no_memory)?,
-            Written::Without => None,
-            Written::Repaired(g) => Some(g),
+        let shape = match item.geometry {
+            // As stored, its heights and measures too.
+            Written::Same => f.try_shape().map_err(no_memory)?,
+            Written::Without => {
+                zm_removed += usize::from(f.zm().is_some());
+                None
+            }
+            // Rebuilt in x and y.
+            Written::Repaired(g) => {
+                zm_repaired += usize::from(f.zm().is_some());
+                Some(rustgis_data::Shape::flat(g))
+            }
         };
         // The input's id, so a row leads back to its feature.
-        list.push(Feature::new(f.id(), geometry, attrs));
+        if let Err(e) = list.try_push_shape(f.id(), shape, attrs) {
+            drop(list);
+            return Err(no_memory(e));
+        }
     }
-    out.features = list.into();
+    out.features = list;
 
     // The units its coordinates are in, which the overlay's rounding moves them by.
     let crs = ds.coord_crs();
     let units = if crs.is_geographic() { "degrees of longitude or latitude".to_string() } else { format!("units of {}", crs.label()) };
     let mut messages = notices(&tally, &field, rule, &units);
     messages.extend(notes);
-    let losses = losses(&tally);
+    let mut losses = losses(&tally);
+    let why = match (zm_repaired, zm_removed) {
+        (_, 0) => "a repaired geometry is rebuilt in x and y",
+        (0, _) => "a geometry that couldn't be repaired is left out",
+        _ => "a repaired geometry is rebuilt in x and y, and one that couldn't be repaired is left out",
+    };
+    losses.extend(crate::heights::dropped(TOOL, zm_repaired.saturating_add(zm_removed), why));
     Ok(ToolResult { findings: None, output: Output::Layer(out), messages, losses })
 }
 

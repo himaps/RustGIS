@@ -217,6 +217,14 @@ impl<'a> Placing<'a> {
         }
     }
 
+    /// `g` in view coordinates, as [`Placing::geometry`], kept as it is given when that is unchanged.
+    fn place<'g>(&self, g: Cow<'g, Geometry>) -> Option<Cow<'g, Geometry>> {
+        if self.is_identity() {
+            return Some(g);
+        }
+        self.geometry(&g).map(|g| Cow::Owned(g.into_owned()))
+    }
+
     /// One place in view coordinates.
     fn point(&self, c: Coord) -> Option<Coord> {
         let point = Geometry::Point(c);
@@ -297,7 +305,7 @@ fn targets(app: &RustGisApp) -> Vec<(u32, usize, Cow<'_, Geometry>)> {
                 return out;
             }
             if let Some(g) = l.dataset.features.geometry(*r)
-                && let Some(g) = placing.geometry(g)
+                && let Some(g) = placing.place(g)
             {
                 out.push((l.id, *r, g));
             }
@@ -341,7 +349,7 @@ fn unplaced_targets(app: &RustGisApp) -> Unplaced {
             }
             visited += 1;
             if let Some(g) = l.dataset.features.geometry(*r) {
-                match placing.as_ref().and_then(|p| p.geometry(g)) {
+                match placing.as_ref().and_then(|p| p.geometry(&g)) {
                     Some(_) => placed += 1,
                     None if found.rows.len() >= MAX_UNPLACED => {
                         found.more = true;
@@ -594,7 +602,7 @@ fn commit(app: &mut RustGisApp, d: VertexDrag) {
             .map()
             .layer(d.layer)
             .and_then(|l| l.dataset.features.geometry(d.row))
-            .is_some_and(|g| matches!(g, Geometry::Polygon(_)));
+            .is_some_and(|g| matches!(*g, Geometry::Polygon(_)));
     // On a map in the layer's own system, a vertex placed by the pointer is written where it is,
     // in the layer's coordinates. A snapped one goes by longitude/latitude, so the place snapped
     // to is kept as stored (`held_places`).
@@ -679,7 +687,7 @@ fn shared_origin(app: &RustGisApp, d: VertexDrag) -> Option<Coord> {
         return None;
     }
     let g = app.session.map().layer(d.layer)?.dataset.features.geometry(d.row)?;
-    matches!(g, Geometry::Polygon(_)).then(|| g.vertex(d.vertex)).flatten()
+    matches!(*g, Geometry::Polygon(_)).then(|| g.vertex(d.vertex)).flatten()
 }
 
 /// Gesture-local original edges, never screen points or retained source rows. Camera changes
@@ -692,27 +700,34 @@ struct SharedPreview {
 /// Collects incident polygon edges once at press, stopping the lazy traversal at the overlay
 /// cap even within a large ring. Ring closure and short paths follow `Geometry::for_each_edge`.
 /// This cap never supplies or restricts the command's independently collected propagation set.
-fn shared_edges<'a>(features: impl Iterator<Item = Option<&'a Geometry>>, original: Coord) -> Vec<(Coord, Coord)> {
-    features
-        .filter_map(|f| match f {
-            Some(Geometry::Polygon(polys)) => Some(polys),
-            _ => None,
-        })
-        .flatten()
-        .flatten()
-        .flat_map(|ring| {
-            let repeated = ring.len() > 1 && ring.first() == ring.last();
-            let n = ring.len().saturating_sub(usize::from(repeated));
-            let count = if n > 2 { n } else { n.saturating_sub(1) };
-            ring.iter().take(n).copied().zip(ring.iter().take(n).copied().cycle().skip(1)).take(count)
-        })
-        .inspect(|_| {
-            #[cfg(test)]
-            tests::SCANNED_EDGES.set(tests::SCANNED_EDGES.get() + 1);
-        })
-        .filter(|(a, b)| *a == original || *b == original)
-        .take(MAX_HANDLES)
-        .collect()
+fn shared_edges<G: std::borrow::Borrow<Geometry>>(features: impl Iterator<Item = Option<G>>, original: Coord) -> Vec<(Coord, Coord)> {
+    let mut out = Vec::new();
+    // A row at a time, as a row's geometry may be made for the pass and not outlive it.
+    for f in features.flatten() {
+        let Geometry::Polygon(polys) = f.borrow() else { continue };
+        let left = MAX_HANDLES.saturating_sub(out.len());
+        out.extend(
+            polys
+                .iter()
+                .flatten()
+                .flat_map(|ring| {
+                    let repeated = ring.len() > 1 && ring.first() == ring.last();
+                    let n = ring.len().saturating_sub(usize::from(repeated));
+                    let count = if n > 2 { n } else { n.saturating_sub(1) };
+                    ring.iter().take(n).copied().zip(ring.iter().take(n).copied().cycle().skip(1)).take(count)
+                })
+                .inspect(|_| {
+                    #[cfg(test)]
+                    tests::SCANNED_EDGES.set(tests::SCANNED_EDGES.get() + 1);
+                })
+                .filter(|(a, b)| *a == original || *b == original)
+                .take(left),
+        );
+        if out.len() >= MAX_HANDLES {
+            break;
+        }
+    }
+    out
 }
 
 /// Reprojects only the cached incident edges, including unselected neighbours. Each frame's
@@ -830,8 +845,7 @@ mod tests {
     fn app(geometries: impl Iterator<Item = Geometry>) -> RustGisApp {
         let mut session = Session::new(Project::new("Shared preview cache"));
         let mut data = Dataset::new("Parcels", rustgis_engine::data::GeometryType::Polygon, vec![]);
-        data.features =
-            geometries.enumerate().map(|(id, g)| Feature { id: id as u64, geometry: Some(g), attrs: vec![] }).collect::<Vec<_>>().into();
+        data.features = geometries.enumerate().map(|(id, g)| Feature::new(id as u64, Some(g), vec![])).collect::<Vec<_>>().into();
         let id = session.map_mut().add_dataset(data);
         session.active_layer = Some(id);
         session.map_mut().layer_mut(id).unwrap().selection = vec![0];
@@ -861,7 +875,7 @@ mod tests {
         let layer = app.session.map_mut().layer_mut(id).unwrap();
         let far =
             |x: f64| Geometry::Polygon(vec![vec![vec![Coord::new(x, 0.), Coord::new(1e9, 0.), Coord::new(x, 1.), Coord::new(x, 0.)]]]);
-        layer.dataset.features.set_geometry(0, Some(far(500_000.)));
+        layer.dataset.features.set_geometry(0, Some(far(500_000.)), &mut rustgis_data::ZmDrops::default());
         layer.touch_geometry();
         let mark = app.session.notice_mark();
         say_unplaced(&mut app);
@@ -872,7 +886,7 @@ mod tests {
         assert!(targets(&app).is_empty());
         // Two of them, selected: counted, once.
         let layer = app.session.map_mut().layer_mut(id).unwrap();
-        layer.dataset.features.set_geometry(1, Some(far(500_100.)));
+        layer.dataset.features.set_geometry(1, Some(far(500_100.)), &mut rustgis_data::ZmDrops::default());
         layer.touch_geometry();
         layer.selection = vec![0, 1, 2];
         let mark = app.session.notice_mark();
@@ -904,7 +918,7 @@ mod tests {
         ]]]);
         let layer = app.session.map_mut().layer_mut(id).unwrap();
         layer.dataset.hold_in(utm).unwrap();
-        layer.dataset.features.set_geometry(0, Some(far.clone()));
+        layer.dataset.features.set_geometry(0, Some(far.clone()), &mut rustgis_data::ZmDrops::default());
         layer.touch_geometry();
         app.run("map.projection", json!({"type": "EPSG:32631"})).unwrap();
         let cam = &mut app.session.map_mut().camera;
@@ -927,12 +941,12 @@ mod tests {
         let at = app.map.vertex_drag.unwrap().at;
         assert!((at.x - 500_044.45).abs() < 0.01 && (at.y - 12.6).abs() < 0.01, "{at:?}");
         drag_stop(&mut app);
-        let g = app.session.map().layer(id).unwrap().dataset.features.geometry(0).unwrap().clone();
+        let g = app.session.map().layer(id).unwrap().dataset.features.geometry(0).unwrap().into_owned();
         assert_eq!(g, far.move_vertex(VertexId::new(0, 0, 1), at).unwrap());
         // Deleted, the others stay as stored.
         choose(&mut app, Some((id, 0, VertexId::new(0, 0, 1))));
         assert!(delete_chosen(&mut app));
-        let g = app.session.map().layer(id).unwrap().dataset.features.geometry(0).unwrap().clone();
+        let g = app.session.map().layer(id).unwrap().dataset.features.geometry(0).unwrap().into_owned();
         assert_eq!(g, far.delete_vertex(VertexId::new(0, 0, 1)).unwrap());
     }
 
@@ -957,7 +971,7 @@ mod tests {
         drag_to(&mut app, rect, near);
         assert_eq!(app.map.vertex_drag.unwrap().snapped_lonlat, Some(target));
         drag_stop(&mut app);
-        let g = app.session.map().layer(id).unwrap().dataset.features.geometry(0).unwrap().clone();
+        let g = app.session.map().layer(id).unwrap().dataset.features.geometry(0).unwrap().into_owned();
         assert_eq!(g.vertex(VertexId::new(0, 0, 2)), Some(target), "{g:?}");
     }
 
@@ -976,7 +990,7 @@ mod tests {
         let said = |app: &RustGisApp, mark| {
             app.session.notices_since(mark).iter().filter(|n| n.text.contains("has no longitude/latitude")).count()
         };
-        let before = app.session.map().layer(id).unwrap().dataset.features.geometry(0).unwrap().clone();
+        let before = app.session.map().layer(id).unwrap().dataset.features.geometry(0).unwrap().into_owned();
         let from = lonlat_to_screen(&app, rect, Coord::new(1., 1.)).unwrap();
         assert!(drag_start(&mut app, rect, from));
         drag_to(&mut app, rect, from + egui::vec2(5.0, 5.0));
@@ -984,14 +998,14 @@ mod tests {
         let mark = app.session.notice_mark();
         drag_stop(&mut app);
         assert_eq!(said(&app, mark), 1);
-        assert_eq!(app.session.map().layer(id).unwrap().dataset.features.geometry(0), Some(&before));
+        assert_eq!(app.session.map().layer(id).unwrap().dataset.features.geometry(0).as_deref(), Some(&before));
         // A clean release moves the vertex and says nothing.
         assert!(drag_start(&mut app, rect, from));
         drag_to(&mut app, rect, from + egui::vec2(5.0, 5.0));
         let mark = app.session.notice_mark();
         drag_stop(&mut app);
         assert_eq!(said(&app, mark), 0);
-        assert_ne!(app.session.map().layer(id).unwrap().dataset.features.geometry(0), Some(&before));
+        assert_ne!(app.session.map().layer(id).unwrap().dataset.features.geometry(0).as_deref(), Some(&before));
     }
 
     /// A projection change during a drag cancels it: its place is in the old view's coordinates.
@@ -1002,14 +1016,14 @@ mod tests {
         app.session.map_mut().editing.settings.enabled = true;
         app.map.move_shared_vertices = false;
         let rect = Rect::from_min_size(Pos2::ZERO, egui::vec2(1000., 800.));
-        let before = app.session.map().layer(id).unwrap().dataset.features.geometry(0).unwrap().clone();
+        let before = app.session.map().layer(id).unwrap().dataset.features.geometry(0).unwrap().into_owned();
         let from = lonlat_to_screen(&app, rect, Coord::new(1., 1.)).unwrap();
         assert!(drag_start(&mut app, rect, from));
         drag_to(&mut app, rect, from + egui::vec2(5.0, 5.0));
         app.run("map.projection", json!({"type": "EPSG:32631"})).unwrap();
         drag_stop(&mut app);
         assert!(app.map.vertex_drag.is_none());
-        assert_eq!(app.session.map().layer(id).unwrap().dataset.features.geometry(0), Some(&before));
+        assert_eq!(app.session.map().layer(id).unwrap().dataset.features.geometry(0).as_deref(), Some(&before));
     }
 
     /// The count stops where the handles do: at their cap of placed features. With 49 placed
@@ -1031,7 +1045,7 @@ mod tests {
             Coord::new(500_000., 0.),
         ]]]);
         for r in [49, 50, 52] {
-            layer.dataset.features.set_geometry(r, Some(far.clone()));
+            layer.dataset.features.set_geometry(r, Some(far.clone()), &mut rustgis_data::ZmDrops::default());
         }
         layer.selection = (0..53).collect();
         // 49 placed, two unplaced (49, 50), the 50th placed (51): the cap; 52 is past it.
@@ -1105,7 +1119,7 @@ mod tests {
         let layer = app.session.map_mut().layer_mut(id).unwrap();
         layer.dataset.held_in = rustgis_engine::data::raster::Crs::from_epsg(32631).unwrap();
         for r in 0..n {
-            layer.dataset.features.set_geometry(r, None);
+            layer.dataset.features.set_geometry(r, None, &mut rustgis_data::ZmDrops::default());
         }
         layer.touch_geometry();
         let said = |app: &mut RustGisApp, rows: Vec<usize>| {
@@ -1193,12 +1207,9 @@ mod tests {
             vec![vec![o, a, o, b, o], vec![Coord::new(f64::EPSILON, 0.), a, b]],
         ]);
         let expected: Vec<_> = g.edges().into_iter().filter(|(_, a, b)| *a == o || *b == o).map(|(_, a, b)| (a, b)).collect();
-        let features = [
-            Feature { id: 0, geometry: Some(g), attrs: vec![] },
-            Feature { id: 1, geometry: Some(Geometry::Line(vec![vec![o, a]])), attrs: vec![] },
-        ];
+        let features = [Feature::new(0, Some(g), vec![]), Feature::new(1, Some(Geometry::Line(vec![vec![o, a]])), vec![])];
         assert_eq!(shared_edges(features.iter().map(|f| f.geometry.as_ref()), o), expected);
-        let dense = Feature { id: 2, geometry: Some(Geometry::Polygon(vec![vec![vec![o; MAX_HANDLES * 2]]])), attrs: vec![] };
+        let dense = Feature::new(2, Some(Geometry::Polygon(vec![vec![vec![o; MAX_HANDLES * 2]]])), vec![]);
         SCANNED_EDGES.set(0);
         assert_eq!(shared_edges(std::iter::once(dense.geometry.as_ref()), o).len(), MAX_HANDLES);
         assert_eq!(SCANNED_EDGES.get(), MAX_HANDLES, "also stop inside one large ring");

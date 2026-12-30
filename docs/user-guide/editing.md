@@ -30,9 +30,11 @@ Set `"newLayer":true` to create a Points layer regardless of selection; do not c
 for a point, or click each vertex and double-click to finish a line or polygon (++esc++ cancels;
 ++backspace++ or ++ctrl+z++ removes the last vertex, a traced edge a point at a time, and Undo works
 as usual once none is left).
-**Delete** (++delete++) removes the selected features across the map's layers. Edit attributes in
+**Delete** (++delete++) removes the selected features across the map's layers; while the attribute
+table is in use, the key takes only that table's rows. Edit attributes in
 the attribute table (++ctrl+t++): double-click a cell to change it. **Data › Data Design** (and
-**Data › Fields**) adds and deletes fields and calculates a field from an expression; **Calculate
+**Data › Fields**) adds fields and calculates a field from an expression; to delete a field,
+right-click its column header in the attribute table and choose **Delete Field**. **Calculate
 Geometry** (in the attribute table's toolbar) fills a new or existing numeric field with each
 feature's area, perimeter, length or X/Y coordinate, in the units you choose, for all features or
 the selected ones. Length and perimeter include feet and miles; area includes square feet (`ft2`),
@@ -113,11 +115,15 @@ you edit the value or choose units; click **Apply elevation** to apply the new i
 
 - **Modify**: move the selected features by distances east and north, rotate them, scale them, merge
   them (polygons are unioned), explode multipart features, split a line where you click, and flip
-  line direction. A single point turns and scales on itself, so Rotate and Scale leave points (text
-  graphics included) as they are: with only points selected they change nothing, say so, and add no
-  undo step. Edit › Tools lists every editing tool. In a layer held in a projected system (UTM, a
-  national grid; not Web Mercator, another world projection or a geographic system), Move, Rotate
-  and Scale work in the layer's own coordinates, as the analysis tools do: Move steps the distances
+  line direction. Heights (Z) and measures (M) stay with their vertices: a line split between two
+  vertices gets the value between theirs in both pieces (or none where either adjacent vertex has
+  none), with a notice when a value is interpolated or missing (matching endpoint values are copied
+  without a notice), and merged lines or points keep them when every one has them. Merged polygons
+  lose theirs, with a notice. A single point turns and scales on itself, so Rotate and Scale leave
+  points (text graphics included) as they are: with only points selected they change nothing, say
+  so, and add no undo step. Edit › Tools lists every editing tool. In a layer held in a projected
+  system (UTM, a national grid; not Web Mercator, another world projection or a geographic system),
+  Move, Rotate and Scale work in the layer's own coordinates, as the analysis tools do: Move steps the distances
   east and north along its grid, measured flat in its unit (so in UTM a kilometre on the grid is
   between about 0.999 and 1.0004 km on the ground, and its north is grid north; Ground to grid below
   corrects ground distances and directions to it), following the system's axes when they point west,
@@ -175,7 +181,9 @@ you edit the value or choose units; click **Apply elevation** to apply the new i
   pieces; a zigzag line can make several. The pieces keep the original's attributes. The
   original row keeps the largest piece, together with any parts of a multipart polygon that the
   line missed; every other piece becomes a feature of its own, and the pieces end up selected.
-  Holes the line misses stay in the piece around them. A line that stops inside a polygon cuts
+  Holes the line misses stay in the piece around them. The vertices of the polygon keep their
+  heights and measures; where the line crosses an edge, they are interpolated along it, and the
+  line's other vertices have none, each with a notice. A line that stops inside a polygon cuts
   nothing there; a line end within a centimetre of an edge counts as on it. When the cut
   succeeds, a notice says how many selected features the line didn't cut (`missed` in the
   result). A line that cuts none of them gives an error instead.
@@ -185,7 +193,8 @@ you edit the value or choose units; click **Apply elevation** to apply the new i
   first and last crossings is replaced by the line, keeping whichever of the two possible shapes is
   larger. A hole left wholly outside the new boundary goes with the part reshaped away, and a notice
   says how many (`holesRemoved` in the result). A reshape that would make the boundary cross itself,
-  or a hole cross its outer ring, is refused. For a line, the stretch between two crossings is
+  or a hole cross its outer ring, is refused. Heights and measures are kept as Cut Polygon keeps
+  them. For a line, the stretch between two crossings is
   replaced. A drawn line that crosses only once replaces the shorter end, so start on the line and
   draw out to extend or redirect an end (`edit.reshape={"line": …}`).
 - **Trace** (Edit › Features): while drawing a feature, a cut or a reshape, click a point on a line
@@ -654,7 +663,7 @@ attribute edits, Calculate Field):
 - **Contingent values**: the combinations of values allowed across fields.
 - **Archiving**: keeps every edit with its time; restore the layer as it was minutes ago.
 - **Relationships**: link two layers by key fields; **Related Data** selects the rows related to
-  the selection.
+  the selection. Deleting a key field removes the relationships that used it, with a notice.
 
 ## Clipboard and pop-ups
 

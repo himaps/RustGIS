@@ -97,6 +97,7 @@ pub fn export_within(
     let count = if rows.is_empty() { dataset.features.len() } else { rows.len() };
     // Keep row selection borrowed: do not copy all features or synthesize an index vector.
     for at in 0..count {
+        cancelled()?;
         let row = if rows.is_empty() { at } else { *rows.get(at).ok_or_else(|| format!("selected row index {at} is out of range"))? };
         let feature = dataset.features.row(row).ok_or_else(|| format!("feature row {row} is out of range"))?;
         let Some(geometry) = feature.geometry() else {
@@ -111,12 +112,12 @@ pub fn export_within(
         budget.add(property_reserve)?;
         let props = properties(dataset, feature.values())?;
         let mut local: BTreeMap<TileKey, Parts> = BTreeMap::new();
-        let kind = match geometry {
+        let kind = match &*geometry {
             Geometry::Point(_) | Geometry::MultiPoint(_) => mvt::GeomKind::Point,
             Geometry::Line(_) => mvt::GeomKind::LineString,
             Geometry::Polygon(_) => mvt::GeomKind::Polygon,
         };
-        match geometry {
+        match &*geometry {
             Geometry::Point(c) => {
                 let p = project(*c, &mut notices, &mut bounds)?;
                 emit(&[vec![p]], kind, min_zoom, max_zoom, &mut local, &mut budget, &mut notices)?;
@@ -206,6 +207,7 @@ pub fn export_within(
     let mut sizes = Vec::with_capacity(order.len());
     let (mut encoded_size, mut reserved) = (0usize, 0usize);
     for (_, key @ (z, x, y)) in order {
+        cancelled()?;
         let Some(features) = tiles.remove(&key) else { continue };
         let tile = mvt::Tile { layers: vec![mvt::Layer { name: source_layer.into(), extent: EXTENT, features }] };
         let estimate = tile_size(&tile)?;
@@ -402,6 +404,11 @@ fn path_centre(path: &[GC<f64>]) -> Option<f64> {
     Some((lo + hi) * 0.5)
 }
 
+/// Stops the export once its run was asked to.
+fn cancelled() -> Result<(), String> {
+    rustgis_data::progress::check().map_err(|e| e.to_string())
+}
+
 fn emit(
     rings: &[Vec<GC<f64>>],
     kind: mvt::GeomKind,
@@ -456,6 +463,7 @@ fn emit(
         let n = 1i64 << z;
         let scale = n as f64;
         for x in x0..=x1 {
+            cancelled()?;
             for y in y0..=y1 {
                 let rect = [
                     (x as f64 - BUFFER) / scale,
@@ -659,7 +667,7 @@ mod tests {
 
     fn dataset(geometry: Geometry) -> Dataset {
         let mut ds = Dataset::new("Deterministic export", geometry.kind(), vec![]);
-        ds.features.push_row(Feature { id: u64::MAX, geometry: Some(geometry), attrs: vec![] });
+        ds.features.push_row(Feature::new(u64::MAX, Some(geometry), vec![]));
         ds
     }
     fn coords(points: &[(f64, f64)]) -> Vec<Coord> {
@@ -765,10 +773,8 @@ mod tests {
         let mut ds = Dataset::new("Attributed points", GeometryType::Point, vec![]);
         ds.fields = (0..10).map(|i| Field::new(format!("f{i}"), FieldType::Text)).collect();
         ds.features = (0..8_000)
-            .map(|id| Feature {
-                id,
-                geometry: Some(Geometry::Point(Coord::new(20.0, 30.0))),
-                attrs: (0..10).map(|i| Value::Text(format!("v{i}"))).collect(),
+            .map(|id| {
+                Feature::new(id, Some(Geometry::Point(Coord::new(20.0, 30.0))), (0..10).map(|i| Value::Text(format!("v{i}"))).collect())
             })
             .collect();
         // Retained properties and encoder scratch fit, but retaining every feature's
@@ -802,11 +808,11 @@ mod tests {
         let valid = export(&ds, &[], 0, 0, "polygons")?;
         assert_eq!(only_tile(&valid.bytes)?.layers[0].features[0].id, Some(7));
         let invalid_id = 98_765_432;
-        ds.features.push_row(Feature {
-            id: invalid_id,
-            geometry: Some(Geometry::Polygon(vec![vec![coords(&[(30.0, 10.0), (40.0, 20.0), (30.0, 20.0), (40.0, 10.0), (30.0, 10.0)])]])),
-            attrs: vec![],
-        });
+        ds.features.push_row(Feature::new(
+            invalid_id,
+            Some(Geometry::Polygon(vec![vec![coords(&[(30.0, 10.0), (40.0, 20.0), (30.0, 20.0), (40.0, 10.0), (30.0, 10.0)])]])),
+            vec![],
+        ));
         let error = match export(&ds, &[], 0, 0, "polygons") {
             Ok(_) => return Err("invalid polygon returned an archive instead of rejecting the whole export".into()),
             Err(error) => error,
@@ -1056,7 +1062,7 @@ mod tests {
     #[test]
     fn selected_rows_multipart_and_invalid_coordinates() -> Result<(), String> {
         let mut ds = dataset(Geometry::MultiPoint(coords(&[(1.0, 2.0), (3.0, 4.0)])));
-        ds.features.push_row(Feature { id: 42, geometry: Some(Geometry::Point(Coord::new(10.0, 20.0))), attrs: vec![] });
+        ds.features.push_row(Feature::new(42, Some(Geometry::Point(Coord::new(10.0, 20.0))), vec![]));
         let selected = export(&ds, &[1], 0, 0, "test")?;
         assert_eq!(only_tile(&selected.bytes)?.layers[0].features[0].id, Some(42));
         assert!(export(&ds, &[2], 0, 0, "test").is_err());

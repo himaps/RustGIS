@@ -26,6 +26,30 @@ pub fn output_bytes(tokens: usize) -> usize {
     tokens.clamp(1, MAX_OUTPUT_TOKENS) * 4
 }
 
+/// The most bytes of a result given whole to a program ([`Reply::Whole`]).
+pub(crate) const MAX_WHOLE: usize = 64 << 20;
+
+/// Who a command's reply is for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Reply {
+    /// A model: cut to a budget of so many tokens, with what the run said put into the result.
+    Budget(usize),
+    /// A program (`rustgis.connect()` in Python): `{"result", "notices", "losses"}`, the result
+    /// as the command gave it and never cut. One past [`MAX_WHOLE`] is left out, said by
+    /// `"tooLarge"`.
+    Whole,
+}
+
+impl Reply {
+    /// The budget of a failure's text.
+    fn tokens(self) -> usize {
+        match self {
+            Self::Budget(tokens) => tokens,
+            Self::Whole => MAX_OUTPUT_TOKENS,
+        }
+    }
+}
+
 const MAX_READ_EXPRESSIONS: usize = 16;
 
 /// Shared tool definitions for the in-app assistant and MCP clients.
@@ -33,7 +57,7 @@ pub fn defs() -> Vec<ToolDef> {
     vec![
         ToolDef {
             name: "list_layers",
-            description: "Everything about the open project in one call: its path and unsaved changes, the view (centre, lon/lat extent, scale, projection), the active layer, its layers in table-of-contents order, top first (id, name, group, type, source, lon/lat extent and feature count (the whole table's, whatever its definition query), selection, definition query (with it, shown and shownExtent: the feature count and extent the query alone lets through, read with no map scale, time window or display filters; for a layer read in place shown counts only the features loaded, shownOf \"loaded\", and shownExtent stays the source's whole extent), renderer, labels, fields, visibility), its web tile layers (XYZ, WMS, vector tiles; index 0 on top, each with the layer it's drawn over, changed with map.setTiles), basemap, tables and layouts with their map frames.",
+            description: "Everything about the open project in one call: its path and unsaved changes, the view (centre, lon/lat extent, scale, projection), the active layer, its layers in table-of-contents order, top first (id, name, group, type, source, lon/lat extent and feature count (the whole table's, whatever its definition query), heights and measures (whether none, some or all of its features with a geometry have Z and M values; for a layer read in place, of those loaded), selection, definition query (with it, shown and shownExtent: the feature count and extent the query alone lets through, read with no map scale, time window or display filters; for a layer read in place shown counts only the features loaded, shownOf \"loaded\", and shownExtent stays the source's whole extent), renderer, labels, fields, visibility), its web tile layers (XYZ, WMS, vector tiles; index 0 on top, each with the layer it's drawn over, changed with map.setTiles), basemap, tables and layouts with their map frames.",
             schema: json!({
                 "type": "object",
                 "properties": {
@@ -72,7 +96,7 @@ pub fn defs() -> Vec<ToolDef> {
         },
         ToolDef {
             name: "run_command",
-            description: "Run a RustGIS command by id with JSON parameters, e.g. {\"command\": \"layer.zoomTo\", \"params\": {\"layer\": \"Cities\"}} (search_commands finds ids and their keys). Project edits are undoable. Use project.needsAttention to find what needs attention in the project (missing or unreadable layer sources, and layers whose features Check Geometry flagged as invalid this session, one row per layer with a count), with what to do and the actions that fix it; attention.features lists a row's flagged features a page at a time, each with actions that take that one feature by its row, id and fingerprint; attention.exclude says features (by fingerprint) or a whole layer need no attention, with a required reason the user gave, saved with the project and undoable; attention.include takes that back and attention.exclusions lists them. Source publication and other external file writes cannot be undone. Commands that read or write files, use the network or replace the project ask the user first. A notice that reports lost data with a loss code is also in the result's losses, as {code, kind, text, action}; for an assumed.* code, ask the user rather than guess. A call with a key the command doesn't read is refused and changes nothing; its error names the key and lists the command's parameters.",
+            description: "Run a RustGIS command by id with JSON parameters, e.g. {\"command\": \"layer.zoomTo\", \"params\": {\"layer\": \"Cities\"}} (search_commands finds ids and their keys). Project edits are undoable. Use project.needsAttention to find what needs attention in the project (missing or unreadable layer sources, and layers whose features Check Geometry flagged as invalid this session, one row per layer with a count), with what to do and the actions that fix it; attention.features lists a row's flagged features a page at a time, each with actions that take that one feature by its row, id and fingerprint; attention.exclude says features (by fingerprint) or a whole layer need no attention, with a required reason the user gave, saved with the project and undoable (the user approves each, seeing the reason); attention.include takes that back and attention.exclusions lists them. Source publication and other external file writes cannot be undone. Commands that read or write files, use the network or replace the project ask the user first. A notice that reports lost data with a loss code is also in the result's losses, as {code, kind, text, action}; for an assumed.* code, ask the user rather than guess. A call with a key the command doesn't read is refused and changes nothing; its error names the key and lists the command's parameters.",
             schema: json!({
                 "type": "object",
                 "properties": {
@@ -227,9 +251,17 @@ pub(crate) fn selects_layer(name: &str, args: &Value) -> bool {
     }
 }
 
+fn list_layers_params(args: &Value) -> Value {
+    json!({
+        "nameFilter": str_arg(args, "name_filter"),
+        "includeFields": args.get("include_fields").and_then(Value::as_bool).unwrap_or(true),
+    })
+}
+
 /// The executor's strict envelope is the only input to engine planning.
 pub fn policy_call(call: &ToolCall) -> Result<Option<Call>, String> {
     let c = match call.name.as_str() {
+        "list_layers" => Some(Call::command("info.project", list_layers_params(&call.args))),
         "run_command" => Some(Call::command(&str_arg(&call.args, "command").ok_or("command is required")?, params_arg(&call.args)?)),
         "run_tool" => Some(Call::tool(&str_arg(&call.args, "tool").ok_or("tool is required")?, params_arg(&call.args)?)),
         "run" => Some(Call::script(call.args.get("script").and_then(Value::as_str).ok_or("script is required")?)),
@@ -520,6 +552,11 @@ pub fn run_with_budget(s: &mut Session, call: &ToolCall, tokens: usize, scope: S
     run_tracking_pending(s, call, tokens, scope, permit).map(|(content, _)| content)
 }
 
+/// Runs `run_command` or `run_tool` for a program: [`Reply::Whole`].
+pub(crate) fn run_whole(s: &mut Session, call: &ToolCall, scope: Scope, permit: Option<Permit>) -> Result<String, CmdError> {
+    run_replying(s, call, Reply::Whole, scope, permit).map(|(content, _)| content)
+}
+
 /// Tracks deferred edits before the provider's output budget can omit the pending marker.
 pub(crate) fn run_tracking_pending(
     s: &mut Session,
@@ -532,7 +569,11 @@ pub(crate) fn run_tracking_pending(
     if call.name == "run" {
         return run_script(s, call, tokens, scope, permit);
     }
-    run_with_budget_inner(s, call, tokens, scope, permit).map_err(|e| match e {
+    run_replying(s, call, Reply::Budget(tokens), scope, permit)
+}
+
+fn run_replying(s: &mut Session, call: &ToolCall, reply: Reply, scope: Scope, permit: Option<Permit>) -> Result<(String, bool), CmdError> {
+    run_with_budget_inner(s, call, reply, scope, permit).map_err(|e| match e {
         Failure::Plain(e) => public_error(&e).into(),
         Failure::Clean(e) => e,
     })
@@ -578,14 +619,13 @@ impl CommandCompletion {
         self.said.mark = s.notice_mark();
         self.said.given = s.losses_given().to_vec();
     }
-    #[cfg(not(target_arch = "wasm32"))]
-    pub(crate) fn finish(self, s: &mut Session, result: Result<Value, String>) -> Result<String, String> {
-        self.finish_with_budget(s, result, DEFAULT_OUTPUT_TOKENS)
-    }
     pub(crate) fn finish_with_budget(self, s: &mut Session, result: Result<Value, String>, tokens: usize) -> Result<String, String> {
+        self.finish(s, result, Reply::Budget(tokens))
+    }
+    pub(crate) fn finish(self, s: &mut Session, result: Result<Value, String>, reply: Reply) -> Result<String, String> {
         result
-            .map(|value| command_result(s, value, &self.before, &self.said, tokens))
-            .map_err(|e| error_with_notices(e, s, &self.said, tokens))
+            .map(|value| command_result(s, value, &self.before, &self.said, reply))
+            .map_err(|e| error_with_notices(e, s, &self.said, reply.tokens()))
     }
 }
 
@@ -593,10 +633,39 @@ impl CommandCompletion {
 fn run_with_budget_inner(
     s: &mut Session,
     call: &ToolCall,
-    tokens: usize,
+    reply: Reply,
     scope: Scope,
     permit: Option<Permit>,
 ) -> Result<(String, bool), Failure> {
+    let tokens = reply.tokens();
+    if call.name == "list_layers" {
+        let engine = policy_call(call)?.ok_or("missing list adapter")?;
+        let params = list_layers_params(&call.args);
+        let said = Said::now(s);
+        let standalone_mcp = matches!(scope.principal(), rustgis_engine::policy::Principal::Agent { users_project: false, .. });
+        let in_memory_fallback = |s: &mut Session, scope: Scope| -> Result<Value, CmdError> {
+            s.with_scope(scope, |s| rustgis_engine::cmd::project::info_without_archive_metadata(s, &params))
+                .map_err(CmdError::from)
+                .and_then(|r| r.map_err(CmdError::from))
+        };
+        let result = match permit {
+            Some(p) => s.run_permitted(scope, p, &engine),
+            None if standalone_mcp => match s.review(&scope, &engine) {
+                Outcome::Allowed => s.run_scoped(scope, &engine),
+                // A standalone MCP server cannot display an approval card. Fall back to in-memory
+                // project state inside the caller's scope, emitting a notice for any archive whose
+                // source-layer names were not read.
+                Outcome::NeedsApproval(_) => in_memory_fallback(s, scope),
+                Outcome::Refused(error) => return Err(error.into()),
+            },
+            None => s.run_scoped(scope, &engine),
+        }
+        .map_err(|e| Failure::Clean(e.map_message(|e| public_error(&e))))?;
+        let mut withheld = Withheld::default();
+        let value = public_metadata(result, 0, &mut withheld);
+        let value = with_notice_text(value, said.notices(s).into_iter().map(public_text).collect());
+        return Ok((finish_result(s, value, tokens, withheld), false));
+    }
     if matches!(call.name.as_str(), "run_command" | "run_tool") {
         if call.name == "run_command" && str_arg(&call.args, "command").is_some_and(|id| id.starts_with("ui.")) {
             return Err("ui.* commands only open panes and dialogs; the assistant can't use them".into());
@@ -609,7 +678,7 @@ fn run_with_budget_inner(
         }
         .map_err(|e| Failure::Clean(e.map_message(|e| error_with_notices(e, s, &said, tokens))))?;
         let pending = pending_call_edit(s, call, &result);
-        return Ok((command_result(s, result, &before, &said, tokens), pending));
+        return Ok((command_result(s, result, &before, &said, reply), pending));
     }
     if permit.is_some() {
         return Err("this approval is for an executable call".into());
@@ -640,10 +709,6 @@ fn pending_edit(s: &Session, id: &str, result: &Value) -> bool {
 fn run_read(s: &mut Session, call: &ToolCall, tokens: usize) -> Result<String, String> {
     let a = &call.args;
     let v = match call.name.as_str() {
-        "list_layers" => s.run(
-            "info.project",
-            &json!({"nameFilter": str_arg(a, "name_filter"), "includeFields": a.get("include_fields").and_then(Value::as_bool).unwrap_or(true)}),
-        )?,
         "search_commands" => search_commands(s, a)?,
         "search_tools" => search_tools(a)?,
         "describe_tool" => describe_tool(a)?,
@@ -752,13 +817,55 @@ fn public_metadata(value: Value, depth: usize, withheld: &mut Withheld) -> Value
 }
 
 /// Cleans the arbitrary command payload before adding adapter-owned notices/layer metadata.
-fn command_result(s: &mut Session, value: Value, before: &[(String, Vec<u32>)], said: &Said, tokens: usize) -> String {
+fn command_result(s: &mut Session, value: Value, before: &[(String, Vec<u32>)], said: &Said, reply: Reply) -> String {
     let mut withheld = Withheld::default();
     let value = public_addresses(value, 0, &mut withheld);
+    let tokens = match reply {
+        Reply::Budget(tokens) => tokens,
+        Reply::Whole => return whole_result(s, value, said, withheld, MAX_WHOLE),
+    };
     let value = with_notice_text(with_new_layers(value, s, before), said.notices(s).into_iter().map(public_text).collect());
     // Added after cleaning: its keys and codes are fixed, and its text was cleaned on its own.
     let losses = losses_since(s, said);
     finish_with_losses(s, value, losses, tokens, withheld, false)
+}
+
+/// [`Reply::Whole`]: `value`, cleaned already, beside what the run said, in at most `max` bytes.
+/// Written as it goes and given up where it passes them, so a huge result isn't built as text.
+fn whole_result(s: &mut Session, value: Value, said: &Said, withheld: Withheld, max: usize) -> String {
+    let notices: Vec<String> = said.notices(s).into_iter().map(public_text).collect();
+    let losses = losses_since(s, said);
+    let Value::Object(mut out) = with_withheld(s, json!({"result": value, "notices": notices, "losses": losses}), withheld) else {
+        return "{}".into();
+    };
+    let mut text = Within { bytes: Vec::new(), max };
+    if serde_json::to_writer(&mut text, &out).is_ok()
+        && let Ok(text) = String::from_utf8(text.bytes)
+    {
+        return text;
+    }
+    out.insert("result".into(), Value::Null);
+    out.insert("tooLarge".into(), json!(max));
+    Value::Object(out).to_string()
+}
+
+/// Bytes written up to `max`, and an error past it.
+struct Within {
+    bytes: Vec<u8>,
+    max: usize,
+}
+
+impl std::io::Write for Within {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        if self.bytes.len().saturating_add(buf.len()) > self.max {
+            return Err(std::io::Error::other("the result is too large"));
+        }
+        self.bytes.extend_from_slice(buf);
+        Ok(buf.len())
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
 }
 
 /// Publishes counted projection losses without sending the completed envelope through a second redactor.
@@ -1058,6 +1165,15 @@ impl Said {
         notices.extend(s.notices_since(self.mark).iter().map(|n| n.text.clone()));
         notices
     }
+}
+
+/// What `draw` says while it runs: its notices, and those that report a loss as [`losses_since`]
+/// gives them.
+pub(crate) fn saying<T>(s: &mut Session, draw: impl FnOnce(&mut Session) -> T) -> (T, Vec<String>, Vec<Value>) {
+    let said = Said::now(s);
+    let drawn = draw(s);
+    let notices = said.notices(s).into_iter().map(public_text).collect();
+    (drawn, notices, losses_since(s, &said))
 }
 
 /// The notices since `said` that report a classified loss, as `{code, kind, text, action}`: the
@@ -1497,7 +1613,11 @@ fn describe_tool(a: &Value) -> Result<Value, String> {
             json!({"name": p.name, "label": p.label, "kind": kind, "required": p.required, "default": p.default, "help": clip(p.help, 300)})
         })
         .collect();
-    Ok(json!({"id": t.id, "name": t.name, "toolbox": t.toolbox, "summary": t.summary, "params": params}))
+    let mut described = json!({"id": t.id, "name": t.name, "toolbox": t.toolbox, "summary": t.summary, "params": params});
+    if let Some(heights) = t.heights() {
+        described["heights"] = json!(heights.help());
+    }
+    Ok(described)
 }
 
 /// The rows `read_features` reads: a vector layer's or a standalone table's.
@@ -1663,7 +1783,7 @@ fn read_features(s: &Session, a: &Value) -> Result<Value, String> {
             o.insert("_id".into(), json!(f.id()));
             // Where it is (its extent's centre, in longitude/latitude), for zooming or going to it.
             // Left out where it isn't a place (`point` gives only finite ones).
-            if let Some(c) = f.geometry().zip(lonlat.as_ref()).and_then(|(g, lonlat)| lonlat.point(g.extent().center())) {
+            if let Some(c) = f.has_geometry().then(|| f.extent()).zip(lonlat.as_ref()).and_then(|(e, lonlat)| lonlat.point(e.center())) {
                 o.insert("_lon".into(), json!((c.x * 1e5).round() / 1e5));
                 o.insert("_lat".into(), json!((c.y * 1e5).round() / 1e5));
             }
@@ -1834,6 +1954,13 @@ pub fn context(s: &Session) -> String {
             };
             format!("\n- \"{}\" (id {}, {}, {size}", l.name, l.id, l.geometry_type().label())
         };
+        // Only a layer that has them says so: most have neither.
+        let (heights, measures) = rustgis_engine::cmd::project::heights_and_measures(l);
+        for (what, held) in [("heights (Z)", heights), ("measures (M)", measures)] {
+            if let Some(held @ ("some" | "all")) = held {
+                line.push_str(&format!(", {what} on {held}{}", if l.is_streamed() { " of those loaded" } else { "" }));
+            }
+        }
         if !l.visible {
             line.push_str(", hidden");
         }
@@ -2531,6 +2658,18 @@ mod tests {
         let expected = "Tool result: 1 object(s) were withheld because redacted field names coincide.";
         assert_eq!(read["notices"], json!([expected]));
         assert_eq!(s.notices_since(mark).iter().map(|n| n.text.as_str()).collect::<Vec<_>>(), [expected]);
+    }
+
+    #[test]
+    fn a_whole_result_past_the_limit_is_left_out_and_said() {
+        let mut s = Session::new(rustgis_engine::Project::default());
+        let said = Said::now(&mut s);
+        s.notify("said by the run".to_string(), false);
+        let result = json!({"rows": "x".repeat(100), "notices": ["the command's own"]});
+        let mut give =
+            |max| -> Value { serde_json::from_str(&whole_result(&mut s, result.clone(), &said, Withheld::default(), max)).unwrap() };
+        assert_eq!(give(1000), json!({"result": result, "notices": ["said by the run"], "losses": []}));
+        assert_eq!(give(100), json!({"result": null, "tooLarge": 100, "notices": ["said by the run"], "losses": []}));
     }
 
     #[test]

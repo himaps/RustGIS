@@ -356,7 +356,7 @@ pub fn fold_lon(x: f64) -> f64 {
 }
 
 /// A longitude difference (degrees) folded into −180..180.
-fn wrap_lon(d: f64) -> f64 {
+pub fn wrap_lon(d: f64) -> f64 {
     let w = (d + 180.0).rem_euclid(360.0) - 180.0;
     if w.is_finite() { w } else { 0.0 }
 }
@@ -513,6 +513,16 @@ pub fn extent_reaches_both_poles(e: &Extent) -> bool {
     !e.is_empty() && at_pole(e.max_y) && e.max_y > 0.0 && at_pole(e.min_y) && e.min_y < 0.0
 }
 
+/// Whether a box in longitude/latitude may hold a ring whose area has no side to read: one
+/// through both poles ([`extent_reaches_both_poles`]), or one that loops around a pole and is
+/// refused ([`ring_loop_is_refused`]), whose longitudes span more than 180° as every loop's do
+/// ([`ring_pole_turns`] of a ring within 180° sums steps that cancel). A layer whose box doesn't
+/// has no such ring, so its rings needn't be read for one. A layer spanning the world (most world
+/// polygon layers) is read for one.
+pub fn extent_may_hold_ambiguous_area(e: &Extent) -> bool {
+    extent_reaches_both_poles(e) || (!e.is_empty() && e.width() > 180.0)
+}
+
 /// Whether a ring through both poles winds beyond one complete surface.
 ///
 /// Such a ring has no single enclosed region: closing its winding at either pole gives areas a
@@ -630,6 +640,14 @@ pub fn pole_loop(ring: &[Coord], side: LoopSide) -> PoleLoop {
     let q_pole = authalic_q(90.0);
     let rq2 = WGS84_A * WGS84_A * q_pole / 2.0;
     pole_loop_on(ring, side, rq2, |steps| authalic_integral(ring, steps.iter().copied()))
+}
+
+/// Whether `ring` loops around a pole and encloses another side where its source says the polygon
+/// lies on the left of its rings (a `hole` is then on its own right) than where nothing says which
+/// ([`LoopSide::Smaller`]): what losing or gaining that statement changes.
+pub fn loop_changes_side(ring: &[Coord], hole: bool) -> bool {
+    let left = pole_loop(ring, if hole { LoopSide::Right } else { LoopSide::Left });
+    left != PoleLoop::NotALoop && left != pole_loop(ring, LoopSide::Smaller)
 }
 
 /// [`pole_loop`] on a surface of `r2` times 4π, its integral ∮ sin(latitude) dλ given by
@@ -1122,18 +1140,27 @@ pub fn geodesic_ring_area_m2(ring: &[Coord]) -> f64 {
 /// full turn (`full`), an edge to or from a pole takes its step at the pole ([`pole_sine`]), as the
 /// ellipsoid's [`authalic_ring_area_m2`] does; other rings keep each edge straight in longitude and
 /// latitude.
+///
+/// The sum is the area towards the South Pole, so a ring that winds round the globe and is closed
+/// at the North Pole, a vertex of its, is short of that pole's own turn, which is added: without it
+/// a triangle with one corner there would be the whole sphere (#5280).
 fn sphere_ring_area_m2(ring: &[Coord], steps: impl Iterator<Item = f64>, full: bool) -> f64 {
     if ring.len() < 3 {
         return 0.0;
     }
     let sin = |c: &Coord| c.y.to_radians().sin();
+    let mut wound = 0.0;
     let total = compensated_sum(ring.iter().zip(ring.iter().cycle().skip(1)).zip(steps).map(|((p1, p2), dlon)| {
+        wound += dlon;
         let sines = match pole_sine(p1.y, p2.y).filter(|_| full) {
             Some(s) => 2.0 * s,
             None => sin(p1) + sin(p2),
         };
         dlon.to_radians() * (2.0 + sines)
     }));
+    let turns = (wound / 360.0).round();
+    let reaches = |north: bool| ring.iter().any(|c| at_pole(c.y) && (c.y > 0.0) == north);
+    let total = if !full && turns != 0.0 && reaches(true) && !reaches(false) { total - turns * 8.0 * std::f64::consts::PI } else { total };
     (total * EARTH_RADIUS_M * EARTH_RADIUS_M / 2.0).abs()
 }
 
@@ -1772,6 +1799,28 @@ mod tests {
                 let area = geodesic_ring_area_m2(&ring);
                 assert!(area.is_finite() && (area / surface - 1.0).abs() < 1e-12, "{area}");
                 assert!(wgs84_ring_perimeter_area_m2(&ring).1.is_finite());
+            }
+        }
+    }
+
+    /// A ring that winds round a pole with a vertex on it (a corner 5 m away, from a polar map) is
+    /// the shape it traces at either pole, and not the rest of the Earth (#5280).
+    #[test]
+    fn a_ring_winding_round_a_pole_with_a_corner_there_is_the_shape_it_traces() {
+        for pole in [1.0, -1.0] {
+            let ring = |corner: f64| [(0.0, corner), (120.0, 89.0), (240.0, 89.0)].map(|(x, y)| Coord::new(x, y * pole));
+            // Two sides of 111.7 km, 120 degrees apart.
+            let expected = 0.5 * 111_693.9f64.powi(2) * 120f64.to_radians().sin();
+            for corner in [89.99995, 90.0] {
+                let mut ring = ring(corner).to_vec();
+                for _ in 0..2 {
+                    let (_, area) = wgs84_ring_perimeter_area_m2(&ring);
+                    assert!((area / expected - 1.0).abs() < 1e-3, "{pole} {corner}: {area}");
+                    let sphere = geodesic_ring_area_m2(&ring);
+                    // (Its edges straight in longitude and latitude: within the cap above 89°.)
+                    assert!((expected..3.95e10).contains(&sphere), "{pole} {corner}: {sphere}");
+                    ring.reverse();
+                }
             }
         }
     }

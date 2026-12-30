@@ -3,7 +3,7 @@
 //! SQLite (`gpkg`), which uses the R-tree index; here a read scans the table, testing the envelope
 //! in each geometry's header before decoding it.
 
-use super::{Batch, FeatureSource, Reproject, Request, Sampler, Shared, SourceInfo, clamp_limit};
+use super::{Batch, FeatureSource, GeometryLost, Lost, Reproject, Request, Sampler, Shared, SourceInfo, clamp_limit};
 use crate::sqlite::{Db, Table, Val};
 use crate::{DataError, Feature, Field, FieldType, GeometryType, Result, Value, wkb};
 use rustgis_geom::Extent;
@@ -220,7 +220,7 @@ impl GpkgMemSource {
             .iter()
             .find(|t| t.name.eq_ignore_ascii_case(&table_name))
             .cloned()
-            .ok_or_else(|| DataError::Format(format!("GeoPackage: no table '{table_name}'")))?;
+            .ok_or_else(|| DataError::Format(format!("GeoPackage: no table '{table_name}' (views aren't read in the browser)")))?;
         let geom_col = table
             .columns
             .iter()
@@ -266,11 +266,9 @@ impl GpkgMemSource {
             indexed: false,
             notes,
             zm_dropped: false,
+            crs_block: reproject.vertical(),
         };
-        info.note_columns(
-            &left_out,
-            ["of a type RustGIS has no field for was left out", "of types RustGIS has no field for were left out"],
-        );
+        info.note_columns(&left_out, super::NO_FIELD_FOR);
         let mut src = GpkgMemSource { info, db, table, geom_col, field_cols, reproject };
         // The extent the file declares, else the envelopes in the geometry headers.
         let native = match declared.filter(|e| !e.is_empty()) {
@@ -281,36 +279,7 @@ impl GpkgMemSource {
         if src.info.geometry_type == GeometryType::None {
             src.info.geometry_type = src.peek_kind();
         }
-        // Z and M are 0 (none), 1 (every geometry) or 2 (optional: looked for in the first rows).
-        let (z, m) = (int(get(gc, "z")).unwrap_or(0), int(get(gc, "m")).unwrap_or(0));
-        if (z == 1 || m == 1) && src.info.count != Some(0) {
-            // Every geometry has them; how many rows have one isn't known without a scan (an empty
-            // table has none).
-            src.info.drop_zm(None);
-        } else if z == 2 || m == 2 {
-            match src.peek_zm() {
-                Some(true) => src.info.drop_zm(None),
-                Some(false) => {}
-                None => src.info.notes.push("couldn't tell whether it has Z or M values, which RustGIS doesn't keep"),
-            }
-        }
         Ok(src)
-    }
-
-    /// Whether any of the first few geometries has Z or M values (the scan stops there); `None`
-    /// when they can't be read.
-    fn peek_zm(&self) -> Option<bool> {
-        let mut found = false;
-        let mut looked = 0;
-        let read = self.db.rows(&self.table, |_, r| {
-            // Every row counts, so a table of empty geometries isn't read to its end.
-            looked += 1;
-            if let Some(Val::Blob(b)) = r.get(self.geom_col) {
-                found |= super::gpkg_blob::split_blob(b).is_some_and(|(_, body)| wkb::has_zm(body));
-            }
-            if found || looked >= 16 { ControlFlow::Break(()) } else { ControlFlow::Continue(()) }
-        });
-        read.ok().map(|()| found)
     }
 
     /// The geometry type of a table declared as plain `GEOMETRY`, from its first few geometries
@@ -420,7 +389,7 @@ impl FeatureSource for GpkgMemSource {
         }
         // A whole read knows its count; an extent, bounded natively or not, is matched as it goes.
         let mut sample = if req.extent.is_none() { Sampler::with_total(limit, self.info.count.unwrap_or(0)) } else { Sampler::new(limit) };
-        let (mut skipped, mut unread_dates, mut rounded_dates, mut not_utf8) = (0, Vec::new(), Vec::new(), Vec::new());
+        let mut skipped = 0;
         let mut failed = None;
         crate::progress::begin(self.info.count.and_then(|n| usize::try_from(n).ok()).unwrap_or(0));
         self.db
@@ -435,8 +404,9 @@ impl FeatureSource for GpkgMemSource {
                     // has no place to match an extent.
                     Some(Val::Null | Val::Blob(_)) | None => {
                         if req.extent.is_none() && sample.wants() {
-                            let attrs = self.attrs(r, &mut unread_dates, &mut rounded_dates, &mut not_utf8);
-                            sample.keep((Feature { id: rowid as u64, geometry: None, attrs }, false));
+                            let mut lost = Lost::default();
+                            let attrs = self.attrs(r, &mut lost.unread_dates, &mut lost.rounded_dates, &mut lost.not_utf8);
+                            sample.keep((Feature::new(rowid as u64, None, attrs), lost.of_feature()));
                         }
                         return ControlFlow::Continue(());
                     }
@@ -467,11 +437,19 @@ impl FeatureSource for GpkgMemSource {
                 if !placed.inside || (!known && !sample.wants()) {
                     return ControlFlow::Continue(());
                 }
-                let geometry = placed.geometry;
-                let part = wkb::drops_members(body, &geometry);
+                let part = wkb::drops_members(body, &placed.geometry);
+                let (shape, infinite) = match wkb::shape(placed.geometry, body) {
+                    Ok(read) => read,
+                    Err(e) => {
+                        failed = Some(e);
+                        return ControlFlow::Break(());
+                    }
+                };
+                let mut lost = Lost::default();
+                lost.geometry(GeometryLost { part, infinite });
                 // Integer keys, negative ones too, map to distinct ids.
-                let attrs = self.attrs(r, &mut unread_dates, &mut rounded_dates, &mut not_utf8);
-                sample.keep((Feature { id: rowid as u64, geometry: Some(geometry), attrs }, part));
+                let attrs = self.attrs(r, &mut lost.unread_dates, &mut lost.rounded_dates, &mut lost.not_utf8);
+                sample.keep((Feature::with_shape(rowid as u64, Some(shape), attrs), lost.of_feature()));
                 ControlFlow::Continue(())
             })
             .map_err(err)?;
@@ -479,18 +457,10 @@ impl FeatureSource for GpkgMemSource {
             return Err(e);
         }
         let (matched, complete) = (sample.seen(), sample.complete());
-        let (features, parts) = sample.features();
-        Ok(Batch {
-            matched,
-            complete,
-            features,
-            skipped,
-            unread_dates,
-            rounded_dates,
-            null_text: Vec::new(),
-            notes: parts.into_iter().collect(),
-            not_utf8,
-        })
+        let (features, lost) = sample.features();
+        let mut out = Batch { matched, complete, features, skipped, ..Batch::default() };
+        lost.say(&mut out);
+        Ok(out)
     }
 
     /// The upload is held in memory already, so every table can be visited.
@@ -571,7 +541,7 @@ impl GpkgMemSource {
                         return ControlFlow::Continue(());
                     }
                     if let Some(check) = workspace
-                        && let Err(error) = check(counts.saturating_add(decoder).saturating_add(wkb::decode_workspace(body)))
+                        && let Err(error) = check(counts.saturating_add(decoder).saturating_add(wkb::shape_workspace(body)))
                     {
                         failed = Some(error);
                         return ControlFlow::Break(());
@@ -584,7 +554,15 @@ impl GpkgMemSource {
                         return ControlFlow::Continue(());
                     }
                     lossy = wkb::drops_members(body, &placed.geometry).then_some(body);
-                    Some(placed.geometry)
+                    let (shape, infinite) = match wkb::shape(placed.geometry, body) {
+                        Ok(read) => read,
+                        Err(e) => {
+                            failed = Some(e);
+                            return ControlFlow::Break(());
+                        }
+                    };
+                    out.notes.count_infinite_zm(infinite.into());
+                    Some(shape)
                 }
                 // Without geometry (NULL, or an empty one): kept unless an extent is asked for.
                 Some(Val::Null | Val::Blob(_)) | None if req.extent.is_none() => None,
@@ -615,8 +593,8 @@ impl GpkgMemSource {
             }
             self.fill_attrs(r, &mut out.unread_dates, &mut out.rounded_dates, &mut out.not_utf8, &mut attrs);
             out.matched += 1;
-            let feature = Feature { id: rowid as u64, geometry, attrs };
-            match super::split::push(&mut sink, feature, lossy.is_some(), lossy, live) {
+            let feature = Feature::with_shape(rowid as u64, geometry, attrs);
+            match super::split::push(&mut sink, feature, lossy.is_some(), lossy, live, true) {
                 Ok(lost) => {
                     part_kept += usize::from(lost);
                     ControlFlow::Continue(())

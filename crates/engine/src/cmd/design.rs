@@ -3,7 +3,7 @@
 //! Corrections. Every feature edit goes through [`apply`], which enforces the layer's design.
 
 use rustgis_data::value::PastClasses;
-use rustgis_data::{Feature, FieldType, Geometry, GeometryType, RowRef, Value, ValueRef};
+use rustgis_data::{Feature, FieldType, Geometry, GeometryType, GeometryZ, RowRef, Value, ValueRef};
 use rustgis_geom::{
     Aeqd, Coord, Extent, MAX_LAT, POLE_TOLERANCE, SphericalMean, haversine_m, lonlat_to_merc, lonlat_to_plane, merc_to_lonlat,
     plane_to_lonlat,
@@ -15,7 +15,7 @@ use serde_json::{Value as Json, json};
 use std::borrow::Cow;
 use std::collections::HashMap;
 
-use super::{b, f, need_feature_layer, ps};
+use super::{b, f, kept, need_feature_layer, ps};
 use crate::{CmdResult, CommandSpec as C, OnACopy, Session};
 
 mod shared_vertex;
@@ -226,8 +226,10 @@ pub(crate) fn display_area_messages<'a>(layers: impl Iterator<Item = &'a rustgis
     let (mut rings, mut features, mut names, mut windowed) = (0usize, 0usize, Vec::new(), false);
     for layer in layers.filter(|layer| has_area_display(layer)) {
         let before = features;
-        // Kept with the layer, and found without reading its rings when it doesn't reach both
-        // poles (#4381): applying or pasting a symbology doesn't read every feature again.
+        // Kept with the layer, and found without reading its rings when it neither reaches both
+        // poles nor spans more than 180° of longitude (#4381, #5280); a layer only that wide counts
+        // none here until the background check has counted it. Applying or pasting a symbology
+        // doesn't read every feature again.
         let counts = layer
             .source
             .as_ref()
@@ -308,6 +310,12 @@ pub(crate) fn deletes_without_editing(l: &rustgis_map::Layer) -> bool {
     l.graphics && l.design.is_empty()
 }
 
+/// Why a layer's rows cannot be deleted with the map's current editing setting: editing is off and
+/// the layer is not a plain graphics layer.
+pub fn layer_delete_disabled(s: &Session, l: &rustgis_map::Layer) -> Option<&'static str> {
+    (!s.map().editing.settings.enabled && !deletes_without_editing(l)).then_some(EDITING_DISABLED)
+}
+
 /// Most edits an archive keeps.
 const MAX_ARCHIVE: usize = 100_000;
 
@@ -367,7 +375,7 @@ fn apply_core<B: AsPrior>(
     let (layer_name, layer_crs) = s.map().layer(id).map(|l| (l.name.clone(), l.dataset.coord_crs())).ok_or("no such layer")?;
     let to_surface = match &elevation {
         Elevation::Surface(name) if !new_rows.is_empty() && samples.is_none() => {
-            match surface_layer(s, name).and_then(|l| l.raster.as_ref()?.data.as_ref()).map(|r| r.crs) {
+            match surface_layer(s, name).and_then(|l| l.raster.as_ref()?.preview_ok("determining the coordinate system")).map(|r| r.crs) {
                 Some(crs) if crs != layer_crs => Some(layer_crs.to(crs).map_err(|e| format!("{layer_name}: {e}"))),
                 _ => None,
             }
@@ -376,7 +384,12 @@ fn apply_core<B: AsPrior>(
     };
     let overview_surface = match &elevation {
         Elevation::Surface(name) if !new_rows.is_empty() && samples.is_none() => surface_layer(s, name)
-            .filter(|l| l.raster.as_ref().and_then(|r| r.data.as_ref()).is_some_and(|r| r.overview.is_some()))
+            .filter(|l| {
+                l.raster
+                    .as_ref()
+                    .and_then(|r| r.preview_ok("detecting overview inputs for a loss notice"))
+                    .is_some_and(|r| r.overview.is_some())
+            })
             .map(|l| l.name.clone()),
         _ => None,
     };
@@ -387,7 +400,11 @@ fn apply_core<B: AsPrior>(
             Elevation::Constant(z) => Ok(Some(*z)),
             Elevation::Surface(name) => {
                 let Some(c) = g.label_point() else { return Ok(None) };
-                let Some(r) = surface_layer(s, name).and_then(|l| l.raster.as_ref()?.data.as_ref()) else { return Ok(None) };
+                let Some(r) =
+                    surface_layer(s, name).and_then(|l| l.raster.as_ref()?.preview_ok("surface sampling uses tiles where available"))
+                else {
+                    return Ok(None);
+                };
                 let w = match &to_surface {
                     Some(Err(e)) => return Err(e.clone()),
                     Some(Ok(to)) => to.point(c).ok_or_else(|| {
@@ -416,7 +433,7 @@ fn apply_core<B: AsPrior>(
         let z = match &samples {
             Some(samples) => *samples.values.get(i).ok_or("the prepared surface heights do not match the added features")?,
             None => match stored {
-                Some(g) => z_of(s, g)?,
+                Some(g) => z_of(s, &g)?,
                 None => None,
             },
         };
@@ -585,7 +602,7 @@ fn apply_core<B: AsPrior>(
     }
     if let Elevation::Surface(surface) = &elevation {
         let missing =
-            zs.iter().filter(|(r, z)| z.is_none() && s.map().layer(id).and_then(|l| l.dataset.features.geometry(*r)).is_some()).count();
+            zs.iter().filter(|(r, z)| z.is_none() && s.map().layer(id).is_some_and(|l| l.dataset.features.has_geometry(*r))).count();
         if missing > 0 {
             s.notify_loss(
                 rustgis_data::loss::LossCode::DroppedCalculationResult,
@@ -798,7 +815,7 @@ pub fn commands() -> Vec<C> {
     vec![
         // Data design.
         C::new("data.domain", "Domains", "Data › Data Design", domain).roles(&[]).effects(crate::policy::Effects::NONE).when(need_feature_layer).params(
-            r#"{"layer"?, "field": string, "coded"?: [[code, description], …], "min"?: number, "max"?: number, "clear"?: bool, "force"?: bool (set it even though existing values fall outside)}"#,
+            r#"{"layer"?, "field": string, "coded"?: [[code, description], …] (or min and max, not both), "min"?: number, "max"?: number, "clear"?: bool, "force"?: bool (set it even though existing values fall outside)}"#,
         ),
         C::new("data.subtypes", "Subtypes", "Data › Data Design", subtypes).roles(&[]).effects(crate::policy::Effects::NONE).when(need_feature_layer).params(
             r#"{"layer"?, "field": integer field, "subtypes": [{"code": n, "name": string, "defaults"?: {field: value}}], "symbolize"?: bool, "clear"?: bool}"#,
@@ -902,7 +919,12 @@ pub fn commands() -> Vec<C> {
         // Modify features.
         C::new("edit.move", "Move", "Edit › Features › Modify", |s, p| {
             let unit = distance_unit_metres(p)?;
-            let (mut dx, mut dy) = (f(p, "dx").unwrap_or(0.0) * unit, f(p, "dy").unwrap_or(0.0) * unit);
+            // A distance that is given and isn't a number is refused, not read as none (#5692).
+            let (east, north) = (f(p, "dx"), f(p, "dy"));
+            kept(p, "dx", east, "dx takes a number")
+                .and(kept(p, "dy", north, "dy takes a number"))
+                .map_err(|e| rustgis_data::error::ErrorCode::InvalidParameter.message(e))?;
+            let (mut dx, mut dy) = (east.unwrap_or(0.0) * unit, north.unwrap_or(0.0) * unit);
             if let Some((k, rot)) = s.map().editing.settings.ground_to_grid {
                 (dx, dy) = ground_to_grid(dx, dy, k, rot);
             }
@@ -923,7 +945,7 @@ pub fn commands() -> Vec<C> {
                     // it back in them). A feature with a place that can't be given there stays
                     // as it is (`modify_in` counts it).
                     let Some(own) = l.dataset.features.geometry(*r) else { continue };
-                    let Some(g) = rustgis_data::Dataset::converted_to_lonlat(&to, own) else { continue };
+                    let Some(g) = rustgis_data::Dataset::converted_to_lonlat(&to, &own) else { continue };
                     if !within_square(&g) {
                         continue;
                     }
@@ -1021,17 +1043,11 @@ pub fn commands() -> Vec<C> {
         }).roles(&[]).effects(crate::policy::Effects::NONE)
         .when(need_editable_selection)
         .params(r#"{"factor": number}"#),
-        C::new("edit.flip", "Flip Line", "Edit › Features › Modify", |s, _| {
-            // Only the vertices' order changes, so in the layer's own coordinates, as stored.
-            modify_in(s, |_| Space::Own, |_, g| match g {
-                Geometry::Line(parts) => Ok(Some(Geometry::Line(parts.iter().rev().map(|p| p.iter().rev().copied().collect()).collect()))),
-                _ => Ok(None),
-            })
-        }).roles(&[]).effects(crate::policy::Effects::NONE)
+        C::new("edit.flip", "Flip Line", "Edit › Features › Modify", |s, _| flip(s)).roles(&[]).effects(crate::policy::Effects::NONE)
         .when(need_editable_selection),
         C::new("edit.setGeometry", "Set Geometry", "Edit › Features › Modify", set_geometry).inputs(super::Inputs::single_layer).roles(&[]).effects(crate::policy::Effects::NONE)
             .when(need_editable)
-            .params(r#"{"layer"?, "row": number, "geometry": GeoJSON geometry}"#),
+            .params(r#"{"layer"?, "row": number, "geometry": GeoJSON geometry (the third number of a position is its height)}"#),
         C::new("edit.vertex", "Edit Vertex", "Edit › Features › Modify", edit_vertex).inputs(super::Inputs::single_layer).roles(&[]).effects(crate::policy::Effects::NONE).when(need_editable).params(
             r#"{"layer"?, "row": number, "action": "move"|"insert"|"delete", "part"?: number, "ring"?: number, "index": number (insert: the vertex the new one follows), "lon"?, "lat"?, "x"?, "y"? (in place of lon/lat: in the layer's own coordinates, written as they are)}"#,
         ),
@@ -1051,6 +1067,7 @@ pub fn commands() -> Vec<C> {
             r#"{"from": [lon, lat], "to": [lon, lat], "layer"?, "row"?: number (else the nearest edge within the tolerance), "tolerancePx"?: number (default: the snapping tolerance); returns fromOffM and toOffM: Web Mercator metres, or metres of the grid of a layer held in a projected system}"#,
         ),
         C::new("edit.traverse", "Traverse", "Edit › Features › Modify", traverse).inputs(new_feature_inputs).roles(&[]).effects(crate::policy::Effects::NONE).when(need_editable)
+            .scoped_read(crate::ScopedRead::Surface)
             .read_ahead("Read Surface Elevation", true, super::reads::surface_ahead)
             .params(
             r#"{"layer"?, "start": [lon, lat], "units"?: "Meters" (default)|"Feet"|"Kilometers"|"Miles", "legs": [{"distance": number, "bearing": degrees from north}]} (closed in a polygon layer, open in a line layer)"#,
@@ -1102,6 +1119,7 @@ pub fn commands() -> Vec<C> {
         ),
         C::new("topology.validate", "Error Inspector", "Edit › Manage Edits", topology_validate).inputs(validation_inputs).roles(&[]).effects(crate::policy::Effects::NONE).view()
             .on_a_copy(OnACopy::UnlessItTouchesFiles)
+            .scoped_read(crate::ScopedRead::Native)
             .read_ahead("Error Inspector", true, |s, p, _| Ok(topology_ahead(s, p).into()))
             .params(r#"{"toleranceM"?: metres (dangles)}"#),
     ]
@@ -1450,7 +1468,7 @@ fn move_planes(
         let to = l.dataset.shown_conversion()?;
         for r in &l.selection {
             let Some(g) = l.dataset.features.geometry(*r) else { continue };
-            if let Some(g) = rustgis_data::Dataset::converted_to_lonlat(&to, g) {
+            if let Some(g) = rustgis_data::Dataset::converted_row_to_lonlat(&to, g) {
                 selected.push(((l.id, *r), g));
             }
         }
@@ -1714,7 +1732,22 @@ enum Space {
 fn modify_in(
     s: &mut Session,
     space: impl Fn(u32) -> Space,
+    change: impl FnMut((u32, usize), &Geometry) -> Result<Option<Geometry>, String>,
+) -> CmdResult {
+    // Said however the edit ends: a standalone rollback withdraws it, while a non-atomic plugin
+    // step that fails on a later layer keeps earlier layers' writes and their notice.
+    let mut drops = rustgis_data::ZmDrops::default();
+    let done = modify_in_counting(s, space, change, &mut drops);
+    super::edit::say_zm_drops(s, &drops, "Modify");
+    done
+}
+
+/// [`modify_in`], counting into `drops` any rows whose heights and measures it dropped.
+fn modify_in_counting(
+    s: &mut Session,
+    space: impl Fn(u32) -> Space,
     mut change: impl FnMut((u32, usize), &Geometry) -> Result<Option<Geometry>, String>,
+    drops: &mut rustgis_data::ZmDrops,
 ) -> CmdResult {
     let mut n = 0;
     let mut unplaced: Vec<(String, usize)> = Vec::new();
@@ -1735,7 +1768,7 @@ fn modify_in(
             let Some(own) = l.dataset.features.geometry(r) else { continue };
             let g = match &to {
                 Some(to) => {
-                    let Some(lonlat) = rustgis_data::Dataset::converted_to_lonlat(to, own) else {
+                    let Some(lonlat) = rustgis_data::Dataset::converted_to_lonlat(to, &own) else {
                         left += 1;
                         continue;
                     };
@@ -1745,18 +1778,19 @@ fn modify_in(
                     // snap: only the feature's own places are held, with no search of other
                     // features.
                     let mut held = rustgis_data::HeldPlaces::default();
-                    l.dataset.hold_places(own, None, &mut held);
+                    l.dataset.hold_places(&own, None, &mut held);
                     l.dataset.edit_from_lonlat(g, &held)?
                 }
                 None => {
-                    let Some(g) = change((id, r), own)? else { continue };
+                    let Some(g) = change((id, r), &own)? else { continue };
                     super::edit::validate(&g)?;
                     g
                 }
             };
             let l = s.map_mut().layer_mut(id).ok_or("no such layer")?;
             let Some(before) = l.dataset.features.row(r).map(RowRef::to_feature) else { continue };
-            l.dataset.features.set_geometry(r, Some(g));
+            // The row's own vertices, moved: each keeps its height and measure.
+            l.dataset.features.move_geometry(r, g, drops);
             changes.push(Change { before: Some(before), row: Some(r) });
             n += 1;
         }
@@ -1778,6 +1812,51 @@ fn modify_in(
     Ok(json!({"modified": n}))
 }
 
+/// Flip Line: each selected line with its parts and their vertices in the opposite order, in
+/// the layer's own coordinates as stored, as only the order changes. Every vertex takes its
+/// height and measure with it ([`GeometryZ::reversed`]).
+fn flip(s: &mut Session) -> CmdResult {
+    let mut n = 0;
+    let mut drops = rustgis_data::ZmDrops::default();
+    let ids: Vec<u32> = s.map().layers.iter().filter(|l| !l.selection.is_empty() && !l.is_raster()).map(|l| l.id).collect();
+    for id in ids {
+        let mut changes = Vec::new();
+        let selection = s.map().layer(id).ok_or("no such layer")?.selection.clone();
+        // Check every selected line before writing any, holding only row indices: reversing keeps
+        // emptiness and vertex counts, so a refusal leaves the layer as it was without keeping a
+        // second copy of the selected geometry.
+        let l = s.map().layer(id).ok_or("no such layer")?;
+        let mut rows = Vec::new();
+        for r in selection {
+            let Some(row) = l.dataset.features.row(r) else { continue };
+            let Some(held) = row.geometry() else { continue };
+            let g @ Geometry::Line(_) = &*held else { continue };
+            super::edit::validate(g)?;
+            rows.push(r);
+        }
+        if rows.is_empty() {
+            continue;
+        }
+        let l = s.map_mut().layer_mut(id).ok_or("no such layer")?;
+        for r in rows {
+            let Some(row) = l.dataset.features.row(r) else { continue };
+            let Some(flipped) = row.shape().and_then(|shape| GeometryZ::of(&shape).reversed()) else { continue };
+            let flipped = flipped.into_shape().map_err(|e| e.to_string())?;
+            let before = row.to_feature();
+            l.dataset.features.set_shape(r, Some(flipped), &mut drops);
+            changes.push(Change { before: Some(before), row: Some(r) });
+            n += 1;
+        }
+        s.map_mut().layer_mut(id).ok_or("no such layer")?.touch_geometry();
+        apply(s, id, changes)?;
+    }
+    if n == 0 {
+        return Err("nothing selected can be changed this way".into());
+    }
+    super::edit::say_zm_drops(s, &drops, "Flip Line");
+    Ok(json!({"modified": n}))
+}
+
 /// "n feature(s) of 'a' (k), 'b' (m) have a place that can't be given in longitude/latitude":
 /// the features an edit in longitude/latitude leaves out, by layer.
 pub(crate) fn unplaced_said(by_layer: &[(String, usize)]) -> String {
@@ -1789,9 +1868,8 @@ pub(crate) fn unplaced_said(by_layer: &[(String, usize)]) -> String {
 fn set_geometry(s: &mut Session, p: &Json) -> CmdResult {
     let id = s.layer_id(p)?;
     let row = p.get("row").and_then(Json::as_u64).ok_or("row is required")? as usize;
-    let g = super::edit::geometry_param(p)?;
-    replace_geometry(s, id, row, g)?;
-    super::edit::say_dropped_heights(s, p.get("geometry"));
+    let shape = super::edit::shape_param(p)?;
+    replace_with_shape(s, id, row, shape, p.get("geometry"))?;
     Ok(Json::Null)
 }
 
@@ -1817,27 +1895,55 @@ fn edit_vertex(s: &mut Session, p: &Json) -> CmdResult {
     let l = s.map().layer(id).ok_or("no such row")?;
     let feature = l.dataset.features.row(row).ok_or("no such row")?;
     let own = feature.geometry().ok_or("the feature has no shape")?;
+    // Each vertex with its height and measure, so the edit takes them along (#726).
+    let stored = GeometryZ::of(&feature.shape().ok_or("the feature has no shape")?);
     // Deleting a vertex, or placing one in the layer's own coordinates, edits the feature as it
     // is stored: no other vertex moves, and a feature with no place in longitude/latitude can be
     // edited too (#2032 C2f-7).
     if action == "delete" || own_at.is_some() {
-        let g = own.clone();
-        let (g, v) = vertex_edit(g, action, v, || own_at.ok_or_else(|| "x and y are both required".to_string()))?;
-        replace_geometry_own(s, id, row, g)?;
+        let (g, v, given) = vertex_edit(stored, action, v, || own_at.ok_or_else(|| "x and y are both required".to_string()))?;
+        replace_shape_own_given(s, id, row, shape_of(g)?, Given { inserted: given, ..Given::default() })?;
         return Ok(json!({"part": v.part, "ring": v.ring, "index": v.index}));
     }
-    // In longitude/latitude, from the layer's own coordinates (`replace_geometry` writes it back).
-    let Ok(g) = l.dataset.feature_to_lonlat(feature.id(), own) else {
+    // In longitude/latitude, from the layer's own coordinates (`replace_shape` writes it back).
+    let lonlat = l.dataset.feature_to_lonlat(feature.id(), &own).ok().and_then(|g| stored.clone().placed(&g));
+    let Some(g) = lonlat else {
         // A feature with a place that has no longitude/latitude: edited as stored, the place given
         // in longitude/latitude written in the layer's coordinates (a place snapped to as stored).
-        let g = own.clone();
-        let (g, v) = vertex_edit(g, action, v, || lonlat_in_own(s, id, lonlat_place(p)?))?;
-        replace_geometry_own(s, id, row, g)?;
+        let (g, v, given) = vertex_edit(stored, action, v, || lonlat_in_own(s, id, lonlat_place(p)?))?;
+        replace_shape_own_given(s, id, row, shape_of(g)?, Given { inserted: given, ..Given::default() })?;
         return Ok(json!({"part": v.part, "ring": v.ring, "index": v.index}));
     };
-    let (g, v) = vertex_edit(g.into_owned(), action, v, || lonlat_place(p))?;
-    replace_geometry(s, id, row, g)?;
+    let (g, v, given) = vertex_edit(g, action, v, || lonlat_place(p))?;
+    replace_shape(s, id, row, g, given)?;
     Ok(json!({"part": v.part, "ring": v.ring, "index": v.index}))
+}
+
+/// The shape a row stores of an edited geometry.
+fn shape_of(g: GeometryZ) -> Result<rustgis_data::Shape, String> {
+    g.into_shape().map_err(|e| e.to_string())
+}
+
+/// What an inserted vertex's height or measure is, when the edit worked it out or left it
+/// without one: said once the edit is made, and taken back with it.
+const INTERPOLATED_HEIGHT: &str =
+    "The inserted vertex's Z or M value (height or measure) was interpolated along its edge, between the values at the edge's ends";
+const MISSING_HEIGHT: &str =
+    "The inserted vertex has no Z or M value (height or measure): an end of its edge has none, or it lies past the line's end";
+
+fn say_inserted(s: &mut Session, given: Option<rustgis_data::Inserted>) {
+    use crate::notice_text::NoticeText;
+    let Some(given) = given else { return };
+    let text = match (given.interpolated, given.missing) {
+        (true, true) => NoticeText::format(
+            "{interpolated}. {missing}",
+            [("interpolated", NoticeText::term(INTERPOLATED_HEIGHT)), ("missing", NoticeText::term(MISSING_HEIGHT))],
+        ),
+        (true, false) => NoticeText::term(INTERPOLATED_HEIGHT),
+        (false, true) => NoticeText::term(MISSING_HEIGHT),
+        (false, false) => return,
+    };
+    s.notify_loss(rustgis_data::loss::LossCode::ApproximatedZm, text);
 }
 
 /// A place in longitude/latitude in the coordinates of layer `id`, as [`replace_geometry`] writes
@@ -1886,18 +1992,18 @@ pub(super) fn lonlat_place(p: &Json) -> Result<Coord, String> {
 /// [`edit_vertex`]'s `action` on vertex `v` of `g`, placing a moved or inserted vertex `at`, with
 /// the vertex edited after it (an inserted one follows `v`).
 fn vertex_edit(
-    g: Geometry,
+    g: GeometryZ,
     action: &str,
     v: rustgis_data::VertexId,
     at: impl FnOnce() -> Result<Coord, String>,
-) -> Result<(Geometry, rustgis_data::VertexId), String> {
+) -> Result<(GeometryZ, rustgis_data::VertexId, Option<rustgis_data::Inserted>), String> {
     match action {
-        "move" => Ok((g.move_vertex(v, at()?).ok_or("no such vertex")?, v)),
+        "move" => Ok((g.move_vertex(v, at()?).ok_or("no such vertex")?, v, None)),
         "insert" => {
-            let g = g.insert_vertex(v, at()?).ok_or("vertices can only be inserted in lines and polygons")?;
-            Ok((g, rustgis_data::VertexId::new(v.part, v.ring, v.index + 1)))
+            let (g, given) = g.insert_vertex(v, at()?).ok_or("vertices can only be inserted in lines and polygons")?;
+            Ok((g, rustgis_data::VertexId::new(v.part, v.ring, v.index + 1), Some(given)))
         }
-        "delete" => Ok((g.delete_vertex(v)?, v)),
+        "delete" => Ok((g.delete_vertex(v)?, v, None)),
         a => Err(format!("unknown action '{a}'")),
     }
 }
@@ -1947,7 +2053,7 @@ pub(crate) fn held_places(s: &Session, id: u32, originals: &[&Geometry], edited:
             if let Some(g) = m.dataset.features.geometry(row)
                 && g.extent().intersects(&within)
             {
-                m.dataset.hold_places(g, Some(&within), &mut held);
+                m.dataset.hold_places(&g, Some(&within), &mut held);
             }
         }
     }
@@ -1980,18 +2086,66 @@ fn round_trip_reach(c: Coord) -> f64 {
 /// Replaces a feature's shape with one of the layer's kind, as one edit: `g` in longitude/latitude,
 /// written in the layer's own coordinates.
 pub(crate) fn replace_geometry(s: &mut Session, id: u32, row: usize, g: Geometry) -> Result<(), String> {
-    super::edit::validate(&g)?;
+    replace_with_shape(s, id, row, rustgis_data::Shape::flat(g), None)
+}
+
+/// [`replace_geometry`] with the heights of the shape's vertices when it has them. `source` is the
+/// GeoJSON the shape was read from, for what reading it left out.
+fn replace_with_shape(s: &mut Session, id: u32, row: usize, shape: rustgis_data::Shape, source: Option<&Json>) -> Result<(), String> {
+    super::edit::validate(shape.geometry())?;
     // What the edit left of the feature, or snapped to, stays as stored.
     let original = s.map().layer(id).and_then(|l| l.dataset.features.geometry(row));
-    let held = held_places(s, id, &original.into_iter().collect::<Vec<_>>(), &[&g]);
-    let g = s.map().layer(id).ok_or("no such layer")?.dataset.edit_from_lonlat(g, &held)?;
-    replace_geometry_own(s, id, row, g)
+    let held = held_places(s, id, &original.as_deref().into_iter().collect::<Vec<_>>(), &[shape.geometry()]);
+    let mut drops = rustgis_data::ZmDrops::default();
+    let dataset = &s.map().layer(id).ok_or("no such layer")?.dataset;
+    let shape = dataset.heights_from_lonlat().moved_by(shape, |g| dataset.edit_from_lonlat(g, &held), &mut drops)?;
+    replace_shape_own_given(s, id, row, shape, Given { converted: drops, source, ..Given::default() })
 }
 
 /// [`replace_geometry`] with `g` in the layer's own coordinates, written as it is: for a shape
 /// built in its own grid (#2032 C2f-6).
 pub(crate) fn replace_geometry_own(s: &mut Session, id: u32, row: usize, g: Geometry) -> Result<(), String> {
-    super::edit::validate(&g)?;
+    replace_shape_own(s, id, row, rustgis_data::Shape::flat(g))
+}
+
+/// [`replace_geometry`] with an edit of the feature's own vertices, each with its height and
+/// measure: written in the layer's own coordinates, the vertices keeping theirs.
+fn replace_shape(s: &mut Session, id: u32, row: usize, g: GeometryZ, given: Option<rustgis_data::Inserted>) -> Result<(), String> {
+    let lonlat = g.geometry();
+    super::edit::validate(&lonlat)?;
+    let original = s.map().layer(id).and_then(|l| l.dataset.features.geometry(row));
+    let held = held_places(s, id, &original.as_deref().into_iter().collect::<Vec<_>>(), &[&lonlat]);
+    let own = s.map().layer(id).ok_or("no such layer")?.dataset.edit_from_lonlat(lonlat, &held)?;
+    // Written back vertex for vertex; were it not, the shape is in x and y, and the write says so.
+    let (shape, given) = match g.placed(&own) {
+        Some(g) => (shape_of(g)?, given),
+        None => (rustgis_data::Shape::flat(own), None),
+    };
+    replace_shape_own_given(s, id, row, shape, Given { inserted: given, ..Given::default() })
+}
+
+/// [`replace_geometry_own`] with the heights and measures of the shape's vertices when it has
+/// them. A shape in x and y alone given to a feature that has them drops them, which is said.
+pub(crate) fn replace_shape_own(s: &mut Session, id: u32, row: usize, shape: rustgis_data::Shape) -> Result<(), String> {
+    replace_shape_own_given(s, id, row, shape, Given::default())
+}
+
+/// What became of the shape given to [`replace_shape_own_given`] on its way there.
+#[derive(Default)]
+struct Given<'a> {
+    /// An inserted vertex's height or measure, worked out or missing.
+    inserted: Option<rustgis_data::Inserted>,
+    /// Rows whose heights and measures converting the shape to the layer's coordinates dropped.
+    converted: rustgis_data::ZmDrops,
+    /// The GeoJSON the shape was read from, for numbers past the height.
+    source: Option<&'a Json>,
+}
+
+/// [`replace_shape_own`], also saying what `given` holds whether or not `apply` then refuses, so a
+/// non-atomic plugin step that retains the write on failure keeps the notices.
+fn replace_shape_own_given(s: &mut Session, id: u32, row: usize, shape: rustgis_data::Shape, given: Given) -> Result<(), String> {
+    let g = shape.geometry();
+    super::edit::validate(g)?;
     let l = s.map_mut().layer_mut(id).ok_or("no such layer")?;
     if l.geometry_type() != GeometryType::None && l.geometry_type() != g.kind() {
         return Err(format!("a {} can't replace a {}", g.kind().label(), l.geometry_type().label()));
@@ -1999,9 +2153,19 @@ pub(crate) fn replace_geometry_own(s: &mut Session, id: u32, row: usize, g: Geom
     // The row checked before writing: the first write copies the layer's rows when Undo shares
     // them, and frees history set aside for that copy (#2431).
     let before = l.dataset.features.row(row).map(RowRef::to_feature).ok_or("no such row")?;
-    l.dataset.features.set_geometry(row, Some(g));
+    let mut drops = rustgis_data::ZmDrops::default();
+    l.dataset.features.set_shape(row, Some(shape), &mut drops);
     l.touch_geometry();
-    apply(s, id, vec![Change { before: Some(before), row: Some(row) }])
+    // Said before `apply`: a standalone rollback withdraws them, while a non-atomic plugin step
+    // that keeps the write on failure keeps the notices.
+    super::edit::say_zm_drops(s, &drops, "Edit");
+    say_inserted(s, given.inserted);
+    let applied = apply(s, id, vec![Change { before: Some(before), row: Some(row) }]);
+    // Said after `apply`, whatever it answered: a retained write keeps them, and notices from the
+    // layer's rules can't push them out of the list.
+    super::edit::say_zm_drops(s, &given.converted, "Set Geometry");
+    super::edit::say_extra_numbers(s, given.source);
+    applied
 }
 
 /// The one layer holding the selection.
@@ -2031,9 +2195,9 @@ fn merge(s: &mut Session, _: &Json) -> CmdResult {
     // in them, the places it keeps as stored; a feature with a place that can't be given there
     // refuses the merge, naming it: the merged shape would lose that place.
     let own = OwnGrid::of(l).is_some();
-    let with_ids: Vec<(u64, &Geometry)> =
+    let with_ids: Vec<(u64, std::borrow::Cow<'_, Geometry>)> =
         sel.iter().filter_map(|r| l.dataset.features.row(*r)).filter_map(|f| Some((f.id(), f.geometry()?))).collect();
-    let originals: Vec<&Geometry> = with_ids.iter().map(|(_, g)| *g).collect();
+    let originals: Vec<&Geometry> = with_ids.iter().map(|(_, g)| &**g).collect();
     let geoms: Vec<Geometry> = if own {
         originals.iter().map(|g| (*g).clone()).collect()
     } else {
@@ -2054,6 +2218,7 @@ fn merge(s: &mut Session, _: &Json) -> CmdResult {
             None => format!("these features can't be merged: {why}"),
         })?
     };
+    drop(geoms);
     let merged = if own {
         merged
     } else {
@@ -2064,6 +2229,32 @@ fn merge(s: &mut Session, _: &Json) -> CmdResult {
         l.dataset.edit_from_lonlat(merged, &held)?
     };
     let keep = sel.first().copied().ok_or_else(|| rustgis_data::error::ErrorCode::NothingSelected.message(super::NOTHING_SELECTED))?;
+    // Lines and points merged are the features' own parts, one after another, so each vertex keeps
+    // its height and measure where every feature has them (concatenated directly without copying
+    // the coordinates again). A union of polygons has vertices of its own, in x and y alone.
+    let same_parts = match &merged {
+        Geometry::Line(parts) => {
+            let mut want = originals.iter().flat_map(|g| match g {
+                Geometry::Line(ps) => ps.as_slice(),
+                _ => &[],
+            });
+            parts.iter().all(|p| want.next().is_some_and(|w| w.len() == p.len())) && want.next().is_none()
+        }
+        Geometry::MultiPoint(points) => originals.iter().map(|g| g.coord_count()).sum::<usize>() == points.len(),
+        _ => false,
+    };
+    let merged = if same_parts {
+        let zm = rustgis_data::Zm::try_join(sel.iter().map(|r| l.dataset.features.row(*r).and_then(RowRef::zm)))
+            .map_err(|_| "not enough memory to merge the selected features")?;
+        match zm {
+            Some(zm) => rustgis_data::Shape::try_with_zm(merged, zm)
+                .map_err(|_| "not enough memory to merge the selected features")?
+                .ok_or("merged heights and measures don't match its vertices")?,
+            None => rustgis_data::Shape::flat(merged),
+        }
+    } else {
+        rustgis_data::Shape::flat(merged)
+    };
     let mut changes = Vec::new();
     for r in sel.iter().skip(1).rev() {
         if let Some(before) = l.dataset.features.remove_row(*r) {
@@ -2071,10 +2262,20 @@ fn merge(s: &mut Session, _: &Json) -> CmdResult {
         }
     }
     let before = l.dataset.features.row(keep).map(RowRef::to_feature).ok_or("no such row")?;
-    l.dataset.features.set_geometry(keep, Some(merged));
+    // The heights and measures the merged shape hasn't are said as dropped: the removed rows' here,
+    // the kept one's by its write.
+    let mut drops = rustgis_data::ZmDrops::default();
+    let (z, m) = (merged.zm().is_some_and(|zm| zm.z().is_some()), merged.zm().is_some_and(|zm| zm.m().is_some()));
+    for had in changes.iter().filter_map(|c| c.before.as_ref().and_then(Feature::zm)) {
+        if had.lost_kinds(z, m) {
+            drops.add_row();
+        }
+    }
+    l.dataset.features.set_shape(keep, Some(merged), &mut drops);
     changes.push(Change { before: Some(before), row: Some(keep) });
     l.selection = vec![keep];
     l.touch_geometry();
+    super::edit::say_zm_drops(s, &drops, "Merge");
     apply(s, id, changes)?;
     if thin > 0 {
         s.say(rustgis_data::loss::Note::loss(
@@ -2088,6 +2289,7 @@ fn merge(s: &mut Session, _: &Json) -> CmdResult {
 fn explode(s: &mut Session, _: &Json) -> CmdResult {
     let id = selection_layer(s)?;
     let l = s.map_mut().layer_mut(id).ok_or("no such layer")?;
+    let mut drops = rustgis_data::ZmDrops::default();
     let mut changes = Vec::new();
     let mut new_rows = Vec::new();
     let mut sel = l.selection.clone();
@@ -2095,18 +2297,26 @@ fn explode(s: &mut Session, _: &Json) -> CmdResult {
     sel.dedup();
     for r in sel {
         let Some(f) = l.dataset.features.row(r) else { continue };
-        let parts = f.geometry().map(rustgis_analysis::topology::explode).unwrap_or_default();
-        if parts.len() < 2 {
+        let part_count = match f.geometry().as_deref() {
+            Some(Geometry::MultiPoint(v)) => v.len(),
+            Some(Geometry::Line(p)) => p.len(),
+            Some(Geometry::Polygon(p)) => p.len(),
+            _ => 0,
+        };
+        if part_count < 2 {
             continue;
         }
+        // Each part's vertices with their heights and measures (#726).
+        let parts = f.shape().map(|shape| GeometryZ::of(&shape).into_parts()).unwrap_or_default();
+        let parts = parts.into_iter().map(shape_of).collect::<Result<Vec<_>, _>>()?;
         let f = f.to_feature();
         let mut it = parts.into_iter();
         if let Some(first) = it.next() {
-            l.dataset.features.set_geometry(r, Some(first));
+            l.dataset.features.set_shape(r, Some(first), &mut drops);
             changes.push(Change { before: Some(f.clone()), row: Some(r) });
         }
         for g in it {
-            l.dataset.push(Some(g), f.as_row().values().map(|v| v.to_value()).collect());
+            l.dataset.push_shape(Some(g), f.as_row().values().map(|v| v.to_value()).collect());
             let nr = l.dataset.features.len() - 1;
             new_rows.push(nr);
             changes.push(Change { before: None, row: Some(nr) });
@@ -2118,6 +2328,7 @@ fn explode(s: &mut Session, _: &Json) -> CmdResult {
     l.selection.extend(new_rows);
     l.touch_geometry();
     let n = changes.len();
+    super::edit::say_zm_drops(s, &drops, "Explode");
     apply(s, id, changes)?;
     Ok(json!({"features": n}))
 }
@@ -2143,7 +2354,7 @@ fn split(s: &mut Session, p: &Json) -> CmdResult {
     let to = l.dataset.shown_conversion()?;
     let mut beyond_pole = false;
     for r in &l.selection {
-        if let Some(g @ Geometry::Line(_)) = l.dataset.features.geometry(*r)
+        if let Some(g @ Geometry::Line(_)) = l.dataset.features.geometry(*r).as_deref()
             && let Some(lonlat) = rustgis_data::Dataset::converted_to_lonlat(&to, g)
             && let Geometry::Line(parts) = &*lonlat
         {
@@ -2153,16 +2364,18 @@ fn split(s: &mut Session, p: &Json) -> CmdResult {
     if beyond_pole {
         return Err("a selected line has a latitude past ±90°, which is no place".into());
     }
-    let mut changes = Vec::new();
+    let mut drops = rustgis_data::ZmDrops::default();
+    let mut cuts = Cuts::default();
     let mut steps = SplitSteps { left: SPLIT_STEPS_TOTAL, floor: f64::INFINITY };
     // Lines the search, past its steps, couldn't search in full where a nearer point might lie:
     // split at the nearest point it found, or left whole when that was an end.
     let (mut rough, mut whole) = (0, 0);
     let mut unmeasured = 0usize;
     let mut unplaced = 0usize;
-    for r in l.selection.clone() {
+    for r in split_rows(l) {
         let Some(f) = l.dataset.features.row(r) else { continue };
-        let Some(own @ Geometry::Line(_)) = f.geometry() else { continue };
+        let Some(shape) = f.geometry() else { continue };
+        let own @ Geometry::Line(_) = &*shape else { continue };
         let Some(lonlat) = rustgis_data::Dataset::converted_to_lonlat(&to, own) else {
             unplaced += 1;
             continue;
@@ -2201,7 +2414,7 @@ fn split(s: &mut Session, p: &Json) -> CmdResult {
             }
             base += p.len();
         }
-        let (mut best, mut base): (Option<(f64, usize, usize, Coord)>, usize) = (None, 0);
+        let (mut best, mut base): (Option<(f64, usize, usize, Coord, f64)>, usize) = (None, 0);
         for (pi, part) in parts.iter().enumerate() {
             let part_dists = dists.get(base..base + part.len()).unwrap_or_default();
             base += part.len();
@@ -2213,7 +2426,7 @@ fn split(s: &mut Session, p: &Json) -> CmdResult {
                     unmeasured += 1;
                     continue;
                 }
-                let (d, q) = if ground {
+                let (d, q, t) = if ground {
                     let ends = part_dists.get(si).zip(part_dists.get(si + 1)).map(|(da, db)| (*da, *db));
                     let bound = best.map_or(nearest_vertex, |b| b.0.min(nearest_vertex));
                     let Some(near) = ends.and_then(|ends| nearest_on_ground(at, (*a, *b2), ends, bound, &mut steps)) else { continue };
@@ -2224,17 +2437,17 @@ fn split(s: &mut Session, p: &Json) -> CmdResult {
                     let len2 = dx * dx + dy * dy;
                     let t = if len2 > 0.0 { (((m.x - a.x) * dx + (m.y - a.y) * dy) / len2).clamp(0.0, 1.0) } else { 0.0 };
                     let q = Coord::new(a.x + t * dx, a.y + t * dy);
-                    ((q.x - m.x).powi(2) + (q.y - m.y).powi(2), plane_to_lonlat(q))
+                    ((q.x - m.x).powi(2) + (q.y - m.y).powi(2), plane_to_lonlat(q), t)
                 };
                 // A segment missing a coordinate (its distance NaN) is passed over.
                 if !d.is_finite() {
                     unmeasured += 1;
                 } else if best.is_none_or(|b| d < b.0) {
-                    best = Some((d, pi, si, q));
+                    best = Some((d, pi, si, q, t));
                 }
             }
         }
-        let Some((d, pi, si, q)) = best else { continue };
+        let Some((d, pi, si, q, t)) = best else { continue };
         let Some(part) = parts.get(pi) else { continue };
         // A part of a segment the search couldn't look at for want of steps might hold a point
         // nearer than the one found.
@@ -2244,45 +2457,39 @@ fn split(s: &mut Session, p: &Json) -> CmdResult {
             clippy::disallowed_methods,
             reason = "finds the point of a line nearest the cut, a comparison, not a measurement; polar edits wait on #2032 step C2f-6"
         )]
-        let at_end = [part.get(si), part.get(si + 1)].into_iter().flatten().find(|v| rustgis_geom::haversine_m(**v, q) < 0.001);
-        let q = at_end.copied().unwrap_or(q);
-        let mut first: Vec<Coord> = part.iter().take(si + 1).copied().collect();
-        if first.last() != Some(&q) {
-            first.push(q);
-        }
-        let mut second = vec![q];
-        second.extend(part.iter().skip(si + 1).copied().skip_while(|c| *c == q));
+        let vertex = [si, si + 1].into_iter().find(|i| part.get(*i).is_some_and(|v| rustgis_geom::haversine_m(*v, q) < 0.001));
+        let q = vertex.and_then(|i| part.get(i)).copied().unwrap_or(q);
         // At (or within a centimetre of) the line's ends isn't a split.
         #[expect(
             clippy::disallowed_methods,
             reason = "finds the point of a line nearest the cut, a comparison, not a measurement; polar edits wait on #2032 step C2f-6"
         )]
         let near = |a: Option<&Coord>| a.is_some_and(|a| rustgis_geom::haversine_m(*a, q) < 0.01);
-        if first.len() < 2 || second.len() < 2 || near(first.first()) || near(second.last()) {
+        if near(part.first()) || near(part.last()) {
             whole += usize::from(unsure);
             continue;
         }
-        let mut a_parts: Vec<Vec<Coord>> = parts.iter().take(pi).cloned().collect();
-        a_parts.push(first);
-        let mut b_parts = vec![second];
-        b_parts.extend(parts.iter().skip(pi + 1).cloned());
+        // Each vertex with its height and measure, so the pieces take them along (#726). (Were the
+        // line not converted vertex for vertex, it is cut in x and y, and the write says so.)
+        // Pass the search parameter `t` from the analysis plane so interpolation matches where the
+        // cut was placed on the edge rather than recomputing the ratio in degrees.
+        let line = f.shape().and_then(|shape| GeometryZ::of(&shape).placed(&lonlat));
+        let line = line.unwrap_or_else(|| GeometryZ::of(&rustgis_data::Shape::flat(lonlat.clone().into_owned())));
+        let Some((a, b, given)) = line.cut_line(rustgis_data::VertexId::new(pi, 0, si), q, Some(t), vertex) else { continue };
         // The line's places stay as stored in both pieces; only the place it is split at is new.
         let mut held = rustgis_data::HeldPlaces::default();
         l.dataset.hold_places(own, None, &mut held);
-        let (a, b) =
-            (l.dataset.edit_from_lonlat(Geometry::Line(a_parts), &held)?, l.dataset.edit_from_lonlat(Geometry::Line(b_parts), &held)?);
-        let before = f.to_feature();
-        let attrs = f.values().map(|v| v.to_value()).collect();
-        l.dataset.features.set_geometry(r, Some(a));
-        changes.push(Change { before: Some(before), row: Some(r) });
-        l.dataset.push(Some(b), attrs);
-        changes.push(Change { before: None, row: Some(l.dataset.features.len() - 1) });
+        let own = |piece: GeometryZ| -> Result<rustgis_data::Shape, String> {
+            let own = l.dataset.edit_from_lonlat(piece.geometry(), &held)?;
+            piece.placed(&own).map_or_else(|| Ok(rustgis_data::Shape::flat(own)), shape_of)
+        };
+        cuts.add(r, own(a)?, own(b)?, given);
         rough += usize::from(unsure);
     }
     let unsearched =
         |n: usize| format!("{n} line(s) near a pole couldn't be searched in full within one split's limit of a million distances");
     let unplaced_lines = (unplaced > 0).then(|| unplaced_said(&[(l.name.clone(), unplaced)]));
-    if changes.is_empty() {
+    if cuts.pieces.is_empty() {
         if let Some(said) = unplaced_lines {
             return Err(format!("{said}, so they can't be split; no other selected line was split away from its ends"));
         }
@@ -2296,7 +2503,9 @@ fn split(s: &mut Session, p: &Json) -> CmdResult {
         }
         return Err("select a line to split (away from its ends)".into());
     }
-    l.touch_geometry();
+    let changes = cuts.write(l, &mut drops);
+    super::edit::say_zm_drops(s, &drops, "Split");
+    cuts.say(s);
     apply(s, id, changes)?;
     if let Some(said) = unplaced_lines {
         s.warn(format!("{said}, so they weren't split"));
@@ -2313,6 +2522,69 @@ fn split(s: &mut Session, p: &Json) -> CmdResult {
     Ok(json!({"split": true}))
 }
 
+/// The rows a split looks at, each once.
+fn split_rows(l: &rustgis_map::Layer) -> Vec<usize> {
+    let mut rows = l.selection.clone();
+    rows.sort_unstable();
+    rows.dedup();
+    rows
+}
+
+/// The lines a split cuts, all worked out before the first is written, so an error on the way leaves
+/// none cut; and how many got a vertex whose height or measure was worked out, or that has none.
+#[derive(Default)]
+struct Cuts {
+    /// Each line's row and its two pieces.
+    pieces: Vec<(usize, rustgis_data::Shape, rustgis_data::Shape)>,
+    interpolated: usize,
+    missing: usize,
+}
+
+const CUT_INTERPOLATED: &str =
+    "Split: {n} line(s) were cut between two vertices, where the Z or M value (height or measure) was interpolated between theirs";
+const CUT_MISSING: &str =
+    "Split: {n} line(s) have no Z or M value (height or measure) where they were cut, as a vertex beside the cut has none";
+
+impl Cuts {
+    fn add(&mut self, row: usize, a: rustgis_data::Shape, b: rustgis_data::Shape, given: rustgis_data::Inserted) {
+        self.pieces.push((row, a, b));
+        self.interpolated += usize::from(given.interpolated);
+        self.missing += usize::from(given.missing);
+    }
+
+    /// Writes the first piece of each line in its row, and the second as a row after the others with
+    /// the same values.
+    fn write(&mut self, l: &mut rustgis_map::Layer, drops: &mut rustgis_data::ZmDrops) -> Vec<Change> {
+        let mut changes = Vec::new();
+        for (r, a, b) in std::mem::take(&mut self.pieces) {
+            let Some(before) = l.dataset.features.row(r).map(RowRef::to_feature) else { continue };
+            let attrs = before.as_row().values().map(|v| v.to_value()).collect();
+            l.dataset.features.set_shape(r, Some(a), drops);
+            l.dataset.push_shape(Some(b), attrs);
+            changes.push(Change { before: Some(before), row: Some(r) });
+            changes.push(Change { before: None, row: Some(l.dataset.features.len() - 1) });
+        }
+        l.touch_geometry();
+        changes
+    }
+
+    /// Says both counts in one notice, which the edit's rollback takes back with it.
+    fn say(&self, s: &mut Session) {
+        use crate::notice_text::NoticeText;
+        let counted = |text: &'static str, n: usize| NoticeText::format(text, [("n", n.to_string().into())]);
+        let text = match (self.interpolated, self.missing) {
+            (0, 0) => return,
+            (n, 0) => counted(CUT_INTERPOLATED, n),
+            (0, n) => counted(CUT_MISSING, n),
+            (n, without) => NoticeText::format(
+                "{interpolated}. {missing}",
+                [("interpolated", counted(CUT_INTERPOLATED, n)), ("missing", counted(CUT_MISSING, without))],
+            ),
+        };
+        s.notify_loss(rustgis_data::loss::LossCode::ApproximatedZm, text);
+    }
+}
+
 /// [`split`] of the selected lines of layer `id`, held in `grid`'s projected system, in its own
 /// coordinates (#2032 C2f-7): at the point nearest `at` (longitude/latitude) on its segments as
 /// they run straight there, measured flat in its grid. Every place of the line stays as stored;
@@ -2325,11 +2597,14 @@ fn split_own(s: &mut Session, id: u32, grid: OwnGrid, at: Coord) -> CmdResult {
     // A millimetre and a centimetre of the grid, in its units.
     let (mm, cm) = (0.001 / grid.unit_m, 0.01 / grid.unit_m);
     let l = s.map_mut().layer_mut(id).ok_or("no such layer")?;
-    let (mut changes, mut unmeasured) = (Vec::new(), 0usize);
-    for r in l.selection.clone() {
-        let Some(Geometry::Line(parts)) = l.dataset.features.geometry(r) else { continue };
+    let mut drops = rustgis_data::ZmDrops::default();
+    let mut cuts = Cuts::default();
+    let mut unmeasured = 0usize;
+    for r in split_rows(l) {
+        let Some(shape) = l.dataset.features.geometry(r) else { continue };
+        let Geometry::Line(parts) = &*shape else { continue };
         let parts = parts.clone();
-        let mut best: Option<(f64, usize, usize, Coord)> = None;
+        let mut best: Option<(f64, usize, usize, Coord, f64)> = None;
         for (pi, part) in parts.iter().enumerate() {
             for (si, w) in part.windows(2).enumerate() {
                 let (a, b) = (w[0], w[1]);
@@ -2346,39 +2621,29 @@ fn split_own(s: &mut Session, id: u32, grid: OwnGrid, at: Coord) -> CmdResult {
                 if !d.is_finite() {
                     unmeasured += 1;
                 } else if best.is_none_or(|b| d < b.0) {
-                    best = Some((d, pi, si, q));
+                    best = Some((d, pi, si, q, t));
                 }
             }
         }
-        let Some((_, pi, si, q)) = best else { continue };
+        let Some((_, pi, si, q, t)) = best else { continue };
         let Some(part) = parts.get(pi) else { continue };
         let apart = |a: &Coord, b: Coord| (a.x - b.x).hypot(a.y - b.y);
         // At a vertex (to within a millimetre), the parts meet there, without it repeated.
-        let q = [part.get(si), part.get(si + 1)].into_iter().flatten().find(|v| apart(v, q) < mm).copied().unwrap_or(q);
-        let mut first: Vec<Coord> = part.iter().take(si + 1).copied().collect();
-        if first.last() != Some(&q) {
-            first.push(q);
-        }
-        let mut second = vec![q];
-        second.extend(part.iter().skip(si + 1).copied().skip_while(|c| *c == q));
+        let vertex = [si, si + 1].into_iter().find(|i| part.get(*i).is_some_and(|v| apart(v, q) < mm));
+        let q = vertex.and_then(|i| part.get(i)).copied().unwrap_or(q);
         // At (or within a centimetre of) the line's ends isn't a split.
         let near = |a: Option<&Coord>| a.is_some_and(|a| apart(a, q) < cm);
-        if first.len() < 2 || second.len() < 2 || near(first.first()) || near(second.last()) {
+        if near(part.first()) || near(part.last()) {
             continue;
         }
-        let mut a_parts: Vec<Vec<Coord>> = parts.iter().take(pi).cloned().collect();
-        a_parts.push(first);
-        let mut b_parts = vec![second];
-        b_parts.extend(parts.iter().skip(pi + 1).cloned());
         let Some(f) = l.dataset.features.row(r) else { continue };
-        let before = f.to_feature();
-        let attrs = f.values().map(|v| v.to_value()).collect();
-        l.dataset.features.set_geometry(r, Some(Geometry::Line(a_parts)));
-        l.dataset.push(Some(Geometry::Line(b_parts)), attrs);
-        changes.push(Change { before: Some(before), row: Some(r) });
-        changes.push(Change { before: None, row: Some(l.dataset.features.len() - 1) });
+        // Each vertex with its height and measure, so the pieces take them along (#726).
+        let Some(shape) = f.shape() else { continue };
+        let cut = GeometryZ::of(&shape).cut_line(rustgis_data::VertexId::new(pi, 0, si), q, Some(t), vertex);
+        let Some((a, b, given)) = cut else { continue };
+        cuts.add(r, shape_of(a)?, shape_of(b)?, given);
     }
-    if changes.is_empty() {
+    if cuts.pieces.is_empty() {
         if unmeasured > 0 {
             return Err(format!(
                 "no line could be split away from its ends; {unmeasured} segment(s) could not be measured because of invalid coordinates"
@@ -2386,7 +2651,9 @@ fn split_own(s: &mut Session, id: u32, grid: OwnGrid, at: Coord) -> CmdResult {
         }
         return Err("select a line to split (away from its ends)".into());
     }
-    l.touch_geometry();
+    let changes = cuts.write(l, &mut drops);
+    super::edit::say_zm_drops(s, &drops, "Split");
+    cuts.say(s);
     apply(s, id, changes)?;
     if unmeasured > 0 {
         s.warn(format!("{unmeasured} segment(s) of the selected lines could not be measured because of invalid coordinates; the split search skipped them, so the point found may not be the nearest"));
@@ -2420,7 +2687,13 @@ struct SplitSteps {
     clippy::disallowed_methods,
     reason = "finds the point of a line nearest the cut, a comparison, not a measurement; polar edits wait on #2032 step C2f-6"
 )]
-fn nearest_on_ground(at: Coord, (a, b): (Coord, Coord), (da, db): (f64, f64), bound: f64, steps: &mut SplitSteps) -> Option<(f64, Coord)> {
+fn nearest_on_ground(
+    at: Coord,
+    (a, b): (Coord, Coord),
+    (da, db): (f64, f64),
+    bound: f64,
+    steps: &mut SplitSteps,
+) -> Option<(f64, Coord, f64)> {
     const STEP_DEG: f64 = 22.5;
     const PIECES_MIN: usize = 8;
     const GOLDEN_STEPS: usize = 60;
@@ -2438,7 +2711,7 @@ fn nearest_on_ground(at: Coord, (a, b): (Coord, Coord), (da, db): (f64, f64), bo
     if (da + db - length) / 2.0 > bound {
         return None;
     }
-    let mut best = if db < da { (db, b) } else { (da, a) };
+    let mut best = if db < da { (db, b, 1.0) } else { (da, a, 0.0) };
     let span = (b.x - a.x).abs().max((b.y - a.y).abs()) / STEP_DEG;
     let pieces = if span > PIECES_MIN as f64 { span.ceil() as usize } else { PIECES_MIN };
     if pieces > steps.left {
@@ -2470,7 +2743,7 @@ fn nearest_on_ground(at: Coord, (a, b): (Coord, Coord), (da, db): (f64, f64), bo
     for (d, i) in basins {
         let t = i as f64 / pieces as f64;
         if d < best.0 {
-            best = (d, point(t));
+            best = (d, point(t), t);
         }
         if d - 2.0 * spacing >= best.0.min(bound) {
             break;
@@ -2500,10 +2773,11 @@ fn nearest_on_ground(at: Coord, (a, b): (Coord, Coord), (da, db): (f64, f64), bo
             }
         }
         steps.left -= spent;
-        let q = point((lo + hi) / 2.0);
+        let mid = (lo + hi) / 2.0;
+        let q = point(mid);
         let d = haversine_m(at, q);
         if d < best.0 {
-            best = (d, q);
+            best = (d, q, mid);
         }
     }
     Some(best)
@@ -2612,6 +2886,14 @@ fn domain(s: &mut Session, p: &Json) -> CmdResult {
     }
     let fi = design_field(&l.dataset, field, "a domain")?;
     let (fname, ty) = l.dataset.fields.get(fi).map(|f| (f.name.clone(), f.ty)).ok_or("no field")?;
+    // A domain is one or the other: a range beside coded values would be left out (#5851).
+    let given = |k: &str| p.get(k).is_some_and(|v| !v.is_null());
+    if given("coded") && !p.get("coded").is_some_and(Json::is_array) {
+        return Err("coded is a list of [code, description] pairs".into());
+    }
+    if given("coded") && (given("min") || given("max")) {
+        return Err("give coded values, or min and max, not both".into());
+    }
     let kind = if let Some(codes) = p.get("coded").and_then(Json::as_array) {
         // A code its field can't hold as given is refused, not cut to another or left out.
         // Nor is a list too long, an entry that isn't a pair, or a code that asks for null.
@@ -2748,7 +3030,7 @@ fn drawn_past(ds: &rustgis_data::Dataset, renderer: &rustgis_map::Renderer, fiel
     ds.features
         .rows()
         .enumerate()
-        .filter(|(r, f)| rows.get(*r).copied().unwrap_or(true) && f.geometry().is_some())
+        .filter(|(r, f)| rows.get(*r).copied().unwrap_or(true) && f.has_geometry())
         // (Each value's text as `Dataset::unique_values` writes it, a missing one empty.)
         .filter(|(_, f)| !classes.contains(f.values().nth(fi).map(|v| v.to_string()).unwrap_or_default().as_str()))
         .count()
@@ -2917,6 +3199,7 @@ fn archive_restore(s: &mut Session, p: &Json) -> CmdResult {
     e.modified += counts.modified;
     e.deleted += counts.deleted;
     s.topology_errors.clear();
+    s.archive_restores = s.archive_restores.wrapping_add(1);
     Ok(json!({"undone": undo.len()}))
 }
 
@@ -3126,7 +3409,7 @@ fn snap_excluding(
             // Its box as kept with the projected shape: a snap asks on every pointer move.
             // A circle's quadrant points can lie slightly outside its vertices' box.
             let box_ = boxes.get(row).copied().unwrap_or_else(|| g.extent());
-            let pad = if sn.quadrant && matches!(g, Geometry::Polygon(_)) {
+            let pad = if sn.quadrant && matches!(&*g, Geometry::Polygon(_)) {
                 tol + snap_derived::quadrant_reach(box_.width(), box_.height())
             } else {
                 tol
@@ -3137,18 +3420,19 @@ fn snap_excluding(
             of.set((id, row));
             if let Some((_, _, v)) = vertex.filter(|(layer, source_row, _)| *layer == id && *source_row == row) {
                 // In longitude/latitude, from the layer's own coordinates, as the map projects it.
-                if let Some(source) = l.dataset.features.geometry(row).and_then(|g| l.dataset.geometry_to_lonlat(g).ok()) {
+                let own = l.dataset.features.geometry(row);
+                if let Some(source) = own.as_deref().and_then(|g| l.dataset.geometry_to_lonlat(g).ok()) {
                     snap_vertex::consider(&source, v, &flat, sn, m, &mut reach, &mut consider);
                 }
                 continue;
             }
-            let paths: Vec<&Vec<Coord>> = match g {
+            let paths: Vec<&Vec<Coord>> = match &*g {
                 Geometry::Line(parts) => parts.iter().collect(),
                 Geometry::Polygon(polys) => polys.iter().flatten().collect(),
                 _ => Vec::new(),
             };
             if sn.vertex {
-                let points: &[Coord] = match g {
+                let points: &[Coord] = match &*g {
                     Geometry::Point(pt) => std::slice::from_ref(pt),
                     Geometry::MultiPoint(points) => points,
                     _ => &[],
@@ -3158,7 +3442,7 @@ fn snap_excluding(
                 }
             }
             for path in paths {
-                if sn.end && matches!(g, Geometry::Line(_)) {
+                if sn.end && matches!(&*g, Geometry::Line(_)) {
                     for e in [path.first(), path.last()].into_iter().flatten() {
                         consider((e.x - m.x).powi(2) + (e.y - m.y).powi(2), *e, "end");
                     }
@@ -3190,7 +3474,7 @@ fn snap_excluding(
             }
             // The center and quadrant points of a ring that is a circle on the map, and a polygon's
             // centroid, each part by itself.
-            if let Geometry::Polygon(polys) = g {
+            if let Geometry::Polygon(polys) = &*g {
                 for rings in polys {
                     if sn.center || sn.quadrant {
                         for (center, radius) in rings.iter().filter_map(|ring| snap_derived::circle(ring)) {
@@ -3355,10 +3639,13 @@ fn topology_checks(s: &Session) -> Vec<TopologyInput> {
     inputs
 }
 
-/// Whether two raw inputs have the same shared rows, schema, geometry kind and coordinate
-/// system. No row traversal or coordinate conversion is needed on the window thread.
+/// Whether two raw inputs have the same rows, schema, geometry kind and coordinate system. Rows
+/// are compared by value, as a script's copy and this map each convert an update made in
+/// longitude/latitude to the layer's own system, into rows of their own. That compare has no
+/// Cancel check: shared rows aren't visited, a changed row ends it, and equal copies are walked
+/// whole once (0.47 s for 500,000 lines of 100 fields in a release build).
 fn same_data(a: &rustgis_data::Dataset, b: &rustgis_data::Dataset) -> bool {
-    a.features.shares(&b.features) && a.fields == b.fields && a.geometry_type == b.geometry_type && a.coord_crs() == b.coord_crs()
+    a.fields == b.fields && a.geometry_type == b.geometry_type && a.coord_crs() == b.coord_crs() && a.features == b.features
 }
 
 /// Whether the captured rules and metadata still match. A changed query is stale even when it
@@ -3488,10 +3775,7 @@ fn check_topology(inputs: &[TopologyInput], tol: f64) -> Result<TopologyChecked,
                 let (data, _) = i.data.in_lonlat_leaving_out().map_err(|e| named(&i.data.name, &i.layer, e))?;
                 let left = rows
                     .iter()
-                    .filter(|&&r| {
-                        i.data.features.row(r).is_some_and(|f| f.geometry().is_some())
-                            && data.features.row(r).is_some_and(|f| f.geometry().is_none())
-                    })
+                    .filter(|&&r| i.data.features.has_geometry(r) && data.features.row(r).is_some_and(|f| !f.has_geometry()))
                     .count();
                 if left > 0 {
                     unplaced.push(format!("{} on '{}': {left} feature(s) of '{}'", i.rule.label(), i.layer, i.layer));
@@ -3905,6 +4189,36 @@ pub(super) fn include_new_feature_surface(input: &super::InputContext<'_>, input
 mod tests {
     use super::*;
 
+    /// #1354, #5280: a loop around a pole with no side to read (a ring along 0.3° N all the way
+    /// round) has no `$area`, and applying a style labeling by it says why, though its box
+    /// reaches neither pole: the layer, wider than 180° of longitude, is counted off the window
+    /// thread. A loop with a side to read says nothing.
+    #[test]
+    fn a_refused_loop_under_an_area_label_is_said() {
+        let said = |lat: f64| {
+            let ring: Vec<rustgis_geom::Coord> =
+                (0..12).map(|i| rustgis_geom::Coord::new(-30.0 * f64::from(i), lat)).chain([rustgis_geom::Coord::new(0.0, lat)]).collect();
+            let mut ds = rustgis_data::Dataset::new("Band", rustgis_data::GeometryType::Polygon, vec![]);
+            ds.push(Some(rustgis_data::Geometry::Polygon(vec![vec![ring]])), vec![]);
+            let mut s = crate::Session::new(crate::Project::default());
+            let id = s.map_mut().add_dataset(ds);
+            s.run("style.new", &serde_json::json!({"layer": id, "name": "by area"})).unwrap();
+            s.project.styles[0].labels.default.by.text = Some("$area".into());
+            // Its box known, as once drawn: it reaches neither pole.
+            let _ = s.map().layer(id).map(rustgis_map::Layer::extent);
+            let params = serde_json::json!({"layer": id, "name": "by area"});
+            assert!(measures_ambiguous_areas(&s, "style.apply", &params));
+            let mark = s.notice_mark();
+            let ahead = crate::cmd::reads::read_ahead(&mut s, "style.apply", &params).unwrap();
+            let done = ahead.run(&rustgis_analysis::control::Control::stoppable()).unwrap();
+            crate::cmd::reads::read_land(&mut s, done).unwrap();
+            s.notices_since(mark).iter().map(|n| n.text.clone()).filter(|t| t.contains("area is ambiguous")).collect::<Vec<_>>()
+        };
+        let refused = said(0.3);
+        assert!(refused.len() == 1 && refused[0].contains("Band") && refused[0].contains("1 ring(s) in 1 feature(s)"), "{refused:?}");
+        assert_eq!(said(80.0), Vec::<String>::new());
+    }
+
     /// #4701: a gaps rule stopped by its layer's split limit says which limit it met, that no gaps
     /// listed doesn't mean the layer has none, and how to get a complete check.
     #[test]
@@ -4093,14 +4407,18 @@ mod tests {
         let (at, a, b) = (c(0.0, 89.0), c(-30.0, 88.0), c(30.0, 88.0));
         let ends = (haversine_m(at, a), haversine_m(at, b));
         let mut steps = SplitSteps { left: 1_000, floor: f64::INFINITY };
-        let (d, q) = nearest_on_ground(at, (a, b), ends, f64::INFINITY, &mut steps).unwrap();
+        let (d, q, t) = nearest_on_ground(at, (a, b), ends, f64::INFINITY, &mut steps).unwrap();
         assert!(
-            q.x.abs() < 1e-6 && d < ends.0 - 1_000.0 && (900..990).contains(&steps.left) && steps.floor.is_infinite(),
-            "{q:?} {d} {}",
+            q.x.abs() < 1e-6
+                && (t - 0.5).abs() < 1e-6
+                && d < ends.0 - 1_000.0
+                && (900..990).contains(&steps.left)
+                && steps.floor.is_infinite(),
+            "{q:?} {d} {t} {}",
             steps.left
         );
         let mut steps = SplitSteps { left: 5, floor: f64::INFINITY };
-        assert_eq!(nearest_on_ground(at, (a, b), ends, f64::INFINITY, &mut steps), Some((ends.0, a)));
+        assert_eq!(nearest_on_ground(at, (a, b), ends, f64::INFINITY, &mut steps), Some((ends.0, a, 0.0)));
         assert!(steps.left == 5 && steps.floor <= d && steps.floor < ends.0, "{}", steps.floor);
         // Nor is a segment missing a coordinate measured.
         assert_eq!(nearest_on_ground(at, (c(f64::NAN, 88.0), b), (f64::NAN, ends.1), f64::INFINITY, &mut steps), None);

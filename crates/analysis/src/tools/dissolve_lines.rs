@@ -18,8 +18,9 @@ const PER_SEG_SCRATCH: usize = std::mem::size_of::<UniqSeg>() + 192;
 /// Work units charged to [`crate::control::Pace`] per segment or candidate check inside a group.
 const SEG_PACE_WORK: usize = crate::control::PACE_WORK / 4096;
 
-/// Most segment pairs one group's overlap search compares. Past it (segments whose extents all
-/// meet, too many for the extent grid) the group is refused rather than compared pair by pair.
+/// Most segment pairs one group's overlap search compares, counted as the extent index's
+/// candidates. Past it (segments whose extents all meet) the group is refused rather than
+/// compared pair by pair.
 const MAX_PAIR_CHECKS: u64 = 1 << 28;
 
 /// One unique canonical segment kept from a group's input lines.
@@ -77,20 +78,30 @@ pub(super) fn run_with_budget(inp: &dyn Inputs, p: &Json, ds: &Dataset, budget: 
     let input_rows = each_once(rows(inp, p, "input", ds));
     crate::control::begin(input_rows.len());
     let mut pace = crate::control::Pace::default();
+    let mut lines = Vec::new();
     for (done, r) in input_rows.into_iter().enumerate() {
         crate::control::check()?;
         crate::control::reached(done);
         let valid = match ds.features.geometry(r) {
-            Some(g) => valid_line_paced(g, &mut pace)?,
+            Some(g) => valid_line_paced(&g, &mut pace)?,
             None => false,
         };
         if !valid {
             not_lines += 1;
             continue;
         }
+        lines.push(r);
+    }
+    // Of the lines alone: a feature left out doesn't change how their values compare.
+    let zone = match fi {
+        Some(fi) => crate::stats::checked_mixed_zone(ds, fi, lines.iter().copied(), |_| true)?,
+        None => None,
+    };
+    for r in lines {
+        crate::control::check()?;
         let value = fi.map_or(rustgis_data::ValueRef::Null, |fi| ds.value(r, fi));
         // A NaN equals no value, so each one stays a group of its own; −0 is 0, as it compares.
-        let part = crate::stats::equal_key(value);
+        let part = crate::stats::equal_key(value, zone);
         match part.as_ref().and_then(|k| index.get(k)).and_then(|&g| groups.get_mut(g)) {
             Some(g) => g.1.push(r),
             None => {
@@ -519,7 +530,8 @@ fn dissolve_group(
 
     // Pass 1: extract non-degenerate segments, dropping exact and reversed duplicates immediately.
     for &r in records {
-        let Some(Geometry::Line(parts)) = ds.features.geometry(r) else { continue };
+        let Some(shape) = ds.features.geometry(r) else { continue };
+        let Geometry::Line(parts) = &*shape else { continue };
         for part in parts {
             if part.len() < 2 {
                 continue;
@@ -883,7 +895,11 @@ mod tests {
             vec![vec![(1.0, 1.0), (1.0, 0.0), (1.0, -1.0)]],
         ]);
         let (out, _) = dissolved(&m, serde_json::json!({"input": "l", "field": "grp", "unsplit": true}));
-        assert!(matches!(out.features.geometry(0), Some(Geometry::Line(parts)) if parts.len() == 3), "{:?}", out.features.geometry(0));
+        assert!(
+            matches!(out.features.geometry(0).as_deref(), Some(Geometry::Line(parts)) if parts.len() == 3),
+            "{:?}",
+            out.features.geometry(0)
+        );
     }
 
     #[test]

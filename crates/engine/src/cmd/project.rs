@@ -18,8 +18,9 @@ pub fn commands() -> Vec<C> {
         C::new("project.china", "China Standard Map", "Project", china).roles(&[]).effects(crate::policy::Effects::NONE.with(crate::policy::Effect::Replaces)).view(),
         C::new("project.open", "Open Project", "Project", open).roles(&[]).effects(crate::policy::Effects::NONE.with(crate::policy::Effect::Replaces).with(crate::policy::Effect::Files)).key("Mod+O").view().read_ahead("Open Project", true, open_ahead).params(r#"{"path": string}"#),
         C::new("project.openText", "Open Project (from text)", "Project", open_text).roles(&[crate::ParamRole { key: "text", role: crate::Role::Document(crate::Document::Project) }]).effects(crate::policy::Effects::NONE.with(crate::policy::Effect::Replaces).with(crate::policy::Effect::Network)).view().params(r#"{"text": project JSON, "fileName"?: string, "package"?: "true for package contents: never restore saved layer secrets"}"#),
-        C::new("project.save", "Save Project", "Project", save).inputs(save_inputs).roles(&[]).effects(crate::policy::Effects::NONE.with(crate::policy::Effect::Files)).key("Mod+S").view().export("Save Project", save_work).params(r#"{"path"?: string}"#),
-        C::new("project.saveAs", "Save Project As", "Project", save_as).inputs(save_as_inputs).roles(&[]).effects(crate::policy::Effects::NONE.with(crate::policy::Effect::Files)).key("Mod+Shift+S").view().export("Save Project As", save_as_work).params(r#"{"path": string}"#),
+        // An agent's save is made where it runs: the window allows one save at a time, its own.
+        C::new("project.save", "Save Project", "Project", save).inputs(save_inputs).roles(&[]).effects(crate::policy::Effects::NONE.with(crate::policy::Effect::Files)).key("Mod+S").view().export("Save Project", save_work).scoped_read(crate::ScopedRead::None).params(r#"{"path"?: string}"#),
+        C::new("project.saveAs", "Save Project As", "Project", save_as).inputs(save_as_inputs).roles(&[]).effects(crate::policy::Effects::NONE.with(crate::policy::Effect::Files)).key("Mod+Shift+S").view().export("Save Project As", save_as_work).scoped_read(crate::ScopedRead::None).params(r#"{"path": string}"#),
         C::new("project.rename", "Rename Project", "Project", rename).roles(&[]).effects(crate::policy::Effects::NONE).params(r#"{"name": string}"#),
         C::new("project.coordinateSystem", "Project Coordinate System", "Project", coordinate_system).roles(&[]).effects(crate::policy::Effects::NONE)
             .on_a_copy(OnACopy::UnlessItTouchesFiles)
@@ -32,12 +33,20 @@ pub fn commands() -> Vec<C> {
             .key("Mod+Y")
             .view()
             .when(|s| if s.can_redo() { None } else { Some("nothing to redo") }),
+        C::new("project.checkpoint", "Save Checkpoint", "Project", crate::checkpoints::take).roles(&[]).effects(crate::policy::Effects::NONE.with(crate::policy::Effect::Edits))
+            .view()
+            .params(r#"{"name": string} → {name, replaced, count} (keeps the project as it is now, in memory until it closes, to go back to with project.restore: layers, styles, labels, layouts, data held in the project and the view; data read from files and databases isn't copied. A name used before is replaced. Up to 10 are kept, within the undoBytes budget: the oldest are dropped, and said)"#),
+        C::new("project.checkpoints", "List Checkpoints", "Project", crate::checkpoints::list).roles(&[]).effects(crate::policy::Effects::NONE)
+            .view()
+            .params(r#"{} → [{name, time: milliseconds since 1970 (UTC), bytes: memory it holds beyond the open project}] (the project's checkpoints, oldest first)"#),
+        C::new("project.restore", "Restore Checkpoint", "Project", crate::checkpoints::restore).roles(&[]).effects(crate::policy::Effects::NONE)
+            .params(r#"{"name": string} → {name, savedSince: [layer name]} (brings the project back to a checkpoint as one Undo step, keeping its file and without saving it. Files written and database edits saved since stay as they are, and the notice names the layers saved to a database or read again since. An agent can't restore a checkpoint the user has changed the project since)"#),
         C::new("tool.set", "Set Map Tool", "Home › Navigate", set_tool).roles(&[]).effects(crate::policy::Effects::NONE)
             .view()
             .params(r#"{"tool": "explore"|"select"|"selectPolygon"|"selectLasso"|"selectRadius"|"zoomIn"|"measure"|"measureArea"|"createPoint"|"createLine"|"createPolygon"|"editVertices"|"rotatedBox"|"circle"|"cutPolygon"|"reshape"|"graphicPoint"|"graphicText"|"graphicLine"|"graphicCurve"|"graphicFreehand"|"graphicPolygon"|"graphicLasso"|"graphicRectangle"|"graphicCircle"|"graphicEllipse"|"graphicPicture"}"#),
         C::new("info.project", "Project Info", "Project", info).inputs(super::tiles::listing_inputs).roles(&[]).effects(crate::policy::Effects::NONE).view().params(r#"{"nameFilter"?: string, "includeFields"?: bool}"#),
         C::new("project.needsAttention", "Needs Attention", "Project", needs_attention).roles(&[]).effects(crate::policy::Effects::NONE).view().params(
-            r#"{} → [{kind, map, subject, count, status, cause, action, guide, details, actions: [{cmd, params}]}] (what needs attention in the project: missing or unreadable layer sources, and layers whose features Check Geometry flagged this session). kind is the row's stable identity ("source-unreadable", "geometry-invalid"), not an error code: with map and subject it keys the row (a duplicated map keeps its layer ids), and it stays the same when the cause changes. One row per layer and kind: count is how many features it covers (1 for a source). status is "open", or "needs-rechecking" when the layer's geometry or rows changed after the check, or "not-checked" for a layer with features excluded and no check since the project opened (count 0, actions: Check again; not counted as needing attention). excluded is how many of a geometry row's flagged features are excluded (attention.exclude), which count leaves out; a row whose features are all excluded isn't listed unless its layer changed after the check (then it is "needs-rechecking" with count 0 and Check again as its only action, counted as needing attention), and one whose layer is excluded whole never is (attention.exclusions lists the exclusions). cause is one plain sentence. action says what to do: the error code's advice when the cause has a code, otherwise the kind's; guide is the URL of the user guide entry for that advice. For source-unreadable, details is {errorCode: the cause's error code (see rustgis-cli explain), null when the error has none; path: the source path; error: the reader's message, null when the error code already says it}. For geometry-invalid, details is {checked, of: the features checked of those the layer had (fewer when it ran on a selection or a definition query), problems: {problem id: features}}, or {excluded} for a not-checked row; attention.features lists the features that aren't excluded, a page at a time ("excluded": true lists those that are). Results of Check Geometry are kept for the session only (run it with gp.run), never saved. Layer subjects are {kind: "layer", id}. Activate the named map before running an action; actions is empty when an earlier map has the same name, until one of them is renamed. Supply a replacement path to run layer.repairSource."#,
+            r#"{} → [{kind, map, subject, count, status, cause, action, guide, details, actions: [{cmd, params}]}] (what needs attention in the project: missing or unreadable layer sources, and layers whose features Check Geometry flagged this session). kind is the row's stable identity ("source-unreadable", "geometry-invalid"), not an error code: with map and subject it keys the row (a duplicated map keeps its layer ids), and it stays the same when the cause changes. One row per layer and kind: count is how many features it covers (1 for a source). status is "open", or "needs-rechecking" when the layer's geometry or rows changed after the check, or "not-checked" for a layer with features excluded and no check since the project opened (count 0, actions: Check again; not counted as needing attention). excluded is how many of a geometry row's flagged features are excluded (attention.exclude), which count leaves out (for a not-checked row, how many shapes); a row whose features are all excluded isn't listed unless its layer changed after the check (then it is "needs-rechecking" with count 0 and Check again as its only action, counted as needing attention), and one whose layer is excluded whole never is (attention.exclusions lists the exclusions). cause is one plain sentence. action says what to do: the error code's advice when the cause has a code, otherwise the kind's; guide is the URL of the user guide entry for that advice. For source-unreadable, details is {errorCode: the cause's error code (see rustgis-cli explain), null when the error has none; path: the source path; error: the reader's message, null when the error code already says it}. For geometry-invalid, details is {checked, of: the features checked of those the layer had (fewer when it ran on a selection or a definition query), problems: {problem id: features}}, or {excluded: shapes excluded (features with the same shape share one)} for a not-checked row; attention.features lists the features that aren't excluded, a page at a time ("excluded": true lists those that are). Results of Check Geometry are kept for the session only (run it with gp.run), never saved. Layer subjects are {kind: "layer", id}. Activate the named map before running an action; actions is empty when an earlier map has the same name, until one of them is renamed. Supply a replacement path to run layer.repairSource."#,
         ),
         C::new("attention.features", "Needs Attention Features", "Project", crate::attention::geometry::listed).roles(&[]).effects(crate::policy::Effects::NONE).view().params(
             r#"{"layer": name|id (in the active map), "kind": "geometry-invalid", "offset"?: whole number (default 0), "limit"?: 1 to 500 (default 50), "excluded"?: bool (true: the flagged features that are excluded instead of those that aren't)} → {kind, map, subject, count: flagged features not excluded, excluded: those excluded, status, offset, features: [{subject: {kind: "feature", layer, fingerprint}, id, problems: [problem id], problem: plain words, detail: what is wrong, null unless the feature is as checked and costs at most 500 (vertices, plus one per ring and part), within 25,000 described per request (problem says it otherwise), now: "asChecked"|"notCompared"|"notFound" (notCompared: the layer changed since the check (status "needs-rechecking"), or is read in place, so the feature is listed as the check found it, not compared or described; notFound: it isn't at its row as checked: moved, deleted, or its id changed), reason: why it is excluded, null when it isn't, actions: [{cmd, params}]: Zoom to and Select while asChecked, and attention.include for an excluded one}], omitted: the features this page doesn't list of those it lists from} (the features Check Geometry flagged in a layer of project.needsAttention, in the order it checked them)"#,
@@ -55,7 +64,7 @@ pub fn commands() -> Vec<C> {
             r#"{"layer": name|id (in the active map), "kind": "geometry-invalid", "scope": "feature"|"layer", "fingerprints"?: [a feature's fingerprint] (scope feature: those features), "reason"?: text (scope feature: the features excluded with this reason; with fingerprints, only those of both)} → {included} (takes exclusions back, so their features need attention again; one Undo step. Scope feature needs fingerprints or reason; scope layer takes neither. Refused when it would take back none)"#,
         ),
         C::new("attention.exclusions", "Needs Attention Exclusions", "Project", crate::attention::exclusions::list).roles(&[]).effects(crate::policy::Effects::NONE).view().params(
-            r#"{"layer"?: name|id (in the active map; default: every layer of every map)} → [{map, subject: {kind: "layer", id}, kind, scope: "feature"|"layer", reason, count: features excluded (1 for the layer), flagged: features the layer's latest Check Geometry flagged that it covers, null when the layer wasn't checked since the project opened, status: "applied", actions: [{cmd: "attention.include", params}]}, or {map, subject, kind, scope, reason (each null when not text), status: "unused" (from a newer RustGIS, or damaged: kept unchanged when the project is saved, never applied), actions: []}] (the project's exclusions from Needs attention, grouped per layer, kind, scope and reason)"#,
+            r#"{"layer"?: name|id (in the active map; default: every layer of every map)} → [{map, subject: {kind: "layer", id}, kind, scope: "feature"|"layer", reason, count: features excluded that the layer's latest Check Geometry flagged (1 for the layer) or, when flagged is null, shapes excluded (features with the same shape share one), flagged: features the layer's latest Check Geometry flagged that it covers, null when the layer wasn't checked since the project opened or, for scope feature, when only some of its features were, status: "applied", actions: [{cmd: "attention.include", params}]}, or {map, subject, kind, scope, reason (each null when not text), status: "unused" (from a newer RustGIS, or damaged: kept unchanged when the project is saved, never applied), actions: []}] (the project's exclusions from Needs attention, grouped per layer, kind, scope and reason)"#,
         ),
         C::new("info.commands", "List Commands", "Help", list).roles(&[]).effects(crate::policy::Effects::NONE).view(),
         // The session log (#797): read, written out, emptied, turned on or off. It sits outside
@@ -244,6 +253,26 @@ impl ConversionLoss {
         let text = if layers == 1 { format!("{first}: {text}") } else { format!("{layers} layers: {text}; first: {first}") };
         rustgis_data::loss::Note { text, loss, tally }
     }
+}
+
+/// Waits for the saved conversions still opening off the frame (a date scan), where the session
+/// waits in place ([`Session::in_place_wait`]), all of them sharing one deadline, then says what
+/// they and the others opened lost ([`say_conversion_fallbacks`]): each one's note once it has
+/// opened (#5113). One that failed is said with the other sources' failures as the command ends
+/// (`Session::notice_landed_pixels`). For what opens a project's or a layer file's layers; the
+/// pass after every command waits for nothing.
+pub(crate) fn settle_saved_conversions(s: &mut Session) {
+    #[cfg(not(target_arch = "wasm32"))]
+    if s.in_place_wait {
+        let deadline = web_time::Instant::now() + rustgis_data::raster::IN_PLACE_WAIT;
+        for l in s.project.maps.iter_mut().flat_map(|m| &mut m.layers) {
+            if let Some(source) = l.source.as_mut().filter(|source| source.saved_conversion_opening()) {
+                // The source keeps its failure.
+                let _ = source.wait_open_in_place(deadline.saturating_duration_since(web_time::Instant::now()));
+            }
+        }
+    }
+    say_conversion_fallbacks(s);
 }
 
 /// Says fresh opening losses once per kind, adding up their counts only when all are known, and
@@ -483,13 +512,14 @@ fn reset_with_reports(s: &mut Session, mut p: Project, report_views: bool, set_a
                         unread.add(1, &layer.name);
                     }
                 }
-                // Its DuckDB tables whose conversion is gone are converted in place too, as
-                // before #4605; a failure stays with the layer, which the session says.
+                // Its GDAL layers and DuckDB tables whose conversion is gone or not kept are
+                // converted in place too, as before #4605; a failure stays with the layer, which
+                // the session says.
                 if reconversion_needs_open(layer) {
                     converted = true;
                     // Inside the read's password scope, as when `repair` converted it: the
                     // outgoing project's saved logins aren't seen.
-                    if let Err(e) = rustgis_data::source::duckdb::with_isolated_passwords(|| layer.open_saved_source()) {
+                    if let Err(e) = rustgis_data::source::duckdb::with_isolated_passwords(|| layer.open_saved_source(false)) {
                         log::warn!("{}: {e}", layer.name);
                     }
                 }
@@ -570,7 +600,7 @@ fn reset_with_reports(s: &mut Session, mut p: Project, report_views: bool, set_a
             let mut warnings = Vec::new();
             for layer in s.project.maps.iter_mut().flat_map(|m| &mut m.layers) {
                 if point_cloud_needs_open(layer)
-                    && let Err(error) = layer.open_saved_source()
+                    && let Err(error) = layer.open_saved_source(true)
                 {
                     if let Some(source) = layer.source.as_mut() {
                         source.error = Some(error.clone());
@@ -583,9 +613,10 @@ fn reset_with_reports(s: &mut Session, mut p: Project, report_views: bool, set_a
             }
         });
     }
-    // Its DuckDB tables whose conversion is gone are converted again off the frame, landing as
-    // the window draws with the status row's Cancel; their failures and notes are said then
-    // (`Session::notice_landed_rasters`), as for a layer converted in place (#4605).
+    // Its GDAL layers and DuckDB tables whose conversion is gone or not kept are converted again
+    // off the frame, landing as the window draws with the status row's Cancel; their failures
+    // and notes are said then (`Session::notice_landed_rasters`), as for a layer converted in
+    // place (#4605, #5113).
     #[cfg(not(target_arch = "wasm32"))]
     if let Some(still) = deferred_reconversions {
         rustgis_data::source::remote::with_captured_still(Some(still), || {
@@ -675,6 +706,7 @@ fn reset_with_reports(s: &mut Session, mut p: Project, report_views: bool, set_a
     s.wait_in_place_raster_reads();
     say_opened_raster_losses(s);
     repair_and_report_opened_views(s, report_views);
+    say_opened_source_notes(s);
     Ok(())
 }
 
@@ -712,8 +744,34 @@ fn say_opened_raster_losses(s: &mut Session) {
     super::raster::say_losses(s, lost);
 }
 
+/// Drains each layer's queued read notes (including saved-source opening notes) as the project
+/// opens. Pending local opens in headless sessions have already landed in
+/// `wait_in_place_point_clouds` and `settle_saved_conversions`; a source still opening off the
+/// window is said by [`Session::notice_landed_rasters`] when it lands.
+fn say_opened_source_notes(s: &mut Session) {
+    let notes: Vec<_> = s
+        .project
+        .maps
+        .iter_mut()
+        .flat_map(|map| &mut map.layers)
+        .flat_map(|layer| {
+            let name = layer.name.clone();
+            layer
+                .source
+                .as_mut()
+                .map(|source| source.take_read_notes())
+                .unwrap_or_default()
+                .into_iter()
+                .map(move |note| note.prefixed(&name))
+        })
+        .collect();
+    for note in notes {
+        s.say(note);
+    }
+}
+
 fn repair_and_report_opened_views(s: &mut Session, report_views: bool) {
-    say_conversion_fallbacks(s);
+    settle_saved_conversions(s);
     clamp_opened_terrain_exaggeration(s, 0..s.project.maps.len());
     drop_invalid_terrain_blocks(s);
     if report_views {
@@ -780,7 +838,7 @@ fn drop_invalid_terrain_blocks(s: &mut Session) {
             rustgis_map::view::TerrainSource::Layer(n) => m
                 .layer_by_name(n)
                 .and_then(|l| l.raster.as_ref())
-                .and_then(|r| r.data.clone())
+                .and_then(|r| r.preview_ok("checking terrain bounds from the held grid").cloned())
                 .map(|r| (n.clone(), rustgis_render::terrain::raster_box(&r), rustgis_render::terrain::raster_footprint(&r))),
             _ => None,
         };
@@ -1047,7 +1105,7 @@ fn say_shared_dem_names(s: &mut Session) {
     }
 }
 
-/// Window sessions start assigned point cloud opens under the replacement generation.
+/// Window sessions start saved local point cloud opens under the replacement generation.
 pub(crate) fn defer_point_clouds(s: &Session) -> bool {
     cfg!(not(target_arch = "wasm32")) && !s.in_place_wait
 }
@@ -1055,7 +1113,7 @@ pub(crate) fn defer_point_clouds(s: &Session) -> bool {
 #[cfg(not(target_arch = "wasm32"))]
 fn point_cloud_needs_open(layer: &rustgis_map::Layer) -> bool {
     layer.source.as_ref().is_some_and(|src| {
-        src.reopens_assigned_point_cloud()
+        src.reopens_point_cloud()
             && !src.is_open()
             && !src.is_pending()
             && src.error.is_none()
@@ -1063,7 +1121,8 @@ fn point_cloud_needs_open(layer: &rustgis_map::Layer) -> bool {
     })
 }
 
-/// A saved DuckDB table whose conversion is gone, which a window converts again off the frame
+/// A saved GDAL layer or DuckDB table whose conversion is gone or not kept, which a window
+/// converts again off the frame
 /// ([`rustgis_map::source::SourceLayer::reconvert_off_frame`]).
 #[cfg(not(target_arch = "wasm32"))]
 fn reconversion_needs_open(layer: &rustgis_map::Layer) -> bool {
@@ -1512,7 +1571,7 @@ fn write_work(s: &Session, p: &Value, rename: bool) -> Result<super::exports::Wo
             answer,
             notes: Default::default(),
             diagnostics: Vec::new(),
-            refused_notes: Vec::new(),
+            refused_notes: Default::default(),
             written_path: Some(destination_text),
             download: None,
             then: Some(then),
@@ -1594,6 +1653,7 @@ fn download(s: &mut Session, command: &str, path: PathBuf, rename: bool) -> CmdR
         let done = format!("Download offered: {file}. The browser doesn't say whether it saved the file.");
         let taken: Box<dyn FnOnce(&mut Session) + Send> = Box::new(move |s: &mut Session| {
             if name != old && s.project.name == old {
+                s.name_checkpoints(&old, &name);
                 s.project.name = name;
                 s.mark_unsaved();
             }
@@ -1761,14 +1821,15 @@ pub(crate) struct FirstLayerWatch {
 /// in. `None` for a layer in WGS 84 longitude/latitude, whether its file named it or named nothing
 /// (a reader leaves `Dataset::crs` empty for such a feature layer, and a raster whose coordinates
 /// look like degrees is read as WGS 84), and for a scan not yet placed: as the first layer of a new
-/// project, the ordinary case, it leaves the project as it was. A raster that names another system
-/// in degrees gives that.
+/// project, the ordinary case, it leaves the project as it was. So does a feature layer in EPSG:4979,
+/// which is WGS 84 longitude/latitude with a height: a file with heights names it for the same places.
+/// A raster that names another system in degrees gives that.
 pub fn layer_system(l: &rustgis_map::Layer) -> Option<rustgis_data::raster::Crs> {
     match &l.raster {
         Some(r) => {
             r.drawing_grid().filter(|d| d.georeferenced && !d.crs_assumed && d.crs != rustgis_data::raster::Crs::LonLat).map(|d| d.crs)
         }
-        None => l.dataset.crs,
+        None => l.dataset.crs.filter(|c| *c != rustgis_data::raster::Crs::Epsg(4979)),
     }
 }
 
@@ -1865,7 +1926,7 @@ pub(crate) fn take_first_layer_system(s: &mut Session, FirstLayerWatch { opened,
                 };
                 format!("{maps}new maps are drawn in it and new layers held in it")
             }
-            Err(why) => format!("new layers are held in it, and maps stay in Web Mercator: {why}"),
+            Err(why) => format!("new layers are held in it, and maps keep their projections: {why}"),
         };
         for (map, tiles) in removed_tiles {
             super::navigate::say_tiles_removed(s, &map, tiles);
@@ -1928,6 +1989,20 @@ fn field_list(fields: &[rustgis_data::Field]) -> Value {
     json!(fields.iter().map(|f| format!("{} ({})", f.name, f.ty.label())).collect::<Vec<_>>())
 }
 
+/// How many of a feature layer's features have heights (Z), and how many measures (M): "none",
+/// "some" or "all" (#726). A layer read in place answers for the features loaded now, and `None`
+/// when none are.
+pub fn heights_and_measures(layer: &rustgis_map::Layer) -> (Option<&'static str>, Option<&'static str>) {
+    let rows = &layer.dataset.features;
+    if layer.is_raster() || (layer.is_streamed() && rows.is_empty()) {
+        return (None, None);
+    }
+    // The first look after a geometry change scans every row on the calling thread, without Cancel:
+    // about 15 ms per million rows, once, then kept (see `panes.rs`, which says the same).
+    let held = rows.layer_zm();
+    (Some(held.z.code()), Some(held.m.code()))
+}
+
 /// The common layer metadata used by the inventory and Assistant mentions.
 pub fn layer_description(layer: &rustgis_map::Layer, include_fields: bool) -> Value {
     layer_description_with_fields(layer, include_fields.then_some(&layer.dataset.fields))
@@ -1942,6 +2017,14 @@ pub fn layer_description_with_fields(layer: &rustgis_map::Layer, fields: Option<
             "id": layer.id, "name": layer.name, "type": layer.geometry_type().label(),
             "features": layer.feature_count(), "extent": bbox(layer.extent()),
         });
+        let (heights, measures) = heights_and_measures(layer);
+        description["heights"] = json!(heights);
+        description["measures"] = json!(measures);
+        // Those two are of the features loaded, where `features` is the source's.
+        if layer.is_streamed() {
+            description["streamed"] = json!(true);
+            description["loaded"] = json!(layer.dataset.features.len());
+        }
         if let Some(fields) = fields {
             description["fields"] = field_list(fields);
         }
@@ -1949,7 +2032,7 @@ pub fn layer_description_with_fields(layer: &rustgis_map::Layer, fields: Option<
     };
     // A local engineering drawing has no place on the globe (#1971): its box is in its own metres.
     if super::navigate::placed_system(layer) == Some(rustgis_data::raster::Crs::Engineering) {
-        let own = match layer.raster.as_ref().and_then(|r| r.data.as_ref()) {
+        let own = match layer.raster.as_ref().and_then(|r| r.preview_ok("reading a layer's coordinate metadata")) {
             Some(d) => d.extent(),
             None => layer.dataset.extent(),
         };
@@ -1964,6 +2047,8 @@ pub fn layer_description_with_fields(layer: &rustgis_map::Layer, fields: Option<
 /// whose name holds it (ignoring case); `includeFields: false` leaves out their fields.
 /// A feature layer's `features` is its size: for a layer read in place (`streamed`) its source's
 /// total, `null` when the source doesn't say or isn't open; `loaded` is what is in memory now.
+/// `heights` and `measures` say how many features have heights (Z) and measures (M): "none", "some"
+/// or "all" of those with a geometry; for a layer read in place, of those loaded (null when none are).
 /// With a definition query, `shown` is how many features it lets through and `shownExtent` their
 /// longitude/latitude box (null when it lets none through), by the definition query alone, read
 /// with no map scale (`@map_scale` is null), time window or display filters, as `layer.zoomTo`
@@ -1973,6 +2058,16 @@ pub fn layer_description_with_fields(layer: &rustgis_map::Layer, fields: Option<
 /// `localExtent` is its box in its own metres; so are the map's `center` and `extent` on its map.
 /// Project inventory; additive element addresses leave existing map-frame summaries intact.
 fn info(s: &mut Session, p: &Value) -> CmdResult {
+    info_with_archive_metadata(s, p, true)
+}
+
+/// Project metadata that is entirely in memory. Archive-internal source-layer names are omitted,
+/// so this cannot start an MBTiles or PMTiles metadata read.
+pub fn info_without_archive_metadata(s: &mut Session, p: &Value) -> CmdResult {
+    info_with_archive_metadata(s, p, false)
+}
+
+fn info_with_archive_metadata(s: &mut Session, p: &Value, archive_metadata: bool) -> CmdResult {
     let filter = ps(p, "nameFilter").map(|f| f.trim().to_lowercase()).filter(|f| !f.is_empty());
     let named = |name: &str| filter.as_deref().is_none_or(|f| name.to_lowercase().contains(f));
     let fields = super::b(p, "includeFields").unwrap_or(true);
@@ -1996,7 +2091,7 @@ fn info(s: &mut Session, p: &Value) -> CmdResult {
             let extra = match &l.raster {
                 Some(rl) => json!({
                     "visible": l.visible, "renderer": rl.style.renderer.label(),
-                    "size": rl.data.as_ref().map(|d| json!([d.width, d.height, d.band_count()])),
+                    "size": rl.preview_ok("reporting the held grid size").map(|d| json!([d.width, d.height, d.band_count()])),
                     "missing": rl.data.is_none(),
                 }),
                 None => json!({
@@ -2017,6 +2112,9 @@ fn info(s: &mut Session, p: &Value) -> CmdResult {
                 o.extend(extra);
                 o.insert("group".into(), json!(m.group_of(l.id).map(|g| g.name.as_str())));
                 o.insert("transparency".into(), json!(percent(l.transparency)));
+                if let Some(tone) = &l.tone {
+                    o.insert("tone".into(), super::effects::tone_json(tone));
+                }
                 o.insert("source".into(), json!(source(l)));
                 // A definition query: what the map draws, beside the table's own `features` and `extent`.
                 if l.raster.is_none() && l.definition_query.as_deref().is_some_and(|q| !q.trim().is_empty()) {
@@ -2045,8 +2143,13 @@ fn info(s: &mut Session, p: &Value) -> CmdResult {
                 .elements
                 .iter()
                 .filter_map(|e| match &e.kind {
-                    rustgis_map::layout::ElementKind::MapFrame { map, scale, .. } => {
-                        Some(json!({"id": e.id, "name": e.name, "map": map, "scale": scale.round()}))
+                    rustgis_map::layout::ElementKind::MapFrame { map, scale, theme, .. } => {
+                        let mut frame = json!({"id": e.id, "name": e.name, "map": map, "scale": scale.round()});
+                        // The map theme it follows, when it follows one (#4887).
+                        if let Some(theme) = theme {
+                            frame["theme"] = json!(theme);
+                        }
+                        Some(frame)
                     }
                     _ => None,
                 })
@@ -2055,7 +2158,9 @@ fn info(s: &mut Session, p: &Value) -> CmdResult {
             json!({"name": lo.name, "width": lo.width, "height": lo.height, "mapFrames": frames, "elements": super::layout::element_list(lo)})
         })
         .collect();
-    Ok(json!({
+    let (tile_layers, skipped_archives) =
+        if archive_metadata { (super::tiles::list(s, true), 0) } else { super::tiles::list_without_archive_metadata(s, true) };
+    let out = json!({
         "name": s.project.name,
         "path": s.path.as_ref().map(|p| p.display().to_string()),
         "coordinateSystem": project_crs_json(&s.project),
@@ -2082,7 +2187,7 @@ fn info(s: &mut Session, p: &Value) -> CmdResult {
         // Web tile layers (XYZ, WMS, vector tiles, styles, archives), each drawn over the map layer
         // its `over` names, or under them all.
         // Their addresses lose keys and tokens: the AI Assistant sends this to its provider.
-        "tileLayers": super::tiles::list(s, true),
+        "tileLayers": tile_layers,
         "tables": s.project.tables.iter().filter(|t| named(&t.name)).map(|t| {
             let mut v = json!({"id": t.id, "name": t.name, "rows": t.features.len(), "fields": field_list(&t.fields)});
             if let Some(o) = v.as_object_mut() {
@@ -2096,7 +2201,15 @@ fn info(s: &mut Session, p: &Value) -> CmdResult {
             v
         }).collect::<Vec<_>>(),
         "layouts": layouts,
-    }))
+    });
+    if !archive_metadata && skipped_archives > 0 {
+        let noun = if skipped_archives == 1 { "tile archive" } else { "tile archives" };
+        s.notify(
+            format!("Source-layer names were not read for {skipped_archives} {noun}: archive metadata needs approval or access here."),
+            false,
+        );
+    }
+    Ok(out)
 }
 
 fn list(s: &mut Session, _: &Value) -> CmdResult {

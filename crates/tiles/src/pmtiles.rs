@@ -34,6 +34,8 @@ const MAX_ENTRIES: usize = 1 << 20;
 const MAX_DEPTH: usize = 4;
 /// Leaf directories kept.
 const MAX_LEAVES: usize = 256;
+/// The most memory they take together: one of [`MAX_ENTRIES`] is 32 MB.
+const MAX_LEAF_BYTES: usize = 128 << 20;
 /// Fresh validation bounds the entire reachable index, including the root.
 #[cfg(not(target_arch = "wasm32"))]
 const INDEX_BUDGET: IndexBudget =
@@ -183,13 +185,12 @@ pub fn is_tile(url: &str) -> bool {
 }
 
 /// Whether an archive address is a file on this computer rather than a web address.
-/// (As `rustgis_map::tiles::is_local_archive` decides it, which a layer's address went through.)
-/// An address read through a saved S3 connection is never a file, well formed or not.
+/// Addresses wrapped for a saved login, saved S3 connection or anonymous read are never files.
 pub fn is_local(archive: &str) -> bool {
-    if rustgis_data::login_address::is_wrapper(archive) {
-        return false;
-    }
-    if rustgis_data::s3_address::is_wrapper(archive) {
+    if rustgis_data::login_address::is_wrapper(archive)
+        || rustgis_data::s3_address::is_wrapper(archive)
+        || crate::s3::split_anonymous(archive).1
+    {
         return false;
     }
     let lower = archive.get(..8).unwrap_or(archive).to_ascii_lowercase();
@@ -669,6 +670,16 @@ pub fn peek_info(archive: &str) -> CachedInfo {
 /// An archive's header and metadata: `Ok(None)` while they are read (the map draws again once
 /// they arrive).
 pub fn info(archive: &str) -> Result<Option<Arc<Info>>, String> {
+    info_with_load(archive, true)
+}
+
+/// An already available header, subject to the same lifetime and login checks
+/// as `info`. Command validation must not start a request before Add succeeds.
+pub fn loaded_info(archive: &str) -> Result<Option<Arc<Info>>, String> {
+    info_with_load(archive, false)
+}
+
+fn info_with_load(archive: &str, load_missing: bool) -> Result<Option<Arc<Info>>, String> {
     crate::cache::check_still(&crate::cache::current_still())?;
     crate::logins::check(archive).map_err(str::to_string)?;
     let epoch = crate::cache::archive_epoch(archive);
@@ -685,8 +696,10 @@ pub fn info(archive: &str) -> Result<Option<Arc<Info>>, String> {
             }
             _ => {}
         }
-        all.insert(archive.to_string(), State::Loading(Vec::new()));
-        (Ok(None), true, None)
+        if load_missing {
+            all.insert(archive.to_string(), State::Loading(Vec::new()));
+        }
+        (Ok(None), load_missing, None)
     });
     match result {
         Some((result, start, retry_at)) => {
@@ -771,6 +784,7 @@ fn with_info_at_epoch(archive: &str, epoch: u64, f: Box<dyn FnOnce(Result<Arc<In
 /// Reads an archive's header, root directory and metadata, then answers whoever waits.
 fn load(archive: String, epoch: u64) {
     let a = archive.clone();
+    let asked_at = crate::mbtiles::epoch();
     read(
         &archive,
         0,
@@ -778,11 +792,11 @@ fn load(archive: String, epoch: u64) {
         Box::new(move |head| {
             let parsed = head.and_then(|b| parse_head(&b));
             match parsed {
-                Err(e) => finish(&a, Err(e), epoch),
+                Err(e) => finish(&a, Err(e), epoch, asked_at),
                 Ok((mut info, meta_at, meta_len)) => {
                     info.epoch = epoch;
                     if meta_len == 0 {
-                        finish(&a, Ok(info), epoch);
+                        finish(&a, Ok(info), epoch, asked_at);
                         return;
                     }
                     let a2 = a.clone();
@@ -792,7 +806,7 @@ fn load(archive: String, epoch: u64) {
                         meta_len,
                         Box::new(move |m| {
                             let result = m.and_then(|m| metadata(&mut info, m, meta_len)).map(|()| info);
-                            finish(&a2, result, epoch);
+                            finish(&a2, result, epoch, asked_at);
                         }),
                     );
                 }
@@ -801,18 +815,39 @@ fn load(archive: String, epoch: u64) {
     );
 }
 
+#[cfg(test)]
+thread_local! {
+    /// Records a sign-out at this thread's next [`lock_point`].
+    static SIGN_OUT_AT_LOCK: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Just before a completion takes the cache's lock: where a test puts a sign-out.
+fn lock_point() {
+    #[cfg(test)]
+    if SIGN_OUT_AT_LOCK.take() {
+        crate::cache::record_sign_out();
+    }
+}
+
 /// Settles archive waiters with live results, forgetting dropped or retired reads.
-fn finish(archive: &str, r: Result<Info, String>, epoch: u64) {
+fn finish(archive: &str, r: Result<Info, String>, epoch: u64, asked_at: u64) {
     let still = crate::cache::current_still();
     let r = crate::cache::check_still(&still).and(r);
-    let r = crate::logins::check(archive)
+    let mut r = crate::logins::check(archive)
         .map_err(str::to_string)
         .and(r)
         .map(Arc::new)
         .map_err(|e| if rustgis_data::login_address::is_wrapper(archive) { crate::logins::scrub_error(&e) } else { e });
-    let transient = r.as_ref().err().is_some_and(|e| !crate::cache::keep_failure(e, &still));
+    let mut transient = r.as_ref().err().is_some_and(|e| !crate::cache::keep_failure(e, &still));
     let (waiting, retry_at) = crate::cache::if_archive_current(archive, epoch, || {
+        lock_point();
         let mut all = archives().lock().unwrap_or_else(|e| e.into_inner());
+        // Read with a login that has ended since ([`finish_leaf`] too). Checked under the lock:
+        // the sign-out is recorded before its clear takes it.
+        if crate::cache::signed_out_since(asked_at) {
+            r = Err(crate::cache::DROPPED.into());
+            transient = true;
+        }
         let mut retry_at = None;
         let old = match &r {
             Ok(i) => all.insert(archive.to_string(), State::Ready(i.clone())),
@@ -959,23 +994,50 @@ fn find(archive: String, info: Arc<Info>, id: u64, dir: Arc<Vec<Entry>>, depth: 
         Some((None, false)) => return,
         Some((None, true)) => {}
     }
+    let asked_at = crate::mbtiles::epoch();
     read(
         &archive,
         at,
         e.length,
         Box::new(move |b| {
             let leaf = b.and_then(|b| info.internal.decode(b)).and_then(|b| parse_dir(&b)).map(Arc::new);
-            finish_leaf(key, leaf, epoch);
+            finish_leaf(key, leaf, epoch, asked_at);
         }),
     );
 }
 
-fn finish_leaf(key: (String, u64), leaf: Result<Arc<Vec<Entry>>, String>, epoch: u64) {
-    let leaf = crate::cache::check_still(&crate::cache::current_still()).and(leaf);
+/// Lets go of ready leaves, but not `kept`, until the rest are at most `most` and `most_bytes`
+/// together. Those on their way stay: tiles wait for them.
+fn make_room(all: &mut HashMap<(String, u64), Leaf>, kept: &(String, u64), most: usize, most_bytes: usize) {
+    let size = |l: &Leaf| match l {
+        Leaf::Ready(leaf) => std::mem::size_of_val(leaf.as_slice()),
+        Leaf::Loading(_) => 0,
+    };
+    let (mut count, mut bytes) = (all.len(), all.values().map(size).sum::<usize>());
+    all.retain(|key, leaf| {
+        if (count <= most && bytes <= most_bytes) || key == kept || matches!(leaf, Leaf::Loading(_)) {
+            return true;
+        }
+        count -= 1;
+        bytes -= size(leaf);
+        false
+    });
+}
+
+fn finish_leaf(key: (String, u64), leaf: Result<Arc<Vec<Entry>>, String>, epoch: u64, asked_at: u64) {
+    let mut leaf = crate::cache::check_still(&crate::cache::current_still()).and(leaf);
     let waiting = crate::cache::if_archive_current(&key.0, epoch, || {
+        lock_point();
         let mut all = leaves().lock().unwrap_or_else(|e| e.into_inner());
+        if crate::cache::signed_out_since(asked_at) {
+            leaf = Err(crate::cache::DROPPED.into());
+        }
         let old = match &leaf {
-            Ok(leaf) => all.insert(key.clone(), Leaf::Ready(leaf.clone())),
+            Ok(leaf) => {
+                let old = all.insert(key.clone(), Leaf::Ready(leaf.clone()));
+                make_room(&mut all, &key, MAX_LEAVES, MAX_LEAF_BYTES);
+                old
+            }
             Err(_) => all.remove(&key),
         };
         match old {
@@ -1413,6 +1475,7 @@ pub(crate) mod tests {
             }
             crate::cache::with_still(Arc::new(|| false), || {
                 assert!(info(url).is_err());
+                assert!(loaded_info(url).is_err());
                 let (tx, rx) = std::sync::mpsc::channel();
                 with_info(url, Box::new(move |result| tx.send(result).unwrap()));
                 assert!(rx.recv().unwrap().is_err());
@@ -1569,6 +1632,62 @@ pub(crate) mod tests {
         assert!(failures.is_empty(), "{failures:?}");
     }
 
+    /// A header or directory read under way at a sign-out was asked for with the login that
+    /// ended: what it answers isn't kept (#5701).
+    #[test]
+    fn a_header_or_directory_read_across_a_sign_out_is_not_kept() {
+        let _turn = crate::cache::turn();
+        let bytes = archive(&[(0, 0, 0, b"tile".to_vec())], 1, true, "{}");
+        let held = Arc::new(Mutex::new(Vec::<(String, Done)>::new()));
+        let hold = held.clone();
+        crate::cache::set_fetcher(move |url, done| hold.lock().unwrap().push((url, done)));
+        let answer = || loop {
+            let pending = std::mem::take(&mut *held.lock().unwrap());
+            if pending.is_empty() {
+                return;
+            }
+            for (url, done) in pending {
+                let (a, b) = crate::cache::split_range(&url).1.unwrap();
+                done(Ok(bytes[a as usize..((b + 1) as usize).min(bytes.len())].to_vec()));
+            }
+        };
+        for leaf in [false, true] {
+            let url = format!("https://signed-out-pmtiles.invalid/{leaf}.pmtiles");
+            if leaf {
+                assert!(info(&url).unwrap().is_none());
+                answer();
+            }
+            let (tx, rx) = std::sync::mpsc::channel();
+            fetch(&format!("pmtiles:0/0/0@{url}"), Box::new(move |r| tx.send(r).unwrap()));
+            crate::cache::sign_out();
+            answer();
+            assert!(rx.recv().unwrap().is_err(), "leaf={leaf}");
+            if leaf {
+                assert!(!leaves().lock().unwrap().keys().any(|k| k.0 == url), "the directory was kept");
+            } else {
+                assert!(!archives().lock().unwrap().contains_key(&url), "the header was kept");
+            }
+        }
+    }
+
+    /// A sign-out recorded just before a completion takes the cache's lock is seen once it has
+    /// it: a check made any earlier would keep the old answer, past the clear (#5701).
+    #[test]
+    fn a_sign_out_as_a_completion_takes_the_cache_lock_is_seen() {
+        let _turn = crate::cache::turn();
+        let source = "/pmtiles-sign-out-at-the-lock.pmtiles";
+        let epoch = crate::cache::archive_epoch(source);
+        let bytes = archive(&[(0, 0, 0, vec![1])], 1, true, "{}");
+        let (info, _, _) = parse_head(&bytes).unwrap();
+        let key = (source.to_string(), HEAD);
+        SIGN_OUT_AT_LOCK.set(true);
+        finish(source, Ok(info), epoch, crate::mbtiles::epoch());
+        assert!(!archives().lock().unwrap().contains_key(source), "the header was kept");
+        SIGN_OUT_AT_LOCK.set(true);
+        finish_leaf(key.clone(), Ok(Arc::new(Vec::new())), epoch, crate::mbtiles::epoch());
+        assert!(!leaves().lock().unwrap().contains_key(&key), "the directory was kept");
+    }
+
     #[test]
     fn a_reload_before_metadata_admission_answers_the_old_caller() {
         let _turn = crate::cache::turn();
@@ -1591,6 +1710,25 @@ pub(crate) mod tests {
         archives().lock().unwrap().remove(source);
     }
 
+    /// Leaves are kept within a count and a size, the one just read and those on their way always.
+    #[test]
+    fn leaves_are_kept_within_their_count_and_memory() {
+        let key = |i: usize| ("a".to_string(), i as u64);
+        let leaf = |entries: usize| Leaf::Ready(Arc::new(vec![Entry { tile_id: 0, offset: 0, length: 1, run_length: 1 }; entries]));
+        let bytes = 20 * std::mem::size_of::<Entry>();
+        let mut all: HashMap<_, _> = (0..5).map(|i| (key(i), leaf(10))).collect();
+        all.insert(key(5), Leaf::Loading(Vec::new()));
+        make_room(&mut all, &key(3), 9, bytes);
+        assert_eq!(all.values().filter(|l| matches!(l, Leaf::Ready(_))).count(), 2);
+        assert!(all.contains_key(&key(3)) && all.contains_key(&key(5)));
+        // More than the count, as after many were on their way at once.
+        let mut all: HashMap<_, _> = (0..15).map(|i| (key(i), leaf(1))).collect();
+        make_room(&mut all, &key(0), 9, bytes);
+        assert!(all.len() == 9 && all.contains_key(&key(0)));
+        make_room(&mut all, &key(0), 9, bytes);
+        assert_eq!(all.len(), 9, "within them, all are kept");
+    }
+
     #[test]
     fn reloaded_archive_rejects_old_metadata_and_leaf_answers() {
         let _turn = crate::cache::turn();
@@ -1610,8 +1748,8 @@ pub(crate) mod tests {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .insert(key.clone(), Leaf::Loading(vec![Box::new(move |result| leaf_tx.send(result.map(|leaf| leaf.len())).unwrap())]));
-        finish(source, Ok(old_info), old_epoch);
-        finish_leaf(key.clone(), Ok(Arc::new(Vec::new())), old_epoch);
+        finish(source, Ok(old_info), old_epoch, crate::mbtiles::epoch());
+        finish_leaf(key.clone(), Ok(Arc::new(Vec::new())), old_epoch, crate::mbtiles::epoch());
         assert!(matches!(rx.try_recv(), Err(std::sync::mpsc::TryRecvError::Empty)));
         assert!(matches!(leaf_rx.try_recv(), Err(std::sync::mpsc::TryRecvError::Empty)));
         // Global clears retain pending reads, so this regression is independent of other tests.
@@ -1620,8 +1758,8 @@ pub(crate) mod tests {
         let (mut current, _, _) = parse_head(&bytes).unwrap();
         current.set_metadata(serde_json::json!({"attribution": "fresh credits"}));
         let epoch = crate::cache::archive_epoch(source);
-        finish(source, Ok(current), epoch);
-        finish_leaf(key, Ok(Arc::new(vec![Entry { tile_id: 0, offset: 0, length: 1, run_length: 1 }])), epoch);
+        finish(source, Ok(current), epoch, crate::mbtiles::epoch());
+        finish_leaf(key, Ok(Arc::new(vec![Entry { tile_id: 0, offset: 0, length: 1, run_length: 1 }])), epoch, crate::mbtiles::epoch());
         assert_eq!(rx.recv().unwrap().unwrap(), "fresh credits");
         assert_eq!(leaf_rx.recv().unwrap().unwrap(), 1);
     }
@@ -2399,6 +2537,7 @@ pub(crate) mod tests {
         crate::cache::set_fetcher(|url, _done| panic!("peek_info must not fetch {url}"));
         let url = "https://example.invalid/peek-info-test.pmtiles";
         let _cleanup = Remove(url);
+        assert!(loaded_info(url).unwrap().is_none());
         assert!(matches!(peek_info(url), CachedInfo::Absent));
         assert!(!archives().lock().unwrap().contains_key(url), "peek_info must not insert Loading");
         archives().lock().unwrap().insert(url.into(), State::Loading(Vec::new()));

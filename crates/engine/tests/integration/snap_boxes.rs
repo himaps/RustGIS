@@ -77,7 +77,7 @@ fn nearest_of_every_shape(s: &mut Session, m: Coord, skip: Option<(u32, usize)>)
     for l in &mut s.map_mut().layers {
         let id = l.id;
         for (_, g) in l.projected().iter().enumerate().filter(|(row, _)| skip != Some((id, *row))) {
-            let (points, paths): (&[Coord], Vec<&Vec<Coord>>) = match g {
+            let (points, paths): (&[Coord], Vec<&Vec<Coord>>) = match g.as_deref() {
                 Some(Geometry::Point(p)) => (std::slice::from_ref(p), vec![]),
                 Some(Geometry::MultiPoint(p)) => (p, vec![]),
                 Some(Geometry::Line(parts)) => (&[], parts.iter().collect()),
@@ -86,7 +86,7 @@ fn nearest_of_every_shape(s: &mut Session, m: Coord, skip: Option<(u32, usize)>)
             };
             points.iter().for_each(|p| consider(*p, "vertex"));
             for path in paths {
-                if matches!(g, Some(Geometry::Line(_))) {
+                if matches!(g.as_deref(), Some(Geometry::Line(_))) {
                     [path.first(), path.last()].into_iter().flatten().for_each(|p| consider(*p, "end"));
                 }
                 path.iter().for_each(|p| consider(*p, "vertex"));
@@ -169,10 +169,10 @@ fn snapping_finds_what_a_search_of_every_shape_finds() {
         // Shapes moved, added and removed: their boxes are those of the new ones.
         let l = s.map_mut().layer_mut(ia).unwrap();
         for (i, g) in edits {
-            l.dataset.features.set_geometry(i.index(na), g);
+            l.dataset.features.set_geometry(i.index(na), g, &mut rustgis_data::ZmDrops::default());
         }
         let far = c((900.0, 0.0));
-        l.dataset.features.set_geometry(0, Some(Geometry::Point(far)));
+        l.dataset.features.set_geometry(0, Some(Geometry::Point(far)), &mut rustgis_data::ZmDrops::default());
         l.touch_geometry();
         prop_assert_eq!(snap_except(&mut s, c((905.0, 0.0)), None), Some((far, "vertex")));
         check(&mut s, &places, None)
@@ -276,7 +276,7 @@ fn snapping_through_the_index_finds_what_a_search_of_every_row_finds() {
     let row = 2 * small + 3;
     for (s, (id, r)) in [(&mut large, (one[0], row)), (&mut split, (ids[row / small], row % small))] {
         let l = s.map_mut().layer_mut(id).unwrap();
-        l.dataset.features.set_geometry(r, moved.clone());
+        l.dataset.features.set_geometry(r, moved.clone(), &mut rustgis_data::ZmDrops::default());
         l.touch_geometry();
     }
     assert_eq!(snap_except(&mut large, c((1003.0, 1000.0)), None), Some((c((1000.0, 1000.0)), "vertex")));

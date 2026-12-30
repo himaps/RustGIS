@@ -769,8 +769,13 @@ fn permission_policy_export_worker_keeps_its_initiating_owner() {
         if committed {
             assert!(error.contains(&output.display().to_string()), "the committed drawing is reported: {error}");
         }
-        let notices: Vec<_> = s.notices_since(mark).iter().map(|notice| (notice.error, notice.text.as_str())).collect();
-        assert_eq!(notices, [(true, error.as_str())], "only the refusal is delivered; its finalizer stays blocked");
+        let (losses, said): (Vec<_>, Vec<_>) = s.notices_since(mark).iter().partition(|notice| notice.loss().is_some());
+        let said: Vec<_> = said.iter().map(|notice| (notice.error, notice.text.as_str())).collect();
+        assert_eq!(said, [(true, error.as_str())], "only the refusal is delivered; its finalizer stays blocked");
+        // The committed file's loss, which the error lists, is said with its code too.
+        let codes: Vec<_> = losses.iter().filter_map(|notice| notice.loss()).collect();
+        let lost: &[_] = if committed { &[rustgis_data::loss::LossCode::DroppedViewExtent] } else { &[] };
+        assert_eq!(codes, lost, "{losses:?}");
         assert_eq!(serde_json::to_value(&s.project).unwrap(), replacement);
     }
     s.run("project.sample", &Value::Null).unwrap();
@@ -2264,6 +2269,73 @@ fn permission_policy_labels_and_reports_read_whole_reach_their_source() {
     }
 }
 
+/// A report whose layout page draws web tiles, its own or an appended report's, by a frame's map or
+/// by the theme it follows, needs the network to be exported, as the layout itself does; one that
+/// draws none doesn't, though its map shows some.
+#[test]
+fn permission_policy_a_report_s_page_with_web_tiles_reaches_the_network() {
+    struct LocalOnly;
+    impl Revocation for LocalOnly {
+        fn allows(&self, effects: Effects) -> bool {
+            !effects.contains(crate::policy::Effect::Network)
+        }
+    }
+    let scope = Scope::agent(AgentAccess::Allow, false, "report-tiles", None, Arc::new(LocalOnly));
+    let mut s = world();
+    let tiles = |s: &mut Session, shown: bool| s.map_mut().tiles.iter_mut().for_each(|t| t.visible = shown);
+    s.map_mut().tiles.push(rustgis_map::TileLayer::new("Web", rustgis_map::TileKind::Raster, "https://example.com/{z}/{x}/{y}.png"));
+    s.run("map.theme.add", &json!({"name":"Web"})).unwrap();
+    s.run("layout.new", &json!({"name":"Page","template":"blank"})).unwrap();
+    let frame = s.run("layout.addFrame", &json!({})).unwrap()["element"].clone();
+    for name in ["Plain", "Paged", "Main"] {
+        s.run("report.new", &json!({"layer":"Cities","name":name})).unwrap();
+    }
+    s.run("report.existingTemplate", &json!({"report":"Paged","layout":"Page","end":false})).unwrap();
+    s.run("report.relatedReport", &json!({"report":"Main","related":"Paged"})).unwrap();
+    let refused = |s: &Session| {
+        let path = std::env::temp_dir().join("rustgis-never.pdf");
+        let layout = Call::command("layout.export", json!({"layout":"Page","path":path}));
+        let reports = ["Plain", "Paged", "Main"].map(|name| Call::command("report.export", json!({"report":name,"path":path})));
+        let refused = |call: &Call| matches!(s.review(&scope, call), Outcome::Refused(_));
+        (refused(&layout), reports.each_ref().map(refused))
+    };
+    assert_eq!(refused(&s), (true, [false, true, true]));
+    tiles(&mut s, false);
+    assert_eq!(refused(&s), (false, [false; 3]));
+    s.run("layout.update", &json!({"element":frame,"theme":"Web"})).unwrap();
+    assert_eq!(refused(&s), (true, [false, true, true]), "the theme's tiles");
+    // A PNG holds the first page only: a layout anywhere after it doesn't count there (#6227).
+    for name in ["Covered", "Ended", "Renamed"] {
+        s.run("report.new", &json!({"layer":"Cities","name":name})).unwrap();
+    }
+    s.run("report.supplementalPage", &json!({"report":"Covered","title":"Cover","end":false})).unwrap();
+    s.run("report.existingTemplate", &json!({"report":"Covered","layout":"Page","end":false})).unwrap();
+    s.run("report.existingTemplate", &json!({"report":"Ended","layout":"Page","end":true})).unwrap();
+    // One gone makes no page: the next is the first.
+    s.run("layout.new", &json!({"name":"Gone","template":"blank"})).unwrap();
+    for layout in ["Gone", "Page"] {
+        s.run("report.existingTemplate", &json!({"report":"Renamed","layout":layout,"end":false})).unwrap();
+    }
+    s.run("layout.remove", &json!({"layout":"Gone"})).unwrap();
+    for (name, first, any) in [
+        ("Plain", false, false),
+        ("Paged", true, true),
+        ("Main", false, true),
+        ("Covered", false, true),
+        ("Ended", false, true),
+        ("Renamed", true, true),
+    ] {
+        let i = s.project.reports.iter().position(|r| r.name == name).unwrap();
+        let (_, pages) = crate::cmd::report::pages(&s, i).unwrap();
+        let drawn = |page: &rustgis_render::report::Page| matches!(page, rustgis_render::report::Page::Layout(_));
+        assert_eq!((pages.first().is_some_and(drawn), pages.iter().any(drawn)), (first, any), "{name}'s pages");
+        for (file, reaches) in [("rustgis-never.png", first), ("rustgis-never.PNG", first), ("rustgis-never.pdf", any)] {
+            let call = Call::command("report.export", json!({"report":name,"path":std::env::temp_dir().join(file)}));
+            assert_eq!(matches!(s.review(&scope, &call), Outcome::Refused(_)), reaches, "{name} as {file}");
+        }
+    }
+}
+
 /// In-memory range reads need Network, while local paths and external drivers retain Files.
 #[test]
 fn permission_policy_remote_range_reads_need_only_network() {
@@ -2992,6 +3064,111 @@ fn permission_policy_full_access_adds_and_changes_layout_elements() {
     std::fs::remove_file(path).unwrap();
 }
 
+/// Full access exports a layout, and a map, whose maps' files can all be listed: held in memory, or
+/// read in place from files on this computer. Ask still asks, a file in RustGIS's own settings is
+/// refused whether it is read or written, and a layer read from elsewhere still asks.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn permission_policy_full_access_exports_a_layout() {
+    if isolate_process_test("tests::permission_policy::permission_policy_full_access_exports_a_layout") {
+        return;
+    }
+    let folder = std::path::PathBuf::from(temp_path(&format!("policy-layout-export-{}", std::process::id())));
+    let protected = folder.join("settings");
+    std::fs::create_dir_all(&protected).unwrap();
+    let full = outside_agent(AssistantAccess::Full);
+    let exports = |at: &std::path::Path| {
+        [
+            Call::command("layout.export", json!({"path": at.join("page.png"), "dpi": 36})),
+            Call::command("layout.export", json!({"path": at.join("page.pdf"), "dpi": 36})),
+            Call::command("share.exportMap", json!({"path": at.join("map.png"), "width": 64, "height": 48})),
+        ]
+    };
+    let runs = |s: &mut Session, what: &str| {
+        for call in exports(&folder) {
+            let path = std::path::PathBuf::from(
+                s.run_scoped(full.clone(), &call).unwrap_or_else(|e| panic!("{what}: {e}"))["path"].as_str().unwrap(),
+            );
+            assert!(path.is_file(), "{what}: {path:?}");
+            std::fs::remove_file(path).unwrap();
+        }
+    };
+
+    // Held in memory, vector and raster.
+    let mut s = super::with_raster();
+    // Once the sample session has set the tests' own.
+    rustgis_plugins::store::set_dir(Some(protected.clone()));
+    s.run("layout.new", &json!({"page": "a5", "template": "map"})).unwrap();
+    runs(&mut s, "in memory");
+    for call in exports(&folder) {
+        pending(&s, &outside_agent(AssistantAccess::Ask), &call);
+    }
+    for call in exports(&protected) {
+        let error = s.run_scoped(full.clone(), &call).unwrap_err();
+        assert!(error.contains("is in, or links into, RustGIS's own settings"), "{error}");
+    }
+
+    // Read in place from files.
+    let _held = super::tiled_files::HeldWhole::at(1_000_000);
+    let tiled = super::tiled_files::checkerboard(&folder);
+    let streamed = grid_fgb("policy-layout-export", 4);
+    s.run("layer.addData", &json!({"path": tiled, "name": "Tiled"})).unwrap();
+    s.run("layer.addData", &json!({"path": streamed, "stream": true, "name": "Streamed"})).unwrap();
+    assert!(s.map().layer_by_name("Tiled").unwrap().raster.as_ref().unwrap().tiled);
+    assert!(s.map().layer_by_name("Streamed").unwrap().is_streamed());
+    runs(&mut s, "in place");
+
+    // One of those files in the settings, then one on the web, then tiles from a local archive.
+    let refused = |s: &mut Session, what: &str| {
+        for call in exports(&folder) {
+            let error = s.run_scoped(full.clone(), &call).unwrap_err();
+            assert!(error.contains("is in, or links into, RustGIS's own settings"), "{what}: {error}");
+        }
+    };
+    let layer = |s: &mut Session, name: &str| s.map().layers.iter().position(|l| l.name == name).unwrap();
+    let (raster, vector) = (layer(&mut s, "Tiled"), layer(&mut s, "Streamed"));
+    s.map_mut().layers[raster].raster.as_mut().unwrap().path = Some(protected.join("dem.tif").display().to_string());
+    std::fs::copy(&tiled, protected.join("dem.tif")).unwrap();
+    refused(&mut s, "raster");
+    s.map_mut().layers[raster].raster.as_mut().unwrap().path = Some(tiled.clone());
+    std::fs::copy(&streamed, protected.join("grid.fgb")).unwrap();
+    s.map_mut().layers[vector].source.as_mut().unwrap().path = Some(protected.join("grid.fgb").display().to_string());
+    refused(&mut s, "vector");
+    s.map_mut().layers[vector].source.as_mut().unwrap().path = Some("https://layers.invalid/grid.fgb".into());
+    for call in exports(&folder) {
+        pending(&s, &full, &call);
+    }
+    s.map_mut().layers[vector].source.as_mut().unwrap().path = Some(streamed.display().to_string());
+    s.map_mut().tiles.push(rustgis_map::TileLayer::new(
+        "Archive",
+        rustgis_map::TileKind::MbTiles,
+        folder.join("tiles.mbtiles").display().to_string(),
+    ));
+    for call in exports(&folder) {
+        pending(&s, &full, &call);
+    }
+    // Hidden, the archive isn't drawn, and the exports run; but a map export would still read it
+    // for the view it was added with, if that is awaited, whatever other tiles the map draws.
+    let hidden = s.map_mut().tiles.last_mut().unwrap();
+    hidden.visible = false;
+    let hidden = hidden.clone();
+    let upload = rustgis_map::TileLayer::new("Upload", rustgis_map::TileKind::MbTiles, format!("{}none", rustgis_map::tiles::UPLOAD));
+    s.map_mut().tiles.push(upload);
+    let [png, pdf, map] = exports(&folder);
+    s.style_view = Some((hidden, s.map().camera, s.map().instance_id()));
+    pending(&s, &full, &map);
+    for call in [png, pdf] {
+        assert!(matches!(s.review(&full, &call), Outcome::Allowed));
+    }
+    s.style_view = None;
+    assert!(matches!(s.review(&full, &map), Outcome::Allowed), "nothing awaited");
+    s.map_mut().tiles.pop();
+    runs(&mut s, "a hidden archive");
+    drop(s);
+    std::fs::remove_file(streamed).unwrap();
+    std::fs::remove_dir_all(folder).unwrap();
+}
+
 /// A north arrow's SVG file is bound as a picture's file is (#4308): one in RustGIS's own settings
 /// is refused at Full access, on add and on update.
 #[cfg(not(target_arch = "wasm32"))]
@@ -3508,7 +3685,7 @@ fn permission_policy_assistant_add_data_lists_a_style_before_it_appears() {
     // The assistant's commands run in the command, never through Add Data's read ahead (where the
     // style read is placed beside the file's): a scoped read refuses it.
     let refused = s.start_scoped_archive_read(full.clone(), &styled, None).err().unwrap();
-    assert!(refused.starts_with("only standalone identify"), "{refused}");
+    assert_eq!(refused, "only a command that declares a scoped read can prepare one");
     std::fs::remove_dir_all(root).unwrap();
 }
 
@@ -3534,7 +3711,6 @@ fn saved_in_a_folder(name: &str) -> (Session, std::path::PathBuf) {
     {
         use std::os::unix::fs::symlink;
         symlink(outside.join("out.csv"), project.join("linked.csv")).unwrap();
-        std::fs::hard_link(outside.join("out.csv"), project.join("hardlink.csv")).unwrap();
         symlink(&outside, project.join("elsewhere")).unwrap();
         symlink(project.join("sub"), project.join("linked-inside")).unwrap();
         symlink(&project, root.join("project-alias")).unwrap();
@@ -3598,6 +3774,9 @@ fn permission_policy_assistant_project_folder_reads_and_creates_inside() {
     }
     // What was just made is there now: writing it again is overwriting.
     pending(&s, &folder, &calls[3]);
+    // A map with a layer read in place opens its file again as it is drawn, and asks.
+    assert!(s.map().layer_by_name("Linked cities").unwrap().is_streamed());
+    pending(&s, &folder, &Call::command("share.exportMap", json!({"path": at("again.png")})));
     // The same session with no file of its own has no folder.
     let mut unsaved = world();
     assert_eq!(unsaved.assistant_project_folder(), Err(crate::policy::NoProjectFolder::Unsaved));
@@ -3659,17 +3838,15 @@ fn permission_policy_assistant_project_folder_asks_about_the_rest() {
     #[cfg(unix)]
     calls.extend([
         read(at("linked.csv")),
-        read(at("hardlink.csv")),
         read(at("elsewhere/out.csv")),
         read(at("linked-inside/inner.csv")),
         read(root.join("project-alias/data.csv").display().to_string()),
         // Its .prj is a link out of the folder.
         read(at("parts.csv")),
-        // A Shapefile whose .dbf is a link out of the folder, or a hard link to a file there; a
-        // GeoTIFF whose world file is a link out of it.
+        // A Shapefile whose .dbf is a link out of the folder; a GeoTIFF whose world file is a
+        // link out of it.
         read(at("linked-part.shp")),
         Call::command("info.fileLayers", json!({"path": at("linked-part.shp")})),
-        read(at("hard-part.shp")),
         read(at("linked-world.tif")),
         write(at("dangling.geojson")),
         write(at("elsewhere/new.geojson")),
@@ -3677,7 +3854,7 @@ fn permission_policy_assistant_project_folder_asks_about_the_rest() {
     #[cfg(unix)]
     {
         use std::os::unix::fs::symlink;
-        for (stem, part) in [("linked-part", "dbf"), ("hard-part", "dbf"), ("linked-world", "tfw")] {
+        for (stem, part) in [("linked-part", "dbf"), ("linked-world", "tfw")] {
             let ext = if part == "tfw" { "tif" } else { "shp" };
             for from in std::fs::read_dir(&project).unwrap().map(|entry| entry.unwrap().path()) {
                 let name = from.file_name().unwrap().to_string_lossy().into_owned();
@@ -3686,9 +3863,6 @@ fn permission_policy_assistant_project_folder_asks_about_the_rest() {
                     let to = project.join(format!("{stem}.{rest}"));
                     if rest != part {
                         std::fs::copy(&from, &to).unwrap();
-                    } else if stem == "hard-part" {
-                        std::fs::copy(&from, root.join("outside").join(format!("{stem}.{part}"))).unwrap();
-                        std::fs::hard_link(root.join("outside").join(format!("{stem}.{part}")), &to).unwrap();
                     } else {
                         let out = root.join("outside").join(format!("{stem}.{part}"));
                         std::fs::copy(&from, &out).unwrap();
@@ -3724,17 +3898,58 @@ fn permission_policy_assistant_project_folder_asks_about_the_rest() {
     std::fs::remove_dir_all(root).unwrap();
 }
 
+/// Project folder access refuses hard-linked files (and Shapefiles with a hard-linked sibling)
+/// on both Unix and Windows (#5158), while allowing a plain single-link file in the same folder.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn permission_policy_assistant_project_folder_refuses_hard_links() {
+    let (mut s, root) = saved_in_a_folder("hard-links");
+    let (project, outside) = (root.join("project"), root.join("outside"));
+    std::fs::hard_link(outside.join("out.csv"), project.join("a.csv")).unwrap();
+    std::fs::write(project.join("b.csv"), "name,lon,lat\na,1,2\n").unwrap();
+    for from in std::fs::read_dir(&project).unwrap().map(|entry| entry.unwrap().path()) {
+        let name = from.file_name().unwrap().to_string_lossy().into_owned();
+        if let Some(rest) = name.strip_prefix("cities.") {
+            let to = project.join(format!("hard-part.{rest}"));
+            if rest != "dbf" {
+                std::fs::copy(&from, &to).unwrap();
+            } else {
+                let out = outside.join("hard-part.dbf");
+                std::fs::copy(&from, &out).unwrap();
+                std::fs::hard_link(&out, &to).unwrap();
+            }
+        }
+    }
+    let folder = assistant(51580).0.with_access(AssistantAccess::ProjectFolder);
+    let agent = outside_agent(AssistantAccess::ProjectFolder);
+    let read = |name: &str| Call::command("layer.addData", json!({"path": project.join(name), "qgisStyle": false}));
+
+    for name in ["a.csv", "hard-part.shp"] {
+        let call = read(name);
+        assert!(!matches!(s.review(&agent, &call), Outcome::Allowed), "outside agent {name} would run without asking");
+        assert!(!matches!(s.review(&folder, &call), Outcome::Allowed), "{name} would run without asking");
+        assert!(s.run_scoped(folder.clone(), &call).is_err(), "{name} ran");
+    }
+
+    let plain = read("b.csv");
+    assert!(matches!(s.review(&agent, &plain), Outcome::Allowed));
+    assert!(matches!(s.review(&folder, &plain), Outcome::Allowed));
+    s.run_scoped(folder, &plain).unwrap();
+    std::fs::remove_dir_all(root).unwrap();
+}
+
 /// A Shapefile Project folder access linked from its folder stays kept to it: a part swapped
 /// afterwards for a link out of the folder is refused as the layer reads it again, though the
 /// file it leads to is an ordinary one, and a hard link is too. Added by the user, it is read.
-#[cfg(unix)]
+#[cfg(not(target_arch = "wasm32"))]
 #[test]
 fn permission_policy_assistant_project_folder_keeps_a_linked_shapefile_to_the_folder() {
     let (mut s, root) = saved_in_a_folder("kept");
     let (project, outside) = (root.join("project"), root.join("outside"));
     let folder = assistant(35693).0.with_access(AssistantAccess::ProjectFolder);
     let add = |name: &str| Call::command("layer.addData", json!({"path": project.join("cities.shp"), "name": name, "stream": true}));
-    for name in ["Linked", "Hard"] {
+    let names: &[&str] = if cfg!(unix) { &["Linked", "Hard"] } else { &["Hard"] };
+    for name in names {
         assert!(matches!(s.review(&folder, &add(name)), Outcome::Allowed));
         s.run_scoped(folder.clone(), &add(name)).unwrap();
         assert!(s.map().layer_by_name(name).is_some_and(rustgis_map::Layer::is_streamed), "{name}");
@@ -3742,14 +3957,19 @@ fn permission_policy_assistant_project_folder_keeps_a_linked_shapefile_to_the_fo
     s.run("layer.addData", &json!({"path": project.join("cities.shp"), "name": "Own", "stream": true})).unwrap();
     let dbf = project.join("cities.dbf");
     std::fs::rename(&dbf, outside.join("cities.dbf")).unwrap();
-    std::os::unix::fs::symlink(outside.join("cities.dbf"), &dbf).unwrap();
-    let error = s.run("layer.loadAll", &json!({"layer": "Linked"})).unwrap_err();
-    assert!(error.contains(&format!("{} is no longer a plain file in the project folder", dbf.display())), "{error}");
-    s.run("layer.loadAll", &json!({"layer": "Own"})).unwrap();
-    std::fs::remove_file(&dbf).unwrap();
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink(outside.join("cities.dbf"), &dbf).unwrap();
+        let error = s.run("layer.loadAll", &json!({"layer": "Linked"})).unwrap_err();
+        assert!(error.contains(&format!("{} is no longer a plain file in the project folder", dbf.display())), "{error}");
+        s.run("layer.loadAll", &json!({"layer": "Own"})).unwrap();
+        std::fs::remove_file(&dbf).unwrap();
+    }
     std::fs::hard_link(outside.join("cities.dbf"), &dbf).unwrap();
     let error = s.run("layer.loadAll", &json!({"layer": "Hard"})).unwrap_err();
     assert!(error.contains("no longer a plain file in the project folder"), "{error}");
+    #[cfg(not(unix))]
+    s.run("layer.loadAll", &json!({"layer": "Own"})).unwrap();
     std::fs::remove_dir_all(root).unwrap();
 }
 
@@ -4425,4 +4645,379 @@ fn adding_tiles_after_a_map_rename_is_refused_only_with_a_mask() {
         let refusal = "a later map selector follows a rename whose namespace cannot be frozen; split the request or run it yourself";
         assert_eq!(why, format!("line 2 ({id}): {refusal}"));
     }
+}
+
+/// #4735: a control point fit asked by the Assistant or MCP is admitted as a read made on a thread (a view with no effects, so nothing
+/// is asked): it lands the answer the command gives in the session, with no Undo step, and a Cancel stops it before anything lands.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn a_scoped_control_point_fit_lands_the_session_answer() {
+    use rustgis_analysis::control::Control;
+    let mut s = super::world();
+    let p = json!({"compare": true, "points": [[0, 0, 10.0, 45.0], [10, 0, 10.01, 45.0], [0, 10, 10.0, 44.99], [10, 10, 10.01, 44.99]]});
+    let here = s.run("raster.gcpFit", &p).unwrap();
+    let call = Call::command("raster.gcpFit", p);
+    let (scope, _) = assistant(4735);
+    assert!(matches!(s.review(&scope, &call), Outcome::Allowed), "a fit asks for nothing");
+    let depth = s.undo_depth();
+    let read = s.start_scoped_archive_read(scope.clone(), &call, None).unwrap().run(&Control::new()).unwrap();
+    let there = crate::cmd::reads::read_land(&mut s, read).unwrap();
+    assert_eq!(there, here, "made ahead or here, the same answer");
+    assert_eq!(s.undo_depth(), depth, "a fit is a measurement: no Undo step");
+    let cancelled = Control::new();
+    cancelled.cancel();
+    assert!(s.start_scoped_archive_read(scope, &call, None).unwrap().run(&cancelled).is_err());
+}
+
+/// The warp the tests below ask for: a scan on a grid in UTM, fitted by an affine through six points.
+#[cfg(not(target_arch = "wasm32"))]
+fn scoped_warp(name: &str) -> Value {
+    let map = |c: f64, r: f64| (500_000.0 + 10.0 * c + 2.0 * r, 4_000_000.0 - 10.0 * r + c);
+    json!({"layer": "scan", "transform": "affine", "pointsCrs": 32613, "crs": 32613, "points": super::points_of(map), "name": name})
+}
+
+/// #4735: a warp asked by the Assistant or MCP is made ahead on a thread and lands what the command makes in the session: the same
+/// pixels, the layer added as one Undo step; a Cancel stops it before a layer is added.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn a_scoped_warp_is_made_ahead_and_lands_the_layer_the_session_makes() {
+    use rustgis_analysis::control::Control;
+    let mut s = super::world();
+    super::scan_layer(&mut s, "scan");
+    let here = s.run("raster.georeference", &scoped_warp("here")).unwrap();
+    let call = Call::command("raster.georeference", scoped_warp("ahead"));
+    let (scope, _) = assistant(4736);
+    assert!(matches!(s.review(&scope, &call), Outcome::Allowed), "a warp into a new layer asks for nothing");
+    let depth = s.undo_depth();
+    let made = crate::cmd::imagery::made::count();
+    let read = s.start_scoped_archive_read(scope.clone(), &call, None).unwrap().run(&Control::new()).unwrap();
+    assert_eq!(crate::cmd::imagery::made::count() - made, 1, "the warp is made ahead, once");
+    assert!(s.map().layer_by_name("ahead").is_none(), "nothing is added before it lands");
+    let landed = crate::cmd::imagery::made::count();
+    let there = crate::cmd::reads::read_land(&mut s, read).unwrap();
+    assert_eq!(crate::cmd::imagery::made::count(), landed, "the landing took the warp made ahead");
+    assert_eq!(s.undo_depth(), depth + 1, "one Undo step");
+    let bits = |s: &Session, v: &Value| -> Vec<u32> {
+        super::out_raster(s, v).bands.iter().flat_map(|b| b.data.iter().map(|x| x.to_bits())).collect()
+    };
+    assert_eq!(bits(&s, &here), bits(&s, &there));
+    let cancelled = Control::new();
+    cancelled.cancel();
+    let call = Call::command("raster.georeference", scoped_warp("cancelled"));
+    assert!(s.start_scoped_archive_read(scope, &call, None).unwrap().run(&cancelled).is_err());
+    assert!(s.map().layer_by_name("cancelled").is_none());
+}
+
+/// #4735: a warp that writes a file waits for the user's approval before it starts, as it does when it runs in the session; once
+/// approved the file is staged on the thread and goes in place as the layer lands; the pixels changing meanwhile refuse the landing
+/// and leave the file and the folder as they were.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn a_scoped_warp_that_writes_a_file_is_approved_first_and_staged_ahead() {
+    use rustgis_analysis::control::Control;
+    let folder = TempFolder::new("scoped-warp");
+    let file = folder.0.join("warped.tif");
+    let mut s = super::world();
+    super::scan_layer(&mut s, "scan");
+    let mut params = scoped_warp("written");
+    params["path"] = json!(file.display().to_string());
+    let call = Call::command("raster.georeference", params.clone());
+    let (scope, _) = assistant(4737);
+    let listing = || {
+        let mut names: Vec<String> =
+            std::fs::read_dir(&folder.0).unwrap().map(|e| e.unwrap().file_name().to_string_lossy().into_owned()).collect();
+        names.sort();
+        names
+    };
+    // Asked without approval it doesn't start.
+    let refused = s.start_scoped_archive_read(scope.clone(), &call, None).err().expect("a file write needs approval");
+    assert!(refused.contains("approval-required"), "{refused}");
+    // So does what reads the scan's own file: a fit that keeps the source.
+    let mut keep = params.clone();
+    keep["keepSource"] = json!(true);
+    keep["path"] = Value::Null;
+    keep.as_object_mut().unwrap().remove("name");
+    let keep = Call::command("raster.georeference", keep);
+    assert!(matches!(s.review(&scope, &keep), Outcome::NeedsApproval(_)), "keepSource reads the file");
+    let refused = s.start_scoped_archive_read(scope.clone(), &keep, None).err().expect("keepSource needs approval");
+    assert!(refused.contains("approval-required"), "{refused}");
+    // Approved, the pixels change before it lands: refused, nothing written, nothing left.
+    let read =
+        s.start_scoped_archive_read(scope.clone(), &call, Some(pending(&s, &scope, &call).allow())).unwrap().run(&Control::new()).unwrap();
+    assert!(!file.exists() && listing().iter().any(|n| n.ends_with(".tmp")), "staged beside its place: {:?}", listing());
+    let before = crate::cmd::imagery::raster(&s, &json!({"layer": "scan"}), "test fixture").unwrap();
+    let mut raised = (*before).clone();
+    raised.bands.iter_mut().for_each(|b| b.data.iter_mut().for_each(|v| *v += 1000.0));
+    let id = s.map().layer_by_name("scan").unwrap().id;
+    s.map_mut().layer_mut(id).unwrap().raster.as_mut().unwrap().data = Some(rustgis_data::raster::LayerPixels::new(Arc::new(raised)));
+    let said = crate::cmd::reads::read_land(&mut s, read).unwrap_err();
+    assert!(said.contains("the layer changed while the warp ran"), "{said}");
+    assert!(listing().is_empty() && s.map().layer_by_name("written").is_none(), "{:?}", listing());
+    // Approved and unchanged: the file and the layer land together.
+    let read =
+        s.start_scoped_archive_read(scope.clone(), &call, Some(pending(&s, &scope, &call).allow())).unwrap().run(&Control::new()).unwrap();
+    let there = crate::cmd::reads::read_land(&mut s, read).unwrap();
+    assert_eq!(there["path"], json!(file.display().to_string()));
+    assert_eq!(listing(), ["warped.tif"]);
+    assert!(s.map().layer_by_name("written").is_some());
+}
+
+/// #6172: a fitted scan's layer made and its file written in one job, asked by the Assistant or MCP, waits for approval before
+/// anything is prepared, and once approved lands the layer and the file together.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn a_scoped_warp_of_a_fitted_scan_that_writes_its_file_is_approved_first_and_lands_with_it() {
+    use rustgis_analysis::control::Control;
+    let folder = TempFolder::new("scoped-fitted-save");
+    let file = folder.0.join("saved.tif");
+    let mut s = Session::new(Project::default());
+    super::move_scan::add_scan(&mut s, 1);
+    let points = json!([[0, 0, 10, 22], [40, 0, 14, 22], [0, 20, 10, 20], [40, 20, 14, 20]]);
+    s.run("raster.georeference", &json!({"layer": "portrait", "transform": "affine", "points": points, "keepSource": true})).unwrap();
+    let params = json!({"layer": "portrait", "transform": "affine", "points": points, "name": "saved", "path": file.display().to_string()});
+    let call = Call::command("raster.georeference", params);
+    let (scope, _) = assistant(6172);
+    assert!(matches!(s.review(&scope, &call), Outcome::NeedsApproval(_)), "the file it writes asks");
+    let refused = s.start_scoped_archive_read(scope.clone(), &call, None).err().expect("a file write needs approval");
+    assert!(refused.contains("approval-required"), "{refused}");
+    assert!(!file.exists() && std::fs::read_dir(&folder.0).unwrap().next().is_none(), "nothing was prepared");
+    let read =
+        s.start_scoped_archive_read(scope.clone(), &call, Some(pending(&s, &scope, &call).allow())).unwrap().run(&Control::new()).unwrap();
+    let there = crate::cmd::reads::read_land(&mut s, read).unwrap();
+    assert_eq!(there["path"], json!(file.display().to_string()));
+    assert!(rustgis_data::raster::read_path(&file).is_ok(), "the file is there");
+    assert!(s.map().layer_by_name("saved").is_some());
+    assert!(s.map().layer_by_name("portrait").unwrap().raster.as_ref().unwrap().georef.is_some(), "the scan keeps its fit");
+}
+
+/// #2008: an export the Assistant or an MCP client asks for writes its file on its read's thread,
+/// asked first as before, and lands as the window's own exports do: the file it wrote isn't taken
+/// for one it would replace. Saves stay where they run, one at a time with the window's.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn agents_exports_are_written_off_the_window() {
+    use crate::BackgroundCaller::{Assistant, Mcp};
+    use rustgis_analysis::control::Control;
+    let mut s = super::world();
+    for command in crate::cmd::all().into_iter().filter(|c| crate::cmd::exports::runs_in_background(c.id).is_some()) {
+        let saves = matches!(command.id, "project.save" | "project.saveAs");
+        for caller in [Assistant, Mcp] {
+            assert_eq!(s.starts_in_background_on(command.id, &json!({"path": "out"}), caller, true), !saves, "{} {caller:?}", command.id);
+            assert!(!s.starts_in_background_on(command.id, &json!({}), caller, false), "{} in the browser", command.id);
+        }
+    }
+    // Without a path these answer with their text, which has no file to wait for.
+    assert!(!s.starts_in_background("data.convert", &json!({"to": "geojson"}), Mcp));
+    assert!(!s.starts_in_background("imagery.mesh", &json!({}), Assistant));
+    let folder = TempFolder::new("scoped-export");
+    let file = folder.0.join("countries.geojson");
+    let call = Call::command("share.exportLayer", json!({"layer": "Countries", "path": file.display().to_string()}));
+    let (scope, _) = assistant(2008);
+    let refused = s.start_scoped_archive_read(scope.clone(), &call, None).err().expect("a file write needs approval");
+    assert!(refused.contains("approval-required"), "{refused}");
+    let start = |s: &mut Session| s.start_scoped_archive_read(scope.clone(), &call, Some(pending(s, &scope, &call).allow())).unwrap();
+    let ahead = start(&mut s);
+    assert!(ahead.reads() && !file.exists(), "nothing is written before its thread runs");
+    let read = ahead.run(&Control::new()).unwrap();
+    assert!(read.exported() && file.exists());
+    let mark = s.notice_mark();
+    let answer = crate::cmd::reads::read_land(&mut s, read).unwrap();
+    assert_eq!(answer["path"], json!(file.display().to_string()));
+    assert!(s.notices_since(mark).iter().any(|n| n.text.contains("countries.geojson")), "{:?}", s.notices_since(mark));
+
+    // The command's conditions are asked before it is prepared, as they are before it runs.
+    let raster = json!({"layer": "Countries", "path": folder.0.join("no.tif").display().to_string()});
+    let unready = Call::command("share.exportRaster", raster);
+    let permit = pending(&s, &scope, &unready).allow();
+    let refused = s.start_scoped_archive_read(scope.clone(), &unready, Some(permit)).err().expect("refused before it is prepared");
+    let permit = pending(&s, &scope, &unready).allow();
+    assert_eq!(refused, s.run_permitted(scope.clone(), permit, &unready).unwrap_err().to_string());
+
+    // Cancelled: nothing written, and the one there is kept.
+    let kept = std::fs::read(&file).unwrap();
+    let stopped = Control::stoppable();
+    stopped.cancel();
+    let read = start(&mut s).run(&stopped).unwrap();
+    assert!(!read.exported());
+    assert!(crate::cmd::reads::read_land(&mut s, read).is_err());
+    assert_eq!(std::fs::read(&file).unwrap(), kept);
+
+    // Written, then the project was replaced: refused, and the refusal says the file is there.
+    let read = start(&mut s).run(&Control::new()).unwrap();
+    s.run("project.new", &json!({})).unwrap();
+    let said = crate::cmd::reads::read_land(&mut s, read).unwrap_err();
+    assert!(said.contains("countries.geojson"), "{said}");
+}
+
+/// A bug while an export lands is said as one, with the file it wrote, and doesn't reach the
+/// window (#2008).
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn a_panic_as_an_export_lands_is_an_error_that_names_its_file() {
+    use rustgis_analysis::control::Control;
+    let mut s = super::world();
+    let folder = TempFolder::new("panicked-export");
+    let file = folder.0.join("countries.geojson");
+    let call = Call::command("share.exportLayer", json!({"layer": "Countries", "path": file.display().to_string()}));
+    let (scope, _) = assistant(2008);
+    let permit = pending(&s, &scope, &call).allow();
+    let read = s.start_scoped_archive_read(scope.clone(), &call, Some(permit)).unwrap().run(&Control::new()).unwrap();
+    let (started, wrote) = read.into_export().ok().unwrap();
+    let mut wrote = wrote.unwrap();
+    wrote.then = Some(Box::new(|_, _| panic!("landing")));
+    let said = crate::cmd::exports::export_land(&mut s, started, Ok(wrote)).unwrap_err();
+    assert!(said.contains("failed unexpectedly") && said.contains("countries.geojson"), "{said}");
+    s.run("map.new", &json!({})).unwrap();
+}
+
+/// A declaration can opt an additional command into scoped preparation only deliberately. An
+/// export is one by its own declaration.
+#[test]
+fn scoped_background_read_declarations_have_the_reviewed_ids() {
+    let (exports, declared): (Vec<_>, Vec<_>) = crate::cmd::all()
+        .into_iter()
+        .filter(|command| command.declares_scoped_read())
+        .partition(|command| matches!(command.scoped_read, crate::ScopedRead::Export));
+    let ids = |commands: Vec<crate::CommandSpec>| {
+        let mut ids: Vec<_> = commands.iter().map(|command| command.id).collect();
+        ids.sort_unstable();
+        ids
+    };
+    assert_eq!(
+        ids(exports),
+        [
+            "animation.export",
+            "data.convert",
+            "gp.package",
+            "imagery.hostedImagery",
+            "imagery.mesh",
+            "layer.save",
+            "layout.export",
+            "map.exportBlock",
+            "map.exportOrbit",
+            "map.package",
+            "map.save",
+            "offline.package",
+            "pg.exportLayer",
+            "presentation.export",
+            "project.package",
+            "report.export",
+            "share.analyzeGeoLens",
+            "share.export3d",
+            "share.exportLayer",
+            "share.exportMap",
+            "share.exportRaster",
+            "share.exportTable",
+            "share.geodataService",
+            "share.linkChart",
+            "share.locator",
+            "share.publishGeoLens",
+            "share.replaceWebLayer",
+            "share.saveWebLinkChart",
+            "share.saveWebMap",
+            "share.saveWebScene",
+            "share.upload",
+            "share.webLayer",
+            "share.webMap",
+            "share.webScene",
+            "source.publish",
+            "stac.download",
+            "time.export",
+        ]
+    );
+    let declared = ids(declared);
+    assert_eq!(
+        declared,
+        [
+            "analysis.route",
+            "analysis.simulate",
+            "data.explore",
+            "data.profile",
+            "data.similar",
+            "edit.addBox",
+            "edit.addCircle",
+            "edit.addFeature",
+            "edit.addPoint",
+            "edit.calculateGeometry",
+            "edit.fieldTimeZone",
+            "edit.paste",
+            "edit.previewShapeConversion",
+            "edit.traverse",
+            "ee.add",
+            "ee.composite",
+            "ee.renew",
+            "identify",
+            "info.chart",
+            "info.fileLayers",
+            "labels.convert",
+            "labels.report",
+            "layer.pasteSymbology",
+            "layer.sizeBy",
+            "map.reloadTiles",
+            "map.repairTiles",
+            "raster.gcpFit",
+            "raster.georeference",
+            "raster.imageGrid",
+            "raster.measure",
+            "raster.scaled",
+            "raster.spectral",
+            "style.apply",
+            "table.statistics",
+            "topology.validate",
+        ]
+    );
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn scoped_background_read_keeps_each_callers_routing_rules() {
+    use crate::BackgroundCaller::{Assistant, Mcp};
+    use rustgis_data::raster::{ColorHint, Crs, GeoTransform, Raster};
+    use rustgis_map::raster::RasterLayer;
+
+    let mut session = super::world();
+    let grid = GeoTransform { origin_x: 0.0, origin_y: 1.0, pixel_width: 1.0, pixel_height: -1.0 };
+    let mut pixels = Raster::new("Scale", 1, 1, vec![vec![2.0]], grid, Crs::LonLat, None, ColorHint::Gray, "Float32").unwrap();
+    pixels.in_physical_units = true;
+    let scaled = session.map_mut().add_raster("Scale", RasterLayer::from_path(pixels.clone(), "scale.tif"));
+    let mut tiled = RasterLayer::from_path(pixels, "tiled.tif");
+    tiled.tiled = true;
+    session.map_mut().add_raster("Tiled", tiled);
+    session.run("style.new", &json!({"layer": "Countries", "name": "Area labels"})).unwrap();
+    session.project.styles[0].labels.default.by.text = Some("$area".into());
+
+    // Expected pairs are (Assistant, MCP) from the two adapters before they shared a selector.
+    // The native and browser columns check their distinct platform guards.
+    let cases = [
+        ("identify", json!({"defer": true}), (false, true), (false, true)),
+        ("identify", json!({}), (true, true), (true, true)),
+        ("raster.scaled", json!({"layer": scaled, "scaled": false}), (true, true), (false, true)),
+        ("raster.scaled", json!({"layer": scaled, "scaled": true}), (false, false), (false, false)),
+        ("info.fileLayers", json!({"path": "map.gpkg"}), (false, false), (false, false)),
+        ("info.fileLayers", json!({"path": "map.lpk"}), (true, true), (false, false)),
+        ("style.apply", json!({"layer": "Countries", "name": "Area labels"}), (true, true), (false, false)),
+        ("analysis.route", json!({}), (true, true), (false, true)),
+        ("raster.gcpFit", json!({"points": [[0, 0, 10.0, 45.0], [1, 0, 11.0, 45.0], [0, 1, 10.0, 44.0]]}), (true, true), (false, true)),
+        (
+            "raster.georeference",
+            json!({"layer": "Scale", "transform": "affine", "points": [[0, 0, 10.0, 45.0], [1, 0, 11.0, 45.0], [0, 1, 10.0, 44.0]]}),
+            (true, true),
+            (false, true),
+        ),
+    ];
+    for (id, params, native, browser) in cases {
+        for (target_is_native, expected) in [(true, native), (false, browser)] {
+            let actual = (
+                session.starts_in_background_on(id, &params, Assistant, target_is_native),
+                session.starts_in_background_on(id, &params, Mcp, target_is_native),
+            );
+            assert_eq!(actual, expected, "{id} {params}, native: {target_is_native}");
+        }
+    }
+
+    assert!(session.starts_in_background("info.fileLayers", &json!(r#"{"path":"map.lpk"}"#), Mcp));
+    assert!(!session.starts_in_background("identify", &json!("[]"), Mcp));
+    let empty = Session::new(crate::Project::default());
+    assert!(!empty.starts_in_background("identify", &Value::Null, Assistant));
+    assert!(empty.starts_in_background("identify", &Value::Null, Mcp));
 }

@@ -1,6 +1,6 @@
 use rustgis_data::raster::{Crs, Raster};
 use rustgis_map::Projection;
-use rustgis_map::layout::{FRAME_BORDER_COLOR, FRAME_BORDER_WIDTH, INDICATOR_COLOR, INDICATOR_WIDTH, ProfileSide};
+use rustgis_map::layout::{FRAME_BORDER_COLOR, FRAME_BORDER_WIDTH, INDICATOR_COLOR, INDICATOR_WIDTH, ProfileFills, ProfileSide};
 
 use super::*;
 use crate::testing::{grid, mantiqueira};
@@ -36,6 +36,7 @@ fn frame_kind(sections: Vec<Section>, bearing: f64, pitch: f64) -> ElementKind {
         more_extents: Vec::new(),
         extent_numbers: false,
         hide_graticule: false,
+        theme: None,
         border_color: FRAME_BORDER_COLOR,
         border_width: FRAME_BORDER_WIDTH,
         bearing,
@@ -73,7 +74,7 @@ fn a_profile_is_read_along_the_line_on_the_page() {
         (SectionLine::Vertical(PEDRA_DA_MINA), |e, _| e - 500_000.0, ProfileSide::Right),
     ] {
         let maps = vec![utm_map(mantiqueira(z).unwrap())];
-        let (l, id) = page(line, side, (0.0, 0.0));
+        let (l, id) = page(line.clone(), side, (0.0, 0.0));
         let (s, section) = profile_samples(&l, &maps, profile_of(&l, id)).unwrap();
         assert_eq!(section.name, "A");
         let (lo, hi) = s.range().unwrap();
@@ -116,7 +117,7 @@ fn the_page_line_is_not_a_straight_line_of_longitude_and_latitude() {
     let (_, y) = cam.try_to_screen(map.to_map(AGULHAS_NEGRAS).unwrap(), fw, fh).unwrap();
     let ll = |x: f64| map.to_lonlat(cam.try_to_map(x, y, fw, fh).unwrap()).unwrap();
     let (a, b) = (ll(0.0), ll(fw));
-    let r = &map.layers.first().unwrap().raster.as_ref().unwrap().data.clone().unwrap();
+    let r = &map.layers.first().unwrap().raster.as_ref().unwrap().preview_ok("test fixture").cloned().unwrap();
     let chord = (0..=100).map(|i| {
         let t = f64::from(i) / 100.0;
         r.bilinear(0, Coord::new(a.x + (b.x - a.x) * t, a.y + (b.y - a.y) * t)).unwrap()
@@ -192,7 +193,7 @@ fn a_profiles_peak_is_drawn_straight_across_from_its_place() {
 fn a_profile_not_drawn_says_why() {
     let notes = |l: &Layout, maps: &[Map]| {
         let n = profiles_not_drawn(l, maps);
-        profiles_notice(&n.into_iter().map(|n| (n, 1)).collect(), 1)
+        texts(profiles_notice(&n.into_iter().map(|n| (n, 1)).collect(), 1))
     };
     let maps = vec![utm_map(mantiqueira(|_, n| n).unwrap())];
     let (l, _) = page(SectionLine::Horizontal(CENTER), ProfileSide::Bottom, (0.0, 0.0));
@@ -311,7 +312,7 @@ fn a_profile_with_gaps_says_how_many_samples_have_no_value() {
     let mid = Crs::from_epsg(31983).unwrap().transformer().unwrap().from_lonlat(CENTER).unwrap().x;
     let gap = vec![utm_map(mantiqueira(move |e, _| if (e - mid).abs() < 2_000.0 { f64::NAN } else { 100.0 }).unwrap())];
     let (l, id) = page(SectionLine::Horizontal(CENTER), ProfileSide::Bottom, (0.0, 0.0));
-    let said = |maps: &[Map]| profiles_notice(&profiles_not_drawn(&l, maps).into_iter().map(|n| (n, 1)).collect(), 1);
+    let said = |maps: &[Map]| texts(profiles_notice(&profiles_not_drawn(&l, maps).into_iter().map(|n| (n, 1)).collect(), 1));
     let (s, _) = profile_samples(&l, &gap, profile_of(&l, id)).unwrap();
     let blank = s.values.iter().filter(|v| v.is_none()).count();
     assert!(blank > 100, "{blank} of {}", s.values.len());
@@ -328,10 +329,28 @@ fn a_profile_with_gaps_says_how_many_samples_have_no_value() {
 /// drawn does; on one page it says nothing of pages (#2863).
 #[test]
 fn a_thinned_or_gapped_profile_says_on_how_many_pages() {
-    let note = |cells, blank| ProfileNote { layout: String::new(), element: 2, name: "Profile".into(), why: None, cells, blank, cut: 0 };
+    let note = |cells, blank| ProfileNote {
+        layout: String::new(),
+        element: 2,
+        name: "Profile".into(),
+        why: None,
+        cells,
+        blank,
+        cut: 0,
+        over: 0,
+        unfilled: None,
+        unpatterned: false,
+        unlabelled: (0, 0),
+        missing_field: None,
+        cut_labels: 0,
+        cleaned_chars: 0,
+        unprojected: 0,
+        unscaled: None,
+        unticked: 0,
+    };
     let notes: BTreeMap<ProfileNote, usize> = [(note(12_000, (0, 10_000)), 2), (note(0, (133, 1242)), 1)].into_iter().collect();
     assert_eq!(
-        profiles_notice(&notes, 3),
+        texts(profiles_notice(&notes, 3)),
         [
             format!(
                 "1 profile(s) read at {MAX_PROFILE_SAMPLES} samples, fewer than their raster's cells along the line: 'Profile' (2), across 12000 cells on 2 of 3 pages"
@@ -341,7 +360,7 @@ fn a_thinned_or_gapped_profile_says_on_how_many_pages() {
     );
     let one: BTreeMap<ProfileNote, usize> = [(note(0, (133, 1242)), 1)].into_iter().collect();
     assert_eq!(
-        profiles_notice(&one, 1),
+        texts(profiles_notice(&one, 1)),
         ["1 profile(s) drawn with gaps, where the line has no data or runs off its raster: 'Profile' (2), 133 of 1242 samples"]
     );
 }
@@ -368,7 +387,7 @@ fn a_profile_cut_by_its_given_ends_says_how_many_samples_are_past_them() {
     let mid = Crs::from_epsg(31983).unwrap().transformer().unwrap().from_lonlat(CENTER).unwrap().x;
     let maps = vec![utm_map(mantiqueira(move |e, _| e - mid).unwrap())];
     let (mut l, id) = page(SectionLine::Horizontal(CENTER), ProfileSide::Bottom, (0.0, 0.0));
-    let said = |l: &Layout| profiles_notice(&profiles_not_drawn(l, &maps).into_iter().map(|n| (n, 1)).collect(), 1);
+    let said = |l: &Layout| texts(profiles_notice(&profiles_not_drawn(l, &maps).into_iter().map(|n| (n, 1)).collect(), 1));
     assert!(said(&l).is_empty(), "{:?}", said(&l));
     if let Some(ElementKind::Profile(p)) = l.element_mut(id).map(|e| &mut e.kind) {
         p.max = Some(0.0);
@@ -429,16 +448,28 @@ fn a_lone_sample_between_gaps_is_drawn() {
         _ => None,
     });
     let samples = ProfileSamples {
+        free: false,
         along: (0..n).map(|i| f64::from(i) * 10.0).collect(),
         metres: (0..n).map(|i| f64::from(i) * 100.0).collect(),
         values: values.collect(),
         cells: None,
+        fills: None,
+        unscaled: None,
+        ..ProfileSamples::default()
     };
     let section = Section::new("A".into(), SectionLine::Horizontal(CENTER));
     let ppp = 2.0;
     let (w, h) = ((400.0 * ppp) as u32, (120.0 * ppp) as u32);
     let mut pm = Canvas::new(w, h).unwrap();
-    draw_profile(&mut pm, Rect::from_xywh(0.0, 0.0, w as f32, h as f32).unwrap(), &p, (&samples, &section), false, ppp);
+    draw_profile(
+        &mut pm,
+        Rect::from_xywh(0.0, 0.0, w as f32, h as f32).unwrap(),
+        &p,
+        (&samples, &section),
+        false,
+        Rgba::rgb(255, 255, 255),
+        ppp,
+    );
     let pm = pm.into_pixmap();
     // Around the lone sample's place, 200 points along.
     let x = (200.0 * ppp) as u32;
@@ -458,7 +489,7 @@ fn a_lone_sample_between_gaps_is_drawn() {
 fn a_profile_too_thin_for_its_axes_says_so() {
     let maps = vec![utm_map(mantiqueira(|_, n| n).unwrap())];
     let (mut l, id) = page(SectionLine::Horizontal(CENTER), ProfileSide::Bottom, (0.0, 0.0));
-    let said = |l: &Layout| profiles_notice(&profiles_not_drawn(l, &maps).into_iter().map(|n| (n, 1)).collect(), 1);
+    let said = |l: &Layout| texts(profiles_notice(&profiles_not_drawn(l, &maps).into_iter().map(|n| (n, 1)).collect(), 1));
     assert!(said(&l).is_empty(), "{:?}", said(&l));
     if let Some(e) = l.element_mut(id) {
         e.h = 6.0;
@@ -475,10 +506,14 @@ fn a_horizontal_profiles_long_title_stops_short_of_its_second_name() {
     let title = "Perfil topográfico da Serra da Mantiqueira, do Pico das Agulhas Negras à Pedra da Mina";
     let n = 41;
     let samples = ProfileSamples {
+        free: false,
         along: (0..n).map(|i| f64::from(i) * 3.0).collect(),
         metres: (0..n).map(|i| f64::from(i) * 100.0).collect(),
         values: (0..n).map(|i| Some(f64::from(i))).collect(),
         cells: None,
+        fills: None,
+        unscaled: None,
+        ..ProfileSamples::default()
     };
     let section = Section::new("A".into(), SectionLine::Horizontal(CENTER));
     let ppp = 2.0;
@@ -486,7 +521,15 @@ fn a_horizontal_profiles_long_title_stops_short_of_its_second_name() {
     let drawn = |title: &str| {
         let p = Profile { title: title.into(), ..Profile::new(1, "A".into(), "DEM".into(), ProfileSide::Bottom) };
         let mut pm = Canvas::new(w, h).unwrap();
-        draw_profile(&mut pm, Rect::from_xywh(0.0, 0.0, w as f32, h as f32).unwrap(), &p, (&samples, &section), false, ppp);
+        draw_profile(
+            &mut pm,
+            Rect::from_xywh(0.0, 0.0, w as f32, h as f32).unwrap(),
+            &p,
+            (&samples, &section),
+            false,
+            Rgba::rgb(255, 255, 255),
+            ppp,
+        );
         pm.into_pixmap()
     };
     let (long, none) = (drawn(title), drawn(""));
@@ -527,4 +570,232 @@ fn a_horizontal_profiles_long_title_stops_short_of_its_second_name() {
         p.color = Some(Rgba::new(0, 0, 0, 0));
     }
     assert!(text_losses(&l, &maps, 96.0, &info).is_empty(), "{:?}", text_losses(&l, &maps, 96.0, &info));
+}
+
+/// An exaggeration sets the axis' top, so a `max` kept beside it cuts nothing and isn't said to; and
+/// an axis whose span is lost beside its values still runs up (#5194).
+#[test]
+fn an_exaggerated_profile_is_not_said_cut_at_its_max() {
+    let maps = vec![utm_map(mantiqueira(|e, _| e - 500_000.0).unwrap())];
+    let (mut l, id) = page(SectionLine::Line([AGULHAS_NEGRAS, PEDRA_DA_MINA]), ProfileSide::Bottom, (0.0, 0.0));
+    let set = |l: &mut Layout, exaggeration| {
+        let Some(ElementKind::Profile(p)) = l.element_mut(id).map(|e| &mut e.kind) else { panic!("a profile") };
+        (p.max, p.exaggeration) = (Some(1.0), exaggeration);
+    };
+    set(&mut l, None);
+    assert!(profiles_not_drawn(&l, &maps).iter().any(|n| n.cut > 0));
+    set(&mut l, Some(0.01));
+    assert_eq!(profiles_not_drawn(&l, &maps), []);
+    let samples = ProfileSamples { free: true, metres: vec![0.0, 1e-3], values: vec![Some(1e15); 2], ..ProfileSamples::default() };
+    let (lo, hi, _) = scaled_axis(profile_of(&l, id), (1e15, 1e15), 1e4, &samples, 100.0, 50.0);
+    assert!(hi > lo, "{lo} {hi}");
+}
+
+/// A profile of a section over the ground is measured as it is drawn, along its box, whatever side
+/// is saved for it (#5194).
+#[test]
+fn a_ground_sections_profile_is_measured_as_drawn_whatever_side_is_saved() {
+    let section = Section::new("A".into(), SectionLine::Line([AGULHAS_NEGRAS, PEDRA_DA_MINA]));
+    let samples = ProfileSamples {
+        free: true,
+        along: vec![0.0, 100.0],
+        metres: vec![0.0, 20_000.0],
+        values: vec![Some(1.0), Some(2.0)],
+        ..ProfileSamples::default()
+    };
+    let strips = |side| {
+        let p = Profile { title: "A long title".into(), ..Profile::new(1, "A".into(), "DEM".into(), side) };
+        profile_strips(&p, (&samples, &section), 60.0, 1.0, false).2
+    };
+    assert_eq!(strips(ProfileSide::Right), strips(ProfileSide::Bottom));
+}
+
+/// The area under the curve takes each polygon's colour between the places it is crossed, the
+/// profile's `fill` elsewhere; labels are written where their part holds them, the others counted.
+#[test]
+fn the_area_under_the_curve_is_filled_part_by_part() {
+    let (red, blue) = (Rgba::rgb(220, 20, 20), Rgba::rgb(20, 20, 220));
+    let n = 101;
+    let band = |from, to, colour, label: &str| Band { from, to, colour, label: label.into() };
+    let samples = ProfileSamples {
+        free: false,
+        along: (0..n).map(|i| f64::from(i) * 4.0).collect(),
+        metres: (0..n).map(|i| f64::from(i) * 100.0).collect(),
+        values: (0..n).map(|i| Some(if i < 50 { 100.0 } else { 101.0 })).collect(),
+        cells: None,
+        fills: Some(Split { bands: vec![band(1000.0, 5000.0, red, "Gneiss"), band(5000.0, 9000.0, blue, "")], ..Split::default() }),
+        ..ProfileSamples::default()
+    };
+    let section = Section::new("A".into(), SectionLine::Horizontal(CENTER));
+    let p = Profile {
+        fill: Some(Rgba::rgb(20, 200, 20)),
+        min: Some(0.0),
+        max: Some(120.0),
+        guides: false,
+        fills: Some(ProfileFills { layer: "Geology".into(), field: None, labels: true }),
+        ..Profile::new(1, "A".into(), "DEM".into(), ProfileSide::Bottom)
+    };
+    let (w, h) = (400, 120);
+    let mut pm = Canvas::new(w, h).unwrap();
+    draw_profile(
+        &mut pm,
+        Rect::from_xywh(0.0, 0.0, w as f32, h as f32).unwrap(),
+        &p,
+        (&samples, &section),
+        false,
+        Rgba::rgb(255, 255, 255),
+        1.0,
+    );
+    let pm = pm.into_pixmap();
+    let at = |x: u32| pm.pixel(x, h - 30).map(|c| (c.red(), c.green(), c.blue())).unwrap();
+    for (x, colour) in [(20, (20, 200, 20)), (60, (220, 20, 20)), (198, (220, 20, 20)), (202, (20, 20, 220)), (380, (20, 200, 20))] {
+        assert_eq!(at(x), colour, "at {x}");
+    }
+    let curve = Curve::of(&p, &samples, (400.0, 80.0), 1.0).unwrap();
+    let (places, left_out) = curve.labels(&p, &samples, 1.0);
+    assert!(places.len() == 1 && places[0].2 == "Gneiss" && places[0].0 > 40.0 && places[0].0 < 200.0 && left_out == 0, "{places:?}");
+    // A part narrower than its label has none, and is counted.
+    let mut narrow = samples.clone();
+    narrow.fills = Some(Split { bands: vec![band(1000.0, 1200.0, red, "Gneiss")], ..Split::default() });
+    assert_eq!(curve.labels(&p, &narrow, 1.0), (Vec::new(), 1));
+}
+
+#[test]
+fn a_labels_ink_follows_the_colour_as_the_page_shows_it() {
+    let white = Rgba::rgb(255, 255, 255);
+    let black = Rgba::rgb(0, 0, 0);
+    let blue = Rgba::rgb(60, 130, 220);
+    assert_eq!(label_ink(blue, white), white);
+    assert_eq!(label_ink(blue.with_alpha(170), white), INK);
+    assert_eq!(label_ink(black.with_alpha(40), white), INK);
+    // On a black page, a translucent black fill stays dark so white ink keeps contrast.
+    assert_eq!(label_ink(black.with_alpha(40), black), white);
+    assert_eq!(label_ink(white.with_alpha(200), black), INK);
+}
+
+/// What the notices say.
+fn texts(notes: Vec<rustgis_data::loss::Note>) -> Vec<String> {
+    notes.into_iter().map(|n| n.text).collect()
+}
+
+/// Every kind of notice a profile gives carries its loss code (#6163): what was left out as
+/// `dropped.profile`, what was drawn otherwise than given as `approximated.profile`.
+#[test]
+fn each_profile_notice_carries_its_code() {
+    let all = ProfileNote {
+        layout: String::new(),
+        element: 2,
+        name: "Profile".into(),
+        why: None,
+        cells: 12_000,
+        blank: (1, 10),
+        cut: 1,
+        over: 1,
+        unfilled: Some("why".into()),
+        unpatterned: true,
+        unlabelled: (1, 3),
+        missing_field: Some("rock".into()),
+        cut_labels: 2,
+        cleaned_chars: 4,
+        unprojected: 3,
+        unscaled: Some("why".into()),
+        unticked: 5,
+    };
+    let undrawn = ProfileNote { element: 3, why: Some("why".into()), ..all.clone() };
+    let notes: BTreeMap<ProfileNote, usize> = [(all, 1), (undrawn, 1)].into_iter().collect();
+    let said: Vec<(String, Option<&str>)> = profiles_notice(&notes, 1).into_iter().map(|n| (n.text, n.loss.map(|c| c.spec().id))).collect();
+    let (dropped, approximated) = (Some("dropped.profile"), Some("approximated.profile"));
+    let want = [
+        ("not drawn", dropped),
+        ("fewer than their raster's cells", approximated),
+        ("drawn with gaps", dropped),
+        ("cut at their axis' given ends", approximated),
+        ("cut at the top", approximated),
+        ("without their polygons' colours", dropped),
+        ("without their patterns", dropped),
+        ("labels left out", dropped),
+        ("fill field missing", approximated),
+        ("cut to 100 characters", approximated),
+        ("control characters replaced", approximated),
+        ("not at their map's scale", approximated),
+        ("section ticks past", dropped),
+        ("skipped polygons", dropped),
+    ];
+    assert_eq!(said.len(), want.len(), "{said:?}");
+    for ((text, code), (words, expected)) in said.iter().zip(want) {
+        assert!(text.contains(words) && *code == expected, "{words}: {text} {code:?}");
+    }
+}
+
+/// Lossy fill notices (`unpatterned`, `unlabelled`, `missing_field`, `cut_labels`, `cleaned_chars`)
+/// are reported when present and absent when clean.
+#[test]
+fn fill_loss_notices_say_each_loss_and_none_when_clean() {
+    let clean = ProfileNote {
+        layout: String::new(),
+        element: 2,
+        name: "Profile".into(),
+        why: None,
+        cells: 0,
+        blank: (0, 0),
+        cut: 0,
+        over: 0,
+        unfilled: None,
+        unpatterned: false,
+        unlabelled: (0, 0),
+        missing_field: None,
+        cut_labels: 0,
+        cleaned_chars: 0,
+        unprojected: 0,
+        unscaled: None,
+        unticked: 0,
+    };
+    let clean_notes: BTreeMap<ProfileNote, usize> = [(clean.clone(), 1)].into_iter().collect();
+    assert!(profiles_notice(&clean_notes, 1).is_empty());
+
+    let lossy = ProfileNote {
+        unpatterned: true,
+        unlabelled: (1, 3),
+        missing_field: Some("rock".into()),
+        cut_labels: 2,
+        cleaned_chars: 4,
+        unprojected: 3,
+        unscaled: None,
+        ..clean
+    };
+    let lossy_notes: BTreeMap<ProfileNote, usize> = [(lossy, 1)].into_iter().collect();
+    let said = texts(profiles_notice(&lossy_notes, 1));
+    assert!(said.iter().any(|s| s.contains("without their patterns")), "{said:?}");
+    assert!(said.iter().any(|s| s.contains("1 of 3 labels")), "{said:?}");
+    assert!(said.iter().any(|s| s.contains("fill field missing") && s.contains("no field 'rock'")), "{said:?}");
+    assert!(said.iter().any(|s| s.contains("cut to 100 characters") && s.contains("2 label(s)")), "{said:?}");
+    assert!(said.iter().any(|s| s.contains("control characters replaced") && s.contains("4 character(s)")), "{said:?}");
+    assert!(said.iter().any(|s| s.contains("could not be converted") && s.contains("3 polygon(s)")), "{said:?}");
+}
+
+/// A section's ticks go on the curve where the frame marks them, however few cells its raster has:
+/// along 60° N a raster of two columns is read at a few places, whose straight distances are far
+/// shorter than the line's (#5194).
+#[test]
+fn a_curves_ticks_are_the_frames_whatever_the_rasters_cells() {
+    let world = grid(Crs::LonLat, (-180.0, 90.0), 180.0, (2, 1), |_, _| 1.0).unwrap();
+    let mut map = Map::new("m");
+    map.projection = Projection::Custom("EPSG:3857".into());
+    map.add_raster("DEM", rustgis_map::RasterLayer::from_path(world, "w.tif"));
+    let maps = vec![map];
+    let at = Coord::new(0.0, 60.0);
+    let (mut l, id) = page(SectionLine::Horizontal(at), ProfileSide::Bottom, (0.0, 0.0));
+    let frame = profile_of(&l, id).frame;
+    if let Some(ElementKind::MapFrame { center, scale, sections, .. }) = l.element_mut(frame).map(|e| &mut e.kind) {
+        (*center, *scale) = (at, 40_000_000.0);
+        sections[0].ticks = Some(1000.0);
+    }
+    let (s, section) = profile_samples(&l, &maps, profile_of(&l, id)).unwrap();
+    let ElementKind::MapFrame { center, scale, .. } = &l.element(frame).unwrap().kind else { panic!("a frame") };
+    let cam = frame_camera(&maps[0], *center, *scale, 0.0, 0.0);
+    let size = (FRAME_MM.2 * PT_PER_MM, FRAME_MM.3 * PT_PER_MM);
+    let trace = section_trace(&maps[0], &cam, size, Drawn::Shape(&FrameShape::Rectangle), &section.line).unwrap();
+    let (marks, past) = section_ticks(&maps[0], &cam, size, &section, &trace).unwrap();
+    assert!(marks.len() > 3 && s.values.len() < 10, "{} marks, {} samples", marks.len(), s.values.len());
+    assert_eq!((s.ticks, s.unticked), (marks.iter().map(|((x, _), _)| *x).collect::<Vec<_>>(), past));
 }

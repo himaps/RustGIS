@@ -4,7 +4,7 @@
 //! `scale_linear(…)`). The text is stored; it is compiled against the layer's fields once per
 //! drawing ([`Layer::styler`]), so a project never holds a parsed tree.
 
-use crate::fills::FillLayer;
+use crate::fills::{FillLayer, counted_if_read, kept_or_unread};
 use crate::symbology::{LineStroke, Symbol};
 use crate::{Layer, Rgba};
 use rustgis_data::query::{self, Env, Expr};
@@ -156,6 +156,7 @@ impl SizeBy {
                 fallback: false,
                 count: None,
                 sized: true,
+                numbers_from: Some(self.field.len() + 1),
             })
             .collect()
     }
@@ -188,6 +189,7 @@ impl SizeBy {
                     fallback: false,
                     count: None,
                     sized: true,
+                    numbers_from: Some(self.field.len() + 1),
                 }
             })
             .collect()
@@ -266,8 +268,10 @@ pub fn de_size_by<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<SizeB
 /// Reads one expression leniently: text up to [`query::MAX_LEN`], blank or anything else none.
 fn de_text<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<String>, D::Error> {
     Ok(match serde_json::Value::deserialize(d)? {
-        serde_json::Value::String(s) if !s.trim().is_empty() && s.chars().count() <= query::MAX_LEN => Some(s),
-        _ => None,
+        serde_json::Value::Null => None,
+        serde_json::Value::String(s) if s.trim().is_empty() => None,
+        serde_json::Value::String(s) if s.chars().count() <= query::MAX_LEN => Some(s),
+        _ => kept_or_unread(true, None),
     })
 }
 
@@ -275,7 +279,8 @@ fn de_text<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<String>, D::
 /// the layer still reads.
 pub fn de_symbol_by<'de, D: serde::Deserializer<'de>>(d: D) -> Result<SymbolBy, D::Error> {
     let v = serde_json::Value::deserialize(d)?;
-    Ok(serde_json::from_value(v).unwrap_or_default())
+    let given = !v.is_null();
+    Ok(kept_or_unread(given, counted_if_read(|| serde_json::from_value(v)).ok()).unwrap_or_default())
 }
 
 /// A layer's expressions compiled against its fields for one drawing.
@@ -299,6 +304,16 @@ impl SymbolBy {
     /// [`Layer::styler`] reads it. One that doesn't is ignored there, so a mapping's widths show.
     pub fn draws_stroke_width(&self, ds: &Dataset) -> bool {
         self.stroke_width.as_deref().is_some_and(|t| query::parse_fields(t, ds).is_ok())
+    }
+
+    /// Whether the Fill colour expression draws on `ds`, as [`SymbolBy::draws_stroke_width`].
+    pub fn draws_fill(&self, ds: &Dataset) -> bool {
+        self.fill.as_deref().is_some_and(|t| query::parse_fields(t, ds).is_ok())
+    }
+
+    /// Whether the Stroke colour expression draws on `ds`, as [`SymbolBy::draws_stroke_width`].
+    pub fn draws_stroke(&self, ds: &Dataset) -> bool {
+        self.stroke.as_deref().is_some_and(|t| query::parse_fields(t, ds).is_ok())
     }
 
     /// Whether the Size expression draws on `ds`, as [`SymbolBy::draws_stroke_width`].

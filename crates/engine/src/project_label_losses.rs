@@ -990,12 +990,14 @@ pub(crate) fn hidden<'a>(layers: impl Iterator<Item = &'a rustgis_map::Layer>) -
 /// One notice a kind, each a `changed.repaired` loss, for the drawing effects of `layers` not
 /// drawn as saved: a drop shadow or outer glow (#3734), point clusters or displaced points (#882
 /// piece 8c) edited by hand out of range, drawn held to it and kept as saved until next changed,
-/// and a drop shadow or outer glow saved with a raster layer, which casts none.
+/// a drop shadow or outer glow saved with a raster layer, which casts none, and a tone (#5200) out
+/// of range or saved with a feature layer.
 pub(crate) fn effect_notices<'a>(
     layers: impl Iterator<Item = &'a rustgis_map::Layer>,
 ) -> Vec<(rustgis_data::loss::LossCode, crate::notice_text::NoticeText)> {
     let (mut held, mut raster, mut clusters, mut displaced) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
     let (mut glow_held, mut glow_raster) = (Vec::new(), Vec::new());
+    let (mut tone_held, mut tone_features) = (Vec::new(), Vec::new());
     let (mut unread_lines, mut unread_priorities) = (Vec::new(), Vec::new());
     for l in layers {
         match l.shadow {
@@ -1006,6 +1008,11 @@ pub(crate) fn effect_notices<'a>(
         match l.glow {
             Some(_) if l.is_raster() => glow_raster.push(&l.name),
             Some(g) if g.check().is_err() => glow_held.push(&l.name),
+            _ => {}
+        }
+        match &l.tone {
+            Some(_) if !l.is_raster() => tone_features.push(&l.name),
+            Some(t) if t.check().is_err() => tone_held.push(&l.name),
             _ => {}
         }
         // Only what is drawn: not under a heat map, nor a displacement under clusters.
@@ -1058,6 +1065,18 @@ pub(crate) fn effect_notices<'a>(
             &glow_raster,
         ));
     }
+    if !tone_held.is_empty() {
+        notices.push(say(
+            "{n} layer(s) ({names}): the tone's saturation, brightness, contrast or mask feather is out of range, so it is drawn held to its range (the next change to the tone keeps that)",
+            &tone_held,
+        ));
+    }
+    if !tone_features.is_empty() {
+        notices.push(say(
+            "{n} layer(s) ({names}): a feature layer takes no tone, so the one saved with it isn't drawn (layer.tone with \"reset\": true clears it)",
+            &tone_features,
+        ));
+    }
     if !clusters.is_empty() {
         notices.push(say(
             "{n} layer(s) ({names}): the clusters' distance or symbol size is out of range, so they are drawn with it held to its range (the next change to the clusters keeps that)",
@@ -1090,6 +1109,35 @@ pub(crate) fn effect_notices<'a>(
 /// The layers a notice names; the rest are counted.
 const MAX_NAMED: usize = 3;
 
+/// The layers and tile layers of `maps` whose tone is masked (#5200) by a layer that isn't a polygon
+/// layer of their map, as in a file edited by hand, so the tone covers them whole: one loss. The mask
+/// is kept, and applies once there is such a layer; one not read from its source yet may be it.
+pub(crate) fn unmasked_tones<'a>(
+    maps: impl Iterator<Item = &'a rustgis_map::Map>,
+) -> Option<(rustgis_data::loss::LossCode, crate::notice_text::NoticeText)> {
+    let (mut toned, mut masks) = (Vec::new(), Vec::new());
+    for m in maps {
+        let layers = m.layers.iter().filter(|l| l.is_raster()).map(|l| (&l.name, l.tone.as_ref()));
+        for (name, tone) in layers.chain(m.tiles.iter().map(|t| (&t.name, t.tone.as_ref()))) {
+            let Some(mask) = tone.and_then(|t| t.mask.as_ref()) else { continue };
+            let unread = m.layers.iter().any(|l| l.name.eq_ignore_ascii_case(&mask.layer) && l.fields_come_later() && !l.is_raster());
+            if !unread && m.mask_polygon_layer(&mask.layer).is_none() {
+                toned.push(name);
+                masks.push(&mask.layer);
+            }
+        }
+    }
+    masks.sort_unstable();
+    masks.dedup();
+    let text = format!(
+        "{} layer(s) ({}): the tone is masked by {}, not a polygon layer of the map, so it covers the whole layer",
+        toned.len(),
+        names(&toned),
+        names(&masks)
+    );
+    (!toned.is_empty()).then(|| (rustgis_data::loss::LossCode::DroppedMask, text.into()))
+}
+
 /// The first few layer names, quoted, and how many more.
 fn names(names: &[&String]) -> String {
     let shown: Vec<String> = names.iter().take(MAX_NAMED).map(|n| format!("'{}'", crate::project::short_name(n))).collect();
@@ -1110,7 +1158,7 @@ fn names_text(list: &[&String]) -> crate::notice_text::NoticeText {
 
 /// One notice with a count and the first few names, for the raw layers whose saved reference
 /// scale is out of [`rustgis_map::REFERENCE_SCALES`], which reading the layer leaves out.
-fn refused_reference_scales<'a>(raw: impl Iterator<Item = &'a Layer>) -> Vec<(ReadPart, String)> {
+fn refused_reference_scales<'a>(raw: impl Iterator<Item = &'a Layer>) -> Vec<(ReadPart, ReadNotice)> {
     let (least, most) = rustgis_map::REFERENCE_SCALES;
     let refused: Vec<&String> = raw
         .filter(|l| l.reference_scale.as_ref().and_then(serde_json::Value::as_f64).is_some_and(|r| !(least..=most).contains(&r)))
@@ -1119,14 +1167,12 @@ fn refused_reference_scales<'a>(raw: impl Iterator<Item = &'a Layer>) -> Vec<(Re
     if refused.is_empty() {
         return Vec::new();
     }
-    vec![(
-        ReadPart::Maps,
-        format!(
-            "{} layer(s) with a reference scale out of range (1:{least} to 1:{most}) opened without one ({})",
-            refused.len(),
-            names(&refused)
-        ),
-    )]
+    let text = format!(
+        "{} layer(s) with a reference scale out of range (1:{least} to 1:{most}) opened without one ({})",
+        refused.len(),
+        names(&refused)
+    );
+    vec![(ReadPart::Maps, ReadNotice::loss(LossCode::DroppedValue, text.into()))]
 }
 
 /// The notices of the parts asked for.
@@ -1196,7 +1242,7 @@ pub(super) fn notices_for_file(file: File, project: &Project, maps_only: bool, s
             .zip(project.maps.iter())
             .flat_map(|(raw_map, map)| pair_all_layers(&raw_map.layers, &map.layers));
         let mut notices = count(pairs, &project.name, "the imported maps");
-        notices.extend(as_notices(refused_reference_scales(file.maps.iter().take(project.maps.len()).flat_map(|m| &m.layers))));
+        notices.extend(refused_reference_scales(file.maps.iter().take(project.maps.len()).flat_map(|m| &m.layers)));
         notices.extend(as_notices(hidden(project.maps.iter().flat_map(|m| &m.layers))));
         notices.extend(as_notices(unfollowed_guides(project.maps.iter())));
         return notices;
@@ -1209,9 +1255,7 @@ pub(super) fn notices_for_file(file: File, project: &Project, maps_only: bool, s
         .flat_map(|(raw_map, map)| pair_all_layers(&raw_map.layers, &map.layers))
         .chain(file.styles.iter().enumerate().map(|(i, r)| (r, project.styles.get(i).map(|s| &s.labels))));
     let mut notices = count(pairs, &project.name, "the project");
-    notices.extend(as_notices(refused_reference_scales(
-        file.maps.iter().chain(file.offline_areas.iter().map(|a| &a.data)).flat_map(|m| &m.layers),
-    )));
+    notices.extend(refused_reference_scales(file.maps.iter().chain(file.offline_areas.iter().map(|a| &a.data)).flat_map(|m| &m.layers)));
     // Offline snapshots say so when `offline.open` opens them as maps.
     notices.extend(as_notices(hidden(project.maps.iter().flat_map(|m| &m.layers))));
     notices.extend(as_notices(unfollowed_guides(project.maps.iter())));
@@ -1234,7 +1278,7 @@ pub(crate) fn map_notices(text: &str, map: &rustgis_map::Map, diagrams: bool, st
     }
     let mut notices = count(pair_all_layers(&raw.layers, &map.layers).into_iter(), &map.name, "the map file");
     if diagrams {
-        notices.extend(as_notices(refused_reference_scales(raw.layers.iter())));
+        notices.extend(refused_reference_scales(raw.layers.iter()));
     }
     notices.extend(as_notices(hidden(map.layers.iter())));
     notices.extend(as_notices(unfollowed_guides(std::iter::once(map))));
@@ -1328,7 +1372,7 @@ pub(crate) fn group_file_notices(
     }
     let mut notices = count(pair_all_layers(&raw.layers, layers).into_iter(), name, "the layer file");
     if diagrams {
-        notices.extend(as_notices(refused_reference_scales(raw.layers.iter())));
+        notices.extend(refused_reference_scales(raw.layers.iter()));
     }
     notices.extend(as_notices(hidden(layers.iter())));
     only(notices, diagrams)
@@ -1347,7 +1391,7 @@ pub(crate) fn layer_notices(text: &str, layer: &rustgis_map::Layer, diagrams: bo
     }
     let mut notices = count(std::iter::once((&raw, Some(&layer.labels))), &layer.name, "the layer file");
     if diagrams {
-        notices.extend(as_notices(refused_reference_scales(std::iter::once(&raw))));
+        notices.extend(refused_reference_scales(std::iter::once(&raw)));
     }
     notices.extend(as_notices(hidden(std::iter::once(layer))));
     only(notices, diagrams)

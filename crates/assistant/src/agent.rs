@@ -243,6 +243,19 @@ pub struct Delegation {
     pub follow_up: bool,
 }
 
+/// What the calls of a run are answered when its project or map went while one of them read.
+const INTERRUPTED: &str = "Interrupted: the project or active map changed while reading.";
+
+/// What the engine says of what an export gave before its run was interrupted, or nothing when
+/// `read` is none, or gave nothing.
+fn written_file(read: Result<rustgis_engine::cmd::reads::Read, String>, s: &mut Session) -> Option<String> {
+    let read = read.ok().filter(rustgis_engine::cmd::reads::Read::exported)?;
+    Some(match rustgis_engine::cmd::reads::read_land(s, read) {
+        Ok(answer) => answer.to_string(),
+        Err(refused) => refused,
+    })
+}
+
 impl Agent {
     pub fn new(config: Config, s: &Session) -> Self {
         let base_system = system_prompt(s) + DELEGATE_PROMPT;
@@ -1033,7 +1046,7 @@ impl Agent {
             })
         {
             self.transcript.push(Entry::Note(Note::new(
-                "OpenRouter found no endpoint matching your data policy. Check Private routing in the Assistant settings or your OpenRouter privacy settings.",
+                "OpenRouter found no endpoint matching your data policy. Check Private routing in the Assistant's OpenRouter settings (under Advanced on the desktop) or your OpenRouter privacy settings.",
             )));
         }
         // A model that doesn't read images refuses them every time (some servers with a 500):
@@ -1258,12 +1271,38 @@ impl Agent {
     /// Completes only this run's pending call, then resumes its batch. Stopped conversations
     /// discard late reads before landing; the engine rechecks the original ingress owner.
     pub fn finish_read(&mut self, generation: u64, read: Result<rustgis_engine::cmd::reads::Read, String>, s: &mut Session) -> Step {
+        let tokens = self.config.tool_output_token_limit;
         self.guard(|a| {
             if generation != a.generation {
+                // The run was stopped or its project replaced. A file its export had written by
+                // then is there all the same: said to the user, and nothing goes on from it.
+                if let Some(said) = written_file(read, s) {
+                    a.transcript.push(Entry::Note(Note::with("An export finished after its run ended: {result}", [("result", said)])));
+                }
                 return Step::Done;
             }
             if a.read_owner().is_some_and(|(opened, map)| opened != s.opened || map != s.map().instance_id()) {
-                a.interrupt_read_batch();
+                // A file an export wrote is there all the same: the engine says so as it refuses
+                // the rest.
+                let said = match a.waiting_read() {
+                    Some(pending) if read.as_ref().is_ok_and(rustgis_engine::cmd::reads::Read::exported) => {
+                        // With what the landing says it lost, as the call's own answer would give it.
+                        let mut completion = std::mem::replace(&mut pending.completion, tools::CommandCompletion::capture(s));
+                        completion.resume(s);
+                        let landed = read.and_then(|read| rustgis_engine::cmd::reads::read_land(s, read));
+                        // Room left for what the answer says before it, so its end isn't cut.
+                        let room = tokens.min(tools::MAX_OUTPUT_TOKENS).saturating_sub((INTERRUPTED.len() + 32).div_ceil(4));
+                        Some(match completion.finish_with_budget(s, landed, room) {
+                            Ok(text) => {
+                                let result = serde_json::from_str(&text).unwrap_or(serde_json::Value::String(text));
+                                serde_json::json!({"error": INTERRUPTED, "result": result})
+                            }
+                            Err(text) => serde_json::json!({"error": format!("{INTERRUPTED} {text}")}),
+                        })
+                    }
+                    _ => None,
+                };
+                a.interrupt_read_batch(said.as_ref());
                 return Step::Done;
             }
             if let Some(child) = &mut a.child {
@@ -1315,7 +1354,7 @@ impl Agent {
             }
             if a.read_owner().is_some_and(|(opened, map)| opened != s.opened || map != s.map().instance_id()) {
                 s.drop_geolibre_call(running);
-                a.interrupt_read_batch();
+                a.interrupt_read_batch(None);
                 return Step::Done;
             }
             if let Some(child) = &mut a.child {
@@ -1347,6 +1386,14 @@ impl Agent {
         self.drain(s)
     }
 
+    /// The call waiting for its read, a delegated child's included.
+    fn waiting_read(&mut self) -> Option<&mut PendingRead> {
+        match &mut self.child {
+            Some(child) if child.read_owner().is_some() => child.waiting_read(),
+            _ => self.pending_read.as_mut(),
+        }
+    }
+
     fn read_owner(&self) -> Option<(u64, u64)> {
         self.child
             .as_ref()
@@ -1354,14 +1401,16 @@ impl Agent {
             .or_else(|| self.pending_read.as_ref().map(|pending| (pending.opened, pending.map)))
     }
 
-    fn interrupt_read_batch(&mut self) {
-        let why = "Interrupted: the project or active map changed while reading.";
+    /// `said`: the answer of the call that waited, when it did something before the change.
+    fn interrupt_read_batch(&mut self, said: Option<&serde_json::Value>) {
+        let why = INTERRUPTED;
         if let Some(child) = &mut self.child {
-            child.interrupt_read_batch();
+            child.interrupt_read_batch(said);
         }
         self.show_child();
         if let Some(pending) = self.pending_read.take() {
-            self.record(pending.call, why.into(), why.into(), true, Vec::new());
+            let answer = said.map_or_else(|| why.to_string(), |said| tools::bounded_json(said, self.config.tool_output_token_limit));
+            self.record(pending.call, answer.clone(), answer, true, Vec::new());
         }
         while matches!(&self.state, State::Calls(q, _) if !q.is_empty()) {
             self.record_front(why.into(), why.into(), true);
@@ -1381,38 +1430,11 @@ impl Agent {
         let target = tools::target(&call);
         let command = target.as_ref().map(|(command, _)| command.trim());
         let params = target.as_ref().map(|(_, params)| params).unwrap_or(&serde_json::Value::Null);
-        let identify = command == Some("identify") && params.get("defer").and_then(rustgis_engine::cmd::bool_value) != Some(true);
-        let spectral = command == Some("raster.spectral") && rustgis_engine::cmd::imagery::spectral_reads_in_place(s, params);
-        let raster_read = (identify || spectral || command.is_some_and(|c| rustgis_engine::cmd::surface::reads_in_place(s, c, params)))
-            && s.map().layers.iter().any(|l| l.raster.as_ref().is_some_and(|r| r.reads_in_place()));
-        let background_read = cfg!(not(target_arch = "wasm32"))
-            && matches!(
-                command,
-                Some(
-                    "analysis.route"
-                        | "labels.convert"
-                        | "labels.report"
-                        | "edit.calculateGeometry"
-                        | "table.statistics"
-                        | "info.chart"
-                        | "data.similar"
-                        | "topology.validate"
-                        | "edit.previewShapeConversion"
-                        | "raster.imageGrid"
-                        | "layer.sizeBy"
-                        | "map.reloadTiles"
-                        | "map.repairTiles"
-                )
-            );
-        let area_read = cfg!(not(target_arch = "wasm32"))
-            && command.is_some_and(|c| rustgis_engine::cmd::design::measures_ambiguous_areas(s, c, params));
-        // An ArcGIS package is unpacked and its datasets listed on a read thread (#4650); other
-        // files are listed as the command runs.
-        let package_read = command == Some("info.fileLayers") && rustgis_engine::cmd::layer::lists_package_ahead(params);
+        let background_read = command.is_some_and(|id| s.starts_in_background(id, params, rustgis_engine::BackgroundCaller::Assistant));
         // A GeoLibre tool's `gp.run` in the web app is left to the browser's runner, which answers
         // on a later turn: the call waits for it as for a read (#3890).
         let geolibre = command.is_some_and(|c| rustgis_engine::cmd::plugins::geolibre_runs::runs_in_app(s, c, params));
-        if allow && (geolibre || (call.name == "run_command" && (raster_read || background_read || area_read || package_read))) {
+        if allow && (geolibre || (call.name == "run_command" && background_read)) {
             self.turn_touched_files = self.turn_touched_files || tools::may_touch_files(s, &call);
             let mut completion = tools::CommandCompletion::capture(s);
             let engine = tools::policy_call(&call).and_then(|c| c.ok_or_else(|| "missing point read call".to_string()));
@@ -2013,14 +2035,18 @@ mod tests {
             let mut s = identify_session();
             let source = tempfile::Builder::new().suffix(".tif").tempfile().unwrap();
             let layer = s.map_mut().layer_by_name("pixel").unwrap().id;
-            let raster = s.map().layer(layer).unwrap().raster.as_ref().unwrap().data.as_ref().unwrap();
+            let raster = s.map().layer(layer).unwrap().raster.as_ref().unwrap().preview_ok("test fixture").unwrap();
             let mut full = raster.as_ref().clone();
             full.bands[0].data[0] = 19.25;
             std::fs::write(source.path(), rustgis_engine::data::raster::cogwrite::write(&full, 0).unwrap()).unwrap();
             let layer = s.map_mut().layer_mut(layer).unwrap().raster.as_mut().unwrap();
             layer.path = Some(source.path().display().to_string());
             let revision = rustgis_engine::data::raster::FileRevision::of(source.path()).unwrap();
-            std::sync::Arc::make_mut(layer.data.as_mut().unwrap()).set_embedded_source_revision(revision);
+            layer
+                .data
+                .as_mut()
+                .unwrap()
+                .update("pairing the test overview with its source", |raster| raster.set_embedded_source_revision(revision));
             let mut polygon = rustgis_engine::data::Dataset::new("zone", rustgis_engine::data::GeometryType::Polygon, vec![]);
             let ring = [(10., 45.), (11., 45.), (11., 46.), (10., 46.), (10., 45.)]
                 .into_iter()
@@ -2062,6 +2088,257 @@ mod tests {
             assert!(answers[0].contains("19.25"), "{:?}", answers[0]);
             assert!(!answers[0].contains("pending"));
         }
+    }
+
+    /// An approved export is written off the window's thread and answered once it is there (#2008).
+    /// A project opened meanwhile ends the reply, whose answer still says the file was written.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn an_export_is_written_off_the_window_and_said_once_the_project_changed() {
+        let dir = tempfile::tempdir().unwrap();
+        for (command, given, name, replaced) in [
+            ("share.exportLayer", json!({"layer": "Countries"}), "countries.geojson"),
+            // Small enough to leave some of the view out, which its answer says with its code.
+            ("share.exportMap", json!({"width": 64, "height": 48}), "map.png"),
+        ]
+        .into_iter()
+        .flat_map(|(command, given, name)| [false, true].map(|replaced| (command, given.clone(), format!("{replaced}-{name}"), replaced)))
+        {
+            let mut s = Session::new(rustgis_engine::sample::world_project());
+            let mut a = Agent::new(Config { tool_output_token_limit: 300, ..test_cfg() }, &s);
+            let file = dir.path().join(&name);
+            assert!(matches!(a.ask("export the countries", &s), Step::Send(_)));
+            let mut params = given;
+            params["path"] = json!(file.display().to_string());
+            let args = json!({"command": command, "params": params});
+            let response = json!({"choices":[{"message":{"role":"assistant","content":null,"tool_calls":[
+                {"id":"export","type":"function","function":{"name":"run_command","arguments":args.to_string()}}
+            ]}}]});
+            let reply = HttpResponse { status: 200, body: response.to_string().into_bytes(), headers: vec![] };
+            assert_eq!(a.receive(a.generation(), Ok(reply), &mut s), Step::Confirm);
+            let asked = a.asking().unwrap();
+            assert_eq!(a.decide(&asked, true, false, &mut s), Some(Step::Read));
+            assert!(!file.exists(), "nothing is written on the window's thread");
+            let read = a.take_read().unwrap().run(&rustgis_engine::analysis::control::Control::new());
+            assert!(file.exists());
+            if replaced {
+                s.run("project.new", &json!({})).unwrap();
+            }
+            let step = a.finish_read(a.generation(), read, &mut s);
+            assert_eq!(matches!(step, Step::Send(_)), !replaced);
+            let said = a.transcript.iter().find_map(|e| match e {
+                Entry::Tool { result, error, .. } => Some((result.clone(), *error)),
+                _ => None,
+            });
+            let (said, error) = said.expect("the call is answered");
+            assert!(said.len() <= tools::output_bytes(300), "{said}");
+            assert!(said.contains(&name), "{said}");
+            assert_eq!(said.contains("dropped.view-extent"), command == "share.exportMap", "{said}");
+            assert_eq!(error, replaced, "{said}");
+        }
+    }
+
+    /// The command line's `ask` drives the same steps on one thread: an export approved there is
+    /// written and answered before the reply goes on (#2008).
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn a_blocking_run_writes_its_export_and_goes_on() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("countries.geojson");
+        let args = json!({"command": "share.exportLayer", "params": {"layer": "Countries", "path": file.display().to_string()}});
+        let mut replies = [
+            json!({"choices":[{"message":{"role":"assistant","content":null,"tool_calls":[
+                {"id":"export","type":"function","function":{"name":"run_command","arguments":args.to_string()}}
+            ]}}]}),
+            json!({"choices":[{"message":{"role":"assistant","content":"Exported."}}]}),
+        ]
+        .into_iter();
+        let mut s = Session::new(rustgis_engine::sample::world_project());
+        let mut a = Agent::new(test_cfg(), &s);
+        let (mut asked, mut written_by_then) = (0, Vec::new());
+        run_blocking(
+            &mut a,
+            "export the countries",
+            &mut s,
+            |_| {
+                written_by_then.push(file.exists());
+                let body = replies.next().ok_or("no more")?.to_string().into_bytes();
+                Ok::<_, String>(HttpResponse { status: 200, body, headers: vec![] })
+            },
+            |_, _, _| {
+                asked += 1;
+                true
+            },
+        );
+        assert_eq!((asked, written_by_then), (1, vec![false, true]));
+        let said = a.transcript.iter().find_map(|e| match e {
+            Entry::Tool { result, error, .. } => Some((result.clone(), *error)),
+            _ => None,
+        });
+        assert!(said.is_some_and(|(said, error)| !error && said.contains("countries.geojson")));
+        assert!(a.transcript.iter().any(|e| matches!(e, Entry::Assistant(text) if text == "Exported.")));
+    }
+
+    /// A host that replaces the project ends the run at once; the file its export had written is
+    /// still said, in the conversation it was asked in, and nothing goes on from it (#2008).
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn an_export_written_as_its_run_ended_is_said() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("ended.geojson");
+        let mut s = Session::new(rustgis_engine::sample::world_project());
+        let mut a = Agent::new(test_cfg(), &s);
+        a.set_access(crate::AssistantAccess::Full);
+        assert!(matches!(a.ask("export the countries", &s), Step::Send(_)));
+        let args = json!({"command": "share.exportLayer", "params": {"layer": "Countries", "path": file.display().to_string()}});
+        let response = json!({"choices":[{"message":{"role":"assistant","content":null,"tool_calls":[
+            {"id":"export","type":"function","function":{"name":"run_command","arguments":args.to_string()}}
+        ]}}]});
+        let reply = HttpResponse { status: 200, body: response.to_string().into_bytes(), headers: vec![] };
+        let generation = a.generation();
+        assert_eq!(a.receive(generation, Ok(reply), &mut s), Step::Read);
+        let read = a.take_read().unwrap().run(&rustgis_engine::analysis::control::Control::new());
+        s.run("project.new", &json!({})).unwrap();
+        a.project_replaced();
+        assert_eq!(a.finish_read(generation, read, &mut s), Step::Done);
+        let said = a.transcript.iter().any(|e| matches!(e, Entry::Note(n) if n.args.iter().any(|(_, v)| v.contains("ended.geojson"))));
+        assert!(said, "{:?}", a.transcript);
+        assert!(!a.busy());
+    }
+
+    /// A control point fit asks for nothing and reads no layer, and still waits for its read, made off the window's thread
+    /// (#4735): the call after it in the same reply is answered once the read has landed.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn a_control_point_fit_waits_for_its_read() {
+        let mut s = identify_session();
+        let mut a = Agent::new(test_cfg(), &s);
+        assert!(matches!(a.ask("fit the points", &s), Step::Send(_)));
+        let tool = |id: &str, name: &str, args: serde_json::Value| json!({"id":id,"type":"function","function":{"name":name,"arguments":args.to_string()}});
+        let points = json!([[0, 0, 10.0, 45.0], [10, 0, 10.01, 45.0], [0, 10, 10.0, 44.99], [10, 10, 10.01, 44.99]]);
+        let response = json!({"choices":[{"message":{"role":"assistant","content":null,"tool_calls":[
+            tool("fit","run_command",json!({"command":"raster.gcpFit","params":{"points":points,"transform":"affine"}})),
+            tool("suffix","list_layers",json!({}))
+        ]}}]});
+        let step =
+            a.receive(a.generation(), Ok(HttpResponse { status: 200, body: response.to_string().into_bytes(), headers: vec![] }), &mut s);
+        assert_eq!(step, Step::Read, "the fit is made on a thread, not where the reply is read");
+        assert!(!a.transcript.iter().any(|e| matches!(e, Entry::Tool { .. })), "nothing is answered before the read lands");
+        let read = a.take_read().unwrap().run(&rustgis_engine::analysis::control::Control::new());
+        assert!(matches!(a.finish_read(a.generation(), read, &mut s), Step::Send(_)));
+        let answers: Vec<_> = a
+            .transcript
+            .iter()
+            .filter_map(|e| match e {
+                Entry::Tool { result, error, .. } => Some((result, *error)),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(answers.len(), 2);
+        assert!(!answers[0].1 && answers[0].0.contains("rmse"), "{:?}", answers[0]);
+    }
+
+    /// A scan held in memory, to warp.
+    #[cfg(not(target_arch = "wasm32"))]
+    fn scan_session() -> Session {
+        use rustgis_engine::data::raster::{ColorHint, Crs, GeoTransform, Raster, geotiff};
+        let mut s = Session::new(Project::default());
+        let (w, h) = (20u32, 16u32);
+        let z: Vec<f32> = (0..w * h).map(|i| (i % w) as f32 * 2.0 + (i / w) as f32).collect();
+        let gt = GeoTransform { origin_x: 0.0, origin_y: f64::from(h), pixel_width: 1.0, pixel_height: -1.0 };
+        let r = Raster::new("scan", w, h, vec![z], gt, Crs::LonLat, None, ColorHint::Gray, "Float32").unwrap();
+        let bytes = geotiff::write(&r, 0).unwrap();
+        s.map_mut().add_raster("scan", rustgis_engine::map::raster::RasterLayer::from_bytes(r, "scan.tif", bytes));
+        s
+    }
+
+    /// A warp into a new layer asks for nothing and still waits for its read, made off the window's thread (#4735); one that writes a
+    /// file is asked about first, and its file and layer land together once the read has.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn a_warp_waits_for_its_read_and_a_file_one_is_asked_about_first() {
+        let tool = |id: &str, name: &str, args: serde_json::Value| json!({"id":id,"type":"function","function":{"name":name,"arguments":args.to_string()}});
+        let points = json!([[0, 0, 10.0, 45.0], [20, 0, 10.2, 45.0], [0, 16, 10.0, 44.84], [20, 16, 10.2, 44.84], [10, 8, 10.1, 44.92]]);
+        let dir = tempfile::tempdir().unwrap();
+        for file in [false, true] {
+            let mut s = scan_session();
+            let mut a = Agent::new(test_cfg(), &s);
+            assert!(matches!(a.ask("warp the scan", &s), Step::Send(_)));
+            let mut params = json!({"layer": "scan", "transform": "affine", "points": points, "name": "warped"});
+            let out = dir.path().join("warped.tif");
+            if file {
+                params["path"] = json!(out.display().to_string());
+            }
+            let response = json!({"choices":[{"message":{"role":"assistant","content":null,"tool_calls":[
+                tool("warp","run_command",json!({"command":"raster.georeference","params":params})),
+                tool("suffix","list_layers",json!({}))
+            ]}}]});
+            let step = a.receive(
+                a.generation(),
+                Ok(HttpResponse { status: 200, body: response.to_string().into_bytes(), headers: vec![] }),
+                &mut s,
+            );
+            if file {
+                assert_eq!(step, Step::Confirm, "a file written is asked about first");
+                assert!(!out.exists());
+                let asked = a.asking().unwrap();
+                assert_eq!(a.decide(&asked, true, false, &mut s), Some(Step::Read));
+            } else {
+                assert_eq!(step, Step::Read, "the warp is made on a thread, not where the reply is read");
+            }
+            assert!(!a.transcript.iter().any(|e| matches!(e, Entry::Tool { .. })), "nothing is answered before the read lands");
+            assert!(s.map().layer_by_name("warped").is_none(), "no layer before it lands");
+            let read = a.take_read().unwrap().run(&rustgis_engine::analysis::control::Control::new());
+            assert!(matches!(a.finish_read(a.generation(), read, &mut s), Step::Send(_)));
+            let answers: Vec<_> = a
+                .transcript
+                .iter()
+                .filter_map(|e| match e {
+                    Entry::Tool { result, error, .. } => Some((result, *error)),
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(answers.len(), 2);
+            assert!(!answers[0].1, "{:?}", answers[0]);
+            assert!(s.map().layer_by_name("warped").is_some());
+            assert_eq!(out.exists(), file, "the file is written when asked, and only then");
+            let _ = std::fs::remove_file(&out);
+        }
+    }
+
+    /// `raster.scaled` reads the whole raster again (#3954): the call waits for that read, made off
+    /// the window's thread.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn switching_raster_units_waits_for_its_read() {
+        use rustgis_engine::data::raster::{ColorHint, Crs, GeoTransform, Raster, geotiff};
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("aeti.tif");
+        let gt = GeoTransform { origin_x: 10., origin_y: 46., pixel_width: 1., pixel_height: -1. };
+        let raster = Raster::new("aeti", 1, 1, vec![vec![28.]], gt, Crs::LonLat, None, ColorHint::Gray, "Int16").unwrap();
+        std::fs::write(&path, geotiff::write(&raster, 0).unwrap()).unwrap();
+        let sidecar = r#"<PAMDataset><PAMRasterBand band="1"><Scale>0.1</Scale></PAMRasterBand></PAMDataset>"#;
+        std::fs::write(dir.path().join("aeti.tif.aux.xml"), sidecar).unwrap();
+        let mut s = Session::new(Project::default());
+        s.run("layer.addData", &json!({"path": path.display().to_string()})).unwrap();
+        let shown = |s: &Session| s.map().layers[0].raster.as_ref().unwrap().preview_ok("test fixture").unwrap().in_physical_units;
+        let mut a = Agent::new(test_cfg(), &s);
+        assert!(matches!(a.ask("show stored values", &s), Step::Send(_)));
+        let args = json!({"command":"raster.scaled","params":{"layer":"aeti"}}).to_string();
+        let response = json!({"choices":[{"message":{"role":"assistant","content":null,"tool_calls":[
+            {"id":"units","type":"function","function":{"name":"run_command","arguments":args}}
+        ]}}]});
+        let mut step =
+            a.receive(a.generation(), Ok(HttpResponse { status: 200, body: response.to_string().into_bytes(), headers: vec![] }), &mut s);
+        if step == Step::Confirm {
+            let asked = a.asking().unwrap();
+            step = a.decide(&asked, true, false, &mut s).unwrap();
+        }
+        assert_eq!(step, Step::Read, "{:?}", a.transcript);
+        assert!(shown(&s));
+        let read = a.take_read().unwrap().run(&rustgis_engine::analysis::control::Control::new());
+        assert!(matches!(a.finish_read(a.generation(), read, &mut s), Step::Send(_)));
+        assert!(!shown(&s), "{:?}", a.transcript);
     }
 
     #[cfg(not(target_arch = "wasm32"))]

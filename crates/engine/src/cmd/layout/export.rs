@@ -46,6 +46,21 @@ fn layout_bytes_for(
     options: rustgis_render::pdf::Options,
     download: Option<(crate::cmd::exports::Room, &str)>,
 ) -> Result<Vec<u8>, String> {
+    s.on_pages(&[li], |s| layout_bytes_themed(s, li, pdf, dpi, all, georeference, options, download))
+}
+
+/// [`layout_bytes_for`], the layout's frames showing their map themes' layers.
+#[expect(clippy::too_many_arguments, reason = "the export's own settings")]
+fn layout_bytes_themed(
+    s: &mut Session,
+    li: usize,
+    pdf: bool,
+    dpi: f64,
+    all: bool,
+    georeference: bool,
+    options: rustgis_render::pdf::Options,
+    download: Option<(crate::cmd::exports::Room, &str)>,
+) -> Result<Vec<u8>, String> {
     let layout = s.project.layouts.get(li).ok_or("no layout")?;
     let revisions = rustgis_render::layout::archive_revisions(layout, &s.project.maps);
     let result = layout_bytes_inner(s, li, pdf, dpi, all, georeference, options, download);
@@ -67,13 +82,24 @@ pub fn layout_png(s: &mut Session, li: usize, dpi: f64, region: Option<[f64; 4]>
         Some(r) => rustgis_render::layout::render_region(layout, maps, dpi, info, r),
         None => rustgis_render::layout::render(layout, maps, dpi, info),
     })?;
-    img.encode_png().map_err(|e| e.to_string())
+    rustgis_render::png::within(&img, &rustgis_data::capped::Limit::none())
 }
 
 /// Draws layout `li`'s current page with `draw`, which draws it at `dpi` (or its part in
 /// `region`), and says in `s` what the drawing leaves out of it, for whoever the page is drawn
 /// for: [`layout_png`] and a publication preview.
 pub(super) fn layout_page(
+    s: &mut Session,
+    li: usize,
+    dpi: f64,
+    region: Option<[f64; 4]>,
+    draw: impl FnOnce(&Layout, &mut [Map], &rustgis_render::layout::PageInfo) -> Result<tiny_skia::Pixmap, String>,
+) -> Result<tiny_skia::Pixmap, String> {
+    s.on_pages(&[li], |s| layout_page_themed(s, li, dpi, region, draw))
+}
+
+/// [`layout_page`], the layout's frames showing their map themes' layers.
+fn layout_page_themed(
     s: &mut Session,
     li: usize,
     dpi: f64,
@@ -157,16 +183,16 @@ pub(super) fn layout_page(
         s.warn(note);
     }
     if let Some(note) = rustgis_render::layout::sections_notice(&gaps, 1) {
-        s.warn(note);
+        s.say_warning(note);
     }
     say_pictures_not_drawn(s, &grey, "");
     for note in rustgis_render::layout::profiles_notice(&profiles, 1) {
-        s.warn(note);
+        s.say_warning(note);
     }
     for (_, note) in colorbars {
-        s.warn(note);
+        s.say_warning(note);
     }
-    // A region has a budget of its own: of it, only what it draws a turned element below.
+    // A region has a budget of its own: of it, only the turned elements and map frames drawn below it.
     let drawn_page = rustgis_render::layout::anchored_page(&layout, &s.project.maps);
     say_page_scale(
         s,
@@ -309,6 +335,9 @@ pub(in crate::cmd::layout) fn layout_bytes_inner(
     let colorbars = rustgis_render::layout::colorbars_said(&saved, &s.project.maps);
     // Each table cut on a page, as its first such page cut it.
     let mut cut = BTreeMap::<u32, rustgis_render::layout::TableCut>::new();
+    // The pages whose frame stayed where it was, and those fitted by their feature's box, said
+    // once each with their counts and the pages.
+    let mut fits = SeriesFits::default();
     let render_pages = || -> Result<(Vec<rustgis_render::pdf::Page>, Option<Vec<u8>>), String> {
         let mut out = Vec::new();
         let mut png = None;
@@ -319,7 +348,8 @@ pub(in crate::cmd::layout) fn layout_bytes_inner(
         }
         for page in &pages {
             if stepping {
-                series_page(s, &json!({"layout": li, "page": page}))?;
+                let fit = series_step(s, &json!({"layout": li, "page": page}))?.1;
+                fits.add(*page, fit);
             }
             let layout = s.project.layouts.get(li).ok_or("no layout")?;
             let info = rustgis_render::layout::PageInfo {
@@ -433,6 +463,7 @@ pub(in crate::cmd::layout) fn layout_bytes_inner(
         *cur = saved.clone();
     }
     let (pages, png) = result?;
+    say_series_fits(s, &fits);
     if let Some(note) = rustgis_render::layout::clipped_text_notice(&saved, &clipped.into_iter().collect::<Vec<_>>()) {
         s.warn(note);
     }
@@ -443,15 +474,15 @@ pub(in crate::cmd::layout) fn layout_bytes_inner(
     say_off_page_elements(s, &off);
     say_anchored_hidden(s, &anchored_out);
     if let Some(note) = rustgis_render::layout::sections_notice(&gaps, pages.len()) {
-        s.warn(note);
+        s.say_warning(note);
     }
     // A series' pages move its frame only: its pictures are the same on every page.
     say_pictures_not_drawn(s, &grey_pages, "");
     for note in rustgis_render::layout::profiles_notice(&profiles, pages.len()) {
-        s.warn(note);
+        s.say_warning(note);
     }
     for (_, note) in colorbars {
-        s.warn(note);
+        s.say_warning(note);
     }
     say_unfitted_legends(s, &unfitted);
     for note in rustgis_render::layout::table_notices(&cut.into_values().collect::<Vec<_>>()) {
@@ -625,19 +656,27 @@ pub(crate) fn pictured_notices(s: &mut Session, frames: &[(u32, String)], pages:
     let names: Vec<String> = elements.into_iter().map(|(_, name)| name).collect();
     if !names.is_empty() {
         let n = names.len();
-        s.warn(format!(
-            "The export draws {n} layout element{} as pictures, not vectors: their vectors would pass {mb} MB ({})",
-            if n == 1 { "" } else { "s" },
-            listed(names, 10)
-        ));
+        s.notify_loss(
+            rustgis_data::loss::LossCode::ApproximatedPictured,
+            format!(
+                "The export draws {n} layout element{} as pictures, not vectors: their vectors would pass {mb} MB ({})",
+                if n == 1 { "" } else { "s" },
+                listed(names, 10)
+            )
+            .into(),
+        );
     }
     if !pages.is_empty() {
         let n = pages.len();
-        s.warn(format!(
-            "The export draws {n} page{} as pictures, not vectors: their vectors would pass {mb} MB (page {})",
-            if n == 1 { "" } else { "s" },
-            listed(pages.iter().map(usize::to_string).collect(), 20)
-        ));
+        s.notify_loss(
+            rustgis_data::loss::LossCode::ApproximatedPictured,
+            format!(
+                "The export draws {n} page{} as pictures, not vectors: their vectors would pass {mb} MB (page {})",
+                if n == 1 { "" } else { "s" },
+                listed(pages.iter().map(usize::to_string).collect(), 20)
+            )
+            .into(),
+        );
     }
 }
 
@@ -686,7 +725,7 @@ pub(crate) fn export_work(s: &Session, p: &Value) -> Result<crate::cmd::exports:
     series_layer(s, li)?;
     let mut project = s.project.clone();
     for m in &mut project.maps {
-        m.detach_reads();
+        m.detach_output();
     }
     let download = s.download_room()?;
     Ok(Box::new(move || {
@@ -695,7 +734,7 @@ pub(crate) fn export_work(s: &Session, p: &Value) -> Result<crate::cmd::exports:
         let written = (|| {
             let to = download.map(|room| (room, path.as_str()));
             let bytes = if svg {
-                layout_svg(&mut copy, li, dpi, to)?.into_bytes()
+                copy.on_pages(&[li], |copy| layout_svg(copy, li, dpi, to))?.into_bytes()
             } else {
                 layout_bytes_for(&mut copy, li, pdf, dpi, all, georeference, options, to)?
             };
@@ -713,7 +752,8 @@ pub(crate) fn export_work(s: &Session, p: &Value) -> Result<crate::cmd::exports:
 
 /// The layout `li` as it is now (a map series at its current page) as SVG, kept as vectors with
 /// pictures at `dpi`; a frame too large for vectors is a picture, and the export says so. Where
-/// it is downloaded (`download`: its room and name), it is stopped as it passes the room.
+/// it is downloaded (`download`: its room and name), it is stopped as it passes the room. Its frames
+/// show their map themes' layers when `s` is that of [`Session::on_pages`].
 fn layout_svg(s: &mut Session, li: usize, dpi: f64, download: Option<(crate::cmd::exports::Room, &str)>) -> Result<String, String> {
     let dpi = if dpi.is_finite() { dpi.clamp(36.0, 600.0) } else { 150.0 };
     let current = s.project.layouts.get(li).ok_or("no layout")?.series.as_ref().map_or(0, |sr| sr.page);
@@ -752,17 +792,17 @@ fn layout_svg(s: &mut Session, li: usize, dpi: f64, download: Option<(crate::cmd
     for note in crate::cmd::share::shadow_warnings("The layout", said) {
         s.say_warning(note);
     }
-    for note in [note, rustgis_render::layout::sections_notice(&gaps, 1)].into_iter().flatten() {
-        s.warn(note);
+    for note in [note.map(Into::into), rustgis_render::layout::sections_notice(&gaps, 1)].into_iter().flatten() {
+        s.say_warning(note);
     }
     say_off_page_elements(s, &off);
     say_anchored_hidden(s, &hidden);
     say_pictures_not_drawn(s, &grey, "");
     for note in rustgis_render::layout::profiles_notice(&profiles, 1) {
-        s.warn(note);
+        s.say_warning(note);
     }
     for (_, note) in colorbars {
-        s.warn(note);
+        s.say_warning(note);
     }
     say_unfitted_legends(s, &unfitted);
     for note in rustgis_render::layout::table_notices(&cut) {

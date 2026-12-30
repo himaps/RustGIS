@@ -11,6 +11,8 @@ use rustgis_ui_egui::RustGisApp;
 use serde_json::json;
 
 mod gate;
+#[cfg(test)]
+mod keychain_tests;
 #[cfg(target_os = "macos")]
 mod macos;
 #[cfg(target_os = "macos")]
@@ -1572,6 +1574,7 @@ mod tests {
             before: 0,
             after: None,
             target: Some("Parcels\tcounty".into()),
+            tool: None,
         };
         first.note(Some(&run), 1_700_000_000);
         // It ends without closing, in the middle of the command.

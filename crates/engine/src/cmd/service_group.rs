@@ -62,6 +62,12 @@ fn request(s: &mut Session, p: &Value) -> CmdResult {
         q["url"] = json!(crate::render::rustgis_tiles::logins::inner(&group.url));
         q["type"] = json!(group.kind);
         q["name"] = json!(group.name);
+    } else {
+        // A new group's, refused before anything is read or downloaded.
+        if p.get("name").is_some_and(|v| !v.is_null() && !v.is_string()) {
+            return Err("name must be text".into());
+        }
+        crate::cmd::name_given(p, "a service group's name", 200)?;
     }
     if anonymous {
         q["anonymous"] = json!(true);
@@ -321,7 +327,8 @@ fn import(s: &mut Session, p: &Value) -> CmdResult {
         }
         children.push(child);
     }
-    let name = ps(p, "name").map(str::trim).filter(|n| !n.is_empty()).unwrap_or("My OGC Layer").chars().take(200).collect();
+    // Its length was checked first, by `request`.
+    let name = ps(p, "name").map(str::trim).filter(|n| !n.is_empty()).unwrap_or("My OGC Layer").to_string();
     let req = listing.get("request").ok_or("missing service request")?;
     let group = ServiceGroup {
         id: 0,
@@ -488,7 +495,13 @@ fn refresh(s: &mut Session, p: &Value) -> CmdResult {
     let mut notes = Vec::new();
     let mut dropped_queries: Vec<(String, String)> = Vec::new();
     let mut dropped_filters: Vec<(String, usize, String)> = Vec::new();
+    // Queries and filters that don't read on a cut answer, whose fields may be in what it left out.
+    let mut kept_queries: Vec<(String, String)> = Vec::new();
+    let mut kept_filters: Vec<(String, usize, String)> = Vec::new();
     let mut singled = Vec::new();
+    // Layers whose symbology, sizes or labels read a field a cut answer lacks: kept, as their
+    // queries are.
+    let mut kept_style = Vec::new();
     let mut size_cleared = Vec::new();
     let mut heat_cleared = Vec::new();
     let mut heat_unchecked = Vec::new();
@@ -521,7 +534,8 @@ fn refresh(s: &mut Session, p: &Value) -> CmdResult {
                     layer.dataset.field_index(field).and_then(|i| layer.dataset.fields.get(i)).is_none_or(|f| !f.ty.is_numeric())
                 }
             };
-            if changed_type || invalid_renderer {
+            let mut kept = invalid_renderer && partial && !changed_type;
+            if changed_type || (invalid_renderer && !partial) {
                 layer.renderer = rustgis_map::Renderer::Single(rustgis_map::Symbol::default_for(layer.geometry_type(), layer.id));
                 if invalid_renderer {
                     singled.push(layer.name.clone());
@@ -532,8 +546,12 @@ fn refresh(s: &mut Session, p: &Value) -> CmdResult {
             let numeric =
                 |field: &str| layer.dataset.field_index(field).and_then(|i| layer.dataset.fields.get(i)).is_some_and(|f| f.ty.is_numeric());
             if layer.size_by.as_ref().is_some_and(|by| !numeric(&by.field)) {
-                layer.size_by = None;
-                size_cleared.push(layer.name.clone());
+                if partial {
+                    kept = true;
+                } else {
+                    layer.size_by = None;
+                    size_cleared.push(layer.name.clone());
+                }
             }
             // A heat map's weight that no longer reads, or reads a field the service now gives as text
             // with no numbers, would weigh nothing: each point counts 1 again, as deleting its field
@@ -562,7 +580,14 @@ fn refresh(s: &mut Session, p: &Value) -> CmdResult {
                 t.as_deref().is_some_and(|t| rustgis_data::query::parse_fields(t, ds).is_ok())
             };
             let by_text = |c: &rustgis_map::LabelClass, ds: &rustgis_data::Dataset| reads(&c.by.text, ds);
-            if layer.dataset.field_index(&layer.labels.default.field).is_none() {
+            if partial {
+                let ds = &layer.dataset;
+                kept |= layer.labels.enabled
+                    && layer
+                        .labels
+                        .in_order()
+                        .any(|c| c.visible && !c.field.is_empty() && ds.field_index(&c.field).is_none() && !by_text(c, ds));
+            } else if layer.dataset.field_index(&layer.labels.default.field).is_none() {
                 // A field the service dropped isn't kept, even under a text expression (a web style
                 // would label by it).
                 layer.labels.default.field.clear();
@@ -575,7 +600,10 @@ fn refresh(s: &mut Session, p: &Value) -> CmdResult {
                     layer.labels.enabled = false;
                 }
             }
-            let moved_classes = layer.labels.repoint_missing_fields(&layer.dataset);
+            let moved_classes = if partial { Vec::new() } else { layer.labels.repoint_missing_fields(&layer.dataset) };
+            if kept {
+                kept_style.push(crate::clip(&layer.name, 60));
+            }
             // Expressions, priorities and callout lines that no longer read against the service's
             // fields are kept (a field may come back), but draw as if unset: said once for the
             // refresh.
@@ -592,8 +620,12 @@ fn refresh(s: &mut Session, p: &Value) -> CmdResult {
                 relabelled.extend(moved_classes.into_iter().map(|(class, named, now)| (format!("{name} \u{203a} {class}"), named, now)));
             }
             if let Some(e) = layer.definition_query.as_deref().and_then(|q| rustgis_data::query::parse_fields(q, &layer.dataset).err()) {
-                dropped_queries.push((name.clone(), e));
-                layer.definition_query = None;
+                if partial {
+                    kept_queries.push((name.clone(), e));
+                } else {
+                    dropped_queries.push((name.clone(), e));
+                    layer.definition_query = None;
+                }
             }
             let mut bad_filters = 0usize;
             let mut first_filter_err = None;
@@ -604,11 +636,15 @@ fn refresh(s: &mut Session, p: &Value) -> CmdResult {
                     if first_filter_err.is_none() {
                         first_filter_err = Some(e);
                     }
-                    false
+                    partial
                 }
             });
             if let Some(e) = first_filter_err {
-                dropped_filters.push((name.clone(), bad_filters, e));
+                if partial {
+                    kept_filters.push((name.clone(), bad_filters, e));
+                } else {
+                    dropped_filters.push((name.clone(), bad_filters, e));
+                }
             }
             area_notes.push(layer.id);
             layer.touch_geometry();
@@ -633,6 +669,52 @@ fn refresh(s: &mut Session, p: &Value) -> CmdResult {
     }
     if moved > 0 {
         s.notify(format!("{moved} saved label move(s) reset in refreshed service layers"), false);
+    }
+    // One notice for each kind: a setting removed beside one kept is named in the same one.
+    let list = |items: Vec<(String, String)>| {
+        let items = items
+            .into_iter()
+            .map(|(layer, e)| crate::notice_text::NoticeText::format("{layer}: {error}", [("layer", layer.into()), ("error", e.into())]))
+            .collect();
+        crate::notice_text::NoticeText::list_capped(items)
+    };
+    if !kept_queries.is_empty() {
+        let count = ("count", kept_queries.len().to_string().into());
+        let kept = ("layers", list(std::mem::take(&mut kept_queries)));
+        let text = if dropped_queries.is_empty() {
+            crate::notice_text::NoticeText::format(
+                "{count} definition queries that can't be read on a cut-short answer were kept and aren't applied: {layers}",
+                [count, kept],
+            )
+        } else {
+            let removed_count = ("removed_count", dropped_queries.len().to_string().into());
+            let removed = ("removed", list(std::mem::take(&mut dropped_queries)));
+            crate::notice_text::NoticeText::format(
+                "{count} definition queries that can't be read on a cut-short answer were kept and aren't applied: {layers}. {removed_count} that can't be read on the reloaded fields were removed: {removed}",
+                [count, kept, removed_count, removed],
+            )
+        };
+        s.notify_loss(rustgis_data::loss::LossCode::AssumedNoQuery, text);
+    }
+    if !kept_filters.is_empty() {
+        let total = |filters: &[(String, usize, String)]| filters.iter().map(|(_, n, _)| *n).sum::<usize>().to_string();
+        let named = |filters: Vec<(String, usize, String)>| list(filters.into_iter().map(|(layer, _, e)| (layer, e)).collect());
+        let count = ("count", total(&kept_filters).into());
+        let kept = ("layers", named(std::mem::take(&mut kept_filters)));
+        let text = if dropped_filters.is_empty() {
+            crate::notice_text::NoticeText::format(
+                "{count} display filter(s) that can't be read on a cut-short answer were kept and aren't applied: {layers}",
+                [count, kept],
+            )
+        } else {
+            let removed_count = ("removed_count", total(&dropped_filters).into());
+            let removed = ("removed", named(std::mem::take(&mut dropped_filters)));
+            crate::notice_text::NoticeText::format(
+                "{count} display filter(s) that can't be read on a cut-short answer were kept and aren't applied: {layers}. {removed_count} that can't be read on the reloaded fields were removed: {removed}",
+                [count, kept, removed_count, removed],
+            )
+        };
+        s.notify_loss(rustgis_data::loss::LossCode::DroppedDisplayFilter, text);
     }
     match dropped_queries.as_slice() {
         [] => {}
@@ -730,6 +812,15 @@ fn refresh(s: &mut Session, p: &Value) -> CmdResult {
             false,
         );
     }
+    if !kept_style.is_empty() {
+        let count = ("count", kept_style.len().to_string().into());
+        let names = kept_style.into_iter().map(Into::into).collect();
+        let text = crate::notice_text::NoticeText::format(
+            "{count} layer(s) keep symbology, marker sizes or labels that read fields the cut-short answer lacks or doesn't give as the numbers they need ({layers}); they may draw as unset until a whole answer settles them",
+            [count, ("layers", crate::notice_text::NoticeText::list_capped(names))],
+        );
+        s.notify_loss(rustgis_data::loss::LossCode::ApproximatedKeptStyle, text);
+    }
     if !singled.is_empty() {
         s.notify(
             format!(
@@ -810,6 +901,8 @@ fn refresh(s: &mut Session, p: &Value) -> CmdResult {
 
 fn set_group(s: &mut Session, p: &Value) -> CmdResult {
     let (group, _) = target(s, p)?.ok_or("group is required")?;
+    // Read first: a name refused changes nothing.
+    let name = crate::cmd::group::name_of(p)?;
     if p.get("remove").and_then(Value::as_bool) == Some(true) {
         let ids: Vec<u32> = group.children.iter().map(|c| c.layer).collect();
         crate::cmd::layer::drop_layers(s, &ids);
@@ -824,11 +917,7 @@ fn set_group(s: &mut Session, p: &Value) -> CmdResult {
         }
     }
     let g = s.map_mut().service_groups.iter_mut().find(|g| g.id == group.id).ok_or("no such service group")?;
-    if let Some(name) = ps(p, "name") {
-        let name: String = name.trim().chars().take(200).collect();
-        if name.is_empty() {
-            return Err("name is required".into());
-        }
+    if let Some(name) = name {
         g.name = name;
     }
     if let Some(expanded) = p.get("expanded").and_then(Value::as_bool) {
@@ -862,6 +951,120 @@ mod tests {
     fn answers(s: &mut Session, p: &Value, text: &str) -> Value {
         let plan = s.run("service.layers", p).unwrap();
         json!(plan["layers"].as_array().unwrap().iter().map(|l| json!({"url": l["offer"]["url"], "text": text})).collect::<Vec<_>>())
+    }
+
+    /// A cut answer may leave out the only features with a field: a query and a filter naming it
+    /// are kept, and said not to apply, where a whole answer removes them (#5183).
+    #[test]
+    fn refresh_from_a_cut_answer_keeps_queries_and_filters() {
+        let url = "https://group-none757.example.org/collections";
+        let cut = json!({"type": "FeatureCollection", "numberMatched": 5, "numberReturned": 1, "features": [{
+            "type": "Feature", "geometry": {"type": "Point", "coordinates": [1, 2]}, "properties": {"other": 1}
+        }]})
+        .to_string();
+        for (answer, kept) in [(cut.clone(), true), (cut.replace("\"numberMatched\":5", "\"numberMatched\":1"), false)] {
+            let mut s = Session::new(crate::Project::default());
+            let mut p = json!({"url": url, "type": "ogcapi", "text": document(&["old"]).to_string()});
+            p["responses"] = answers(&mut s, &p, &features());
+            let imported = s.run("service.import", &p).unwrap();
+            let old = imported["layers"][0].as_u64().unwrap() as u32;
+            let layer = s.map_mut().layer_mut(old).unwrap();
+            layer.definition_query = Some("collection = 'any'".into());
+            let filter = rustgis_map::effects::DisplayFilter {
+                name: "Named".into(),
+                min_scale: None,
+                max_scale: None,
+                where_: "collection = 'any'".into(),
+            };
+            layer.display_filters = vec![filter.clone(), filter];
+            let mut q = json!({"url": url, "group": imported["group"], "text": document(&["old"]).to_string()});
+            q["responses"] = answers(&mut s, &q, &answer);
+            let mark = s.notice_mark();
+            s.run("service.refresh", &q).unwrap();
+            let layer = s.map().layer(old).unwrap();
+            assert_eq!(layer.definition_query.is_some(), kept);
+            assert_eq!(layer.display_filters.len(), if kept { 2 } else { 0 });
+            let said = |code| s.notices_since(mark).iter().find(|n| n.loss() == Some(code)).map(|n| n.text.clone()).unwrap_or_default();
+            assert!(said(rustgis_data::loss::LossCode::AssumedNoQuery).contains("definition quer"));
+            let filters = said(rustgis_data::loss::LossCode::DroppedDisplayFilter);
+            assert!(filters.contains("2 display filter(s)") && filters.contains("kept") == kept, "{filters}");
+        }
+    }
+
+    /// A cut answer may leave out the only features with a field: the renderer, marker sizes and
+    /// labels reading it are kept and said, where a whole answer resets them (#6053).
+    #[test]
+    fn refresh_from_a_cut_answer_keeps_symbology_sizes_and_labels() {
+        let url = "https://group-none757.example.org/collections";
+        let full = json!({"type": "FeatureCollection", "features": [{
+            "type": "Feature", "geometry": {"type": "Point", "coordinates": [1, 2]}, "properties": {"name": "a", "size": 3}
+        }]})
+        .to_string();
+        let cut = json!({"type": "FeatureCollection", "numberMatched": 5, "numberReturned": 1, "features": [{
+            "type": "Feature", "geometry": {"type": "Point", "coordinates": [1, 2]}, "properties": {"other": 1}
+        }]})
+        .to_string();
+        for (answer, kept) in [(cut.clone(), true), (cut.replace("\"numberMatched\":5", "\"numberMatched\":1"), false)] {
+            let mut s = Session::new(crate::Project::default());
+            let mut p = json!({"url": url, "type": "ogcapi", "text": document(&["old"]).to_string()});
+            p["responses"] = answers(&mut s, &p, &full);
+            let imported = s.run("service.import", &p).unwrap();
+            let old = imported["layers"][0].as_u64().unwrap() as u32;
+            s.run("layer.symbology", &json!({"layer": old, "type": "unique", "field": "name"})).unwrap();
+            s.run("layer.sizeBy", &json!({"layer": old, "field": "size", "min": 3, "max": 8})).unwrap();
+            let layer = s.map_mut().layer_mut(old).unwrap();
+            layer.labels.enabled = true;
+            layer.labels.default.field = "name".into();
+            let mut q = json!({"url": url, "group": imported["group"], "text": document(&["old"]).to_string()});
+            q["responses"] = answers(&mut s, &q, &answer);
+            let mark = s.notice_mark();
+            s.run("service.refresh", &q).unwrap();
+            let layer = s.map().layer(old).unwrap();
+            assert_eq!(matches!(layer.renderer, rustgis_map::Renderer::Unique { .. }), kept);
+            assert_eq!(layer.size_by.is_some(), kept);
+            assert_eq!(layer.labels.enabled, kept);
+            assert_eq!(layer.labels.default.field == "name", kept);
+            let said = s.notices_since(mark).iter().any(|n| n.loss() == Some(rustgis_data::loss::LossCode::ApproximatedKeptStyle));
+            assert_eq!(said, kept);
+            // It draws, with a field gone or not.
+            let camera = s.map().camera;
+            let view = crate::render::View { width: 200.0, height: 200.0, pixels_per_point: 1.0, camera, sky: false };
+            assert!(!crate::render::render_png(s.map_mut(), &view).unwrap().is_empty());
+        }
+    }
+
+    /// One refresh that removes a query on a whole answer and keeps one on a cut answer says so in
+    /// one notice.
+    #[test]
+    fn refresh_names_removed_and_kept_queries_in_one_notice() {
+        let url = "https://group-none757.example.org/collections";
+        let answer = |matched: u32| {
+            json!({"type": "FeatureCollection", "numberMatched": matched, "numberReturned": 1, "features": [{
+                "type": "Feature", "geometry": {"type": "Point", "coordinates": [1, 2]}, "properties": {"other": 1}
+            }]})
+            .to_string()
+        };
+        let mut s = Session::new(crate::Project::default());
+        let mut p = json!({"url": url, "type": "ogcapi", "text": document(&["cut", "whole"]).to_string()});
+        p["responses"] = answers(&mut s, &p, &features());
+        let imported = s.run("service.import", &p).unwrap();
+        for id in imported["layers"].as_array().unwrap() {
+            let layer = s.map_mut().layer_mut(id.as_u64().unwrap() as u32).unwrap();
+            layer.definition_query = Some("collection = 'any'".into());
+        }
+        let mut q = json!({"url": url, "group": imported["group"], "text": document(&["cut", "whole"]).to_string()});
+        let mut responses = answers(&mut s, &q, &answer(1));
+        responses[0]["text"] = json!(answer(5));
+        q["responses"] = responses;
+        let mark = s.notice_mark();
+        s.run("service.refresh", &q).unwrap();
+        let said: Vec<_> = s
+            .notices_since(mark)
+            .iter()
+            .filter(|n| n.loss() == Some(rustgis_data::loss::LossCode::AssumedNoQuery))
+            .map(|n| n.text.clone())
+            .collect();
+        assert!(matches!(said.as_slice(), [t] if t.contains("kept") && t.contains("removed")), "{said:?}");
     }
 
     #[test]
@@ -915,6 +1118,34 @@ mod tests {
         q["responses"] = answers(&mut s, &q, &features());
         s.run("service.refresh", &q).unwrap();
         assert_eq!(s.map().layer(old).unwrap().connection, connection);
+    }
+
+    /// A name over 200 characters is refused with its length before the service is read, by the
+    /// import and by the plan the window starts with; one of 200 is kept whole (#2139).
+    #[test]
+    fn a_long_group_name_is_refused_before_the_service_is_read() {
+        let mut s = Session::new(crate::Project::default());
+        let url = "https://group-none757.example.org/collections";
+        let long = "x".repeat(201);
+        // The listing isn't one: reading it first would give another error.
+        for (command, p) in [
+            ("service.import", json!({"url": url, "name": long, "text": "not a listing"})),
+            ("service.groupPlan", json!({"url": url, "name": long, "sourceOnly": true})),
+        ] {
+            let e = s.run(command, &p).unwrap_err().to_string();
+            assert!(e.contains("201 characters") && e.contains("at most 200"), "{command}: {e}");
+            let mut p = p;
+            p["name"] = json!(5);
+            let e = s.run(command, &p).unwrap_err().to_string();
+            assert!(e.contains("name must be text"), "{command}: {e}");
+        }
+        assert!(s.map().layers.is_empty() && s.map().service_groups.is_empty());
+
+        let name = "é".repeat(200);
+        let mut p = json!({"url": url, "type": "ogcapi", "name": format!(" {name} "), "text": document(&["old"]).to_string()});
+        p["responses"] = answers(&mut s, &p, &features());
+        s.run("service.import", &p).unwrap();
+        assert_eq!(s.map().service_groups[0].name, name);
     }
 
     #[test]

@@ -7,6 +7,7 @@ const MAX_CPG_BYTES: usize = 1024;
 
 /// Keep the selection thread-safe; dbase's dynamic decoder is created per read because it
 /// is `Send` but not `Sync`, whereas feature sources can be shared between readers.
+#[derive(Clone, Copy)]
 pub(crate) enum DbfEncoding {
     Standard(&'static rs::Encoding),
     Oem(CodePageMark),
@@ -45,6 +46,19 @@ impl DbfEncoding {
                 Err(_) => (String::from_utf8_lossy(bytes), true),
             },
             Self::Oem(_) => (decoder.decode(bytes).unwrap_or_else(|_| String::from_utf8_lossy(bytes)), false),
+        }
+    }
+
+    /// Decode a whole text file, and count the malformed sequences its decoder replaced with U+FFFD.
+    /// A single-byte set may pass a byte it has no letter for as a control character, which isn't
+    /// counted. The bytes are taken as they are: in a code page a byte order mark is ordinary
+    /// letters. Literal U+FFFD characters already in the file aren't counted.
+    pub(crate) fn decode_file(&self, bytes: &[u8]) -> (String, usize) {
+        use shapefile::dbase::Encoding as _;
+        match self {
+            Self::Standard(encoding) => decode_in_pieces(encoding, bytes),
+            Self::Oem(_) => (self.decoder().decode(bytes).unwrap_or_else(|_| String::from_utf8_lossy(bytes)).into_owned(), 0),
+            Self::Utf8 => decode_in_pieces(rs::UTF_8, bytes),
         }
     }
 
@@ -130,6 +144,29 @@ impl DbfEncoding {
         match number {
             Ok(number) => Self::from_number(number),
             Err(_) => Self::from_label(&upper),
+        }
+    }
+}
+
+/// Decode a whole file's `bytes`, and count the malformed sequences replaced with U+FFFD. They go
+/// through a small buffer, as a decoder given a whole file takes three bytes of memory for each of
+/// its bytes.
+fn decode_in_pieces(encoding: &'static rs::Encoding, bytes: &[u8]) -> (String, usize) {
+    let mut decoder = encoding.new_decoder_without_bom_handling();
+    let mut piece = String::with_capacity(1 << 16);
+    let (mut text, mut lost, mut rest) = (String::with_capacity(bytes.len()), 0usize, bytes);
+    loop {
+        let (result, read) = decoder.decode_to_string_without_replacement(rest, &mut piece, true);
+        text.push_str(&piece);
+        piece.clear();
+        rest = rest.get(read..).unwrap_or_default();
+        match result {
+            rs::DecoderResult::InputEmpty => return (text, lost),
+            rs::DecoderResult::OutputFull => {}
+            rs::DecoderResult::Malformed(_, _) => {
+                text.push('\u{fffd}');
+                lost += 1;
+            }
         }
     }
 }
@@ -302,6 +339,16 @@ impl NotUtf8 {
         }
     }
 
+    /// The columns (from 1) whose field names aren't valid in the encoding.
+    pub(crate) fn names(&self) -> &[usize] {
+        &self.names
+    }
+
+    /// Takes each column's count of invalid text values, leaving the counter empty.
+    pub(crate) fn take_values(&mut self) -> Vec<usize> {
+        std::mem::take(&mut self.values)
+    }
+
     /// The field names, by column, and each column's count of values.
     pub(crate) fn finish(self) -> (Vec<usize>, Vec<usize>) {
         (self.names, self.values)
@@ -331,11 +378,25 @@ pub(crate) fn dates_as_text(dbf: &mut [u8]) -> Vec<usize> {
     retype_columns(dbf, b'D', b'C')
 }
 
-/// Marks a `.dbf`'s floating point (`F`) columns as numeric (`N`) in its header: `dbase` reads the
-/// same text of both, but an `F` column only as an `f32`, which rounds `1809878594` to
-/// `1809878656` and a latitude after its seventh digit. As `N` it is read as an `f64`, as GDAL does.
-pub(crate) fn floats_as_numeric(dbf: &mut [u8]) {
-    retype_columns(dbf, b'F', b'N');
+/// Marks a `.dbf`'s number columns (`N` and `F`) as character columns in its header, so `dbase`
+/// hands their text over for [`number`] to read. It would fail the whole record, and the shape with
+/// it, on one that isn't a number (`12,50`), and read an `F` column only as an `f32`, which rounds
+/// `1809878594` to `1809878656` and a latitude after its seventh digit. Returns the positions of
+/// those columns.
+pub(crate) fn numbers_as_text(dbf: &mut [u8]) -> Vec<usize> {
+    let mut columns = retype_columns(dbf, b'N', b'C');
+    columns.extend(retype_columns(dbf, b'F', b'C'));
+    columns
+}
+
+/// The number a `.dbf`'s number column holds as `text`: `Ok(None)` when it is blank, or filled with
+/// asterisks, as a number that doesn't fit its column is often written; `Err` when it isn't one.
+pub(crate) fn number(text: &str) -> Result<Option<f64>, ()> {
+    let text = text.trim_matches(' ');
+    if text.bytes().all(|b| b == b'*') {
+        return Ok(None);
+    }
+    text.parse().map(Some).map_err(|_| ())
 }
 
 /// The number of decimal places declared for each field in the `.dbf` header.
@@ -351,23 +412,102 @@ pub(crate) fn field_decimals(dbf: &[u8]) -> Vec<u8> {
     decimals
 }
 
+/// Marks the date-time columns (`T`, and dBASE 7's `@`) as currency in the header, and returns their
+/// positions: the reader then gives a value's 8 bytes as they are, where its own date-times end the
+/// read at a blank one. [`moment`] reads them.
+pub(crate) fn moments_as_currency(dbf: &mut [u8]) -> Vec<usize> {
+    let mut columns = retype_columns(dbf, b'T', b'Y');
+    columns.extend(retype_columns(dbf, b'@', b'Y'));
+    columns
+}
+
+/// What a `.dbf` column holds that is never read, by its type letter and length: a memo or binary
+/// data, kept in another file (`.dbt`, `.fpt`) by its place there.
+pub(crate) fn unread_kind(ty: u8, len: usize) -> Option<&'static str> {
+    match ty.to_ascii_uppercase() {
+        b'M' => Some("memo"),
+        b'G' | b'P' => Some("binary"),
+        // (Eight bytes are Visual FoxPro's double.)
+        b'B' if len != 8 => Some("binary"),
+        b'T' | b'@' if len != 8 => Some("date and time"),
+        _ => None,
+    }
+}
+
+/// Says the columns [`unread_kind`] leaves empty, each with its kind.
+pub(crate) fn unread_columns_note(columns: &[(String, String)]) -> Option<crate::loss::Note> {
+    crate::source::columns_note(columns, ["isn't read: its values are empty", "aren't read: their values are empty"])
+}
+
+/// Marks the columns that are never read ([`unread_kind`]) as logical in the header, and returns
+/// their positions and kinds: dBASE's reader would refuse the file for them, or every record.
+pub(crate) fn unread_as_logical(dbf: &mut [u8]) -> Vec<(usize, &'static str)> {
+    let mut changed = Vec::new();
+    each_column(dbf, |k, column| {
+        let (Some(ty), Some(len)) = (column.get(11).copied(), column.get(16).copied()) else { return };
+        if let (Some(kind), Some(ty)) = (unread_kind(ty, usize::from(len)), column.get_mut(11)) {
+            *ty = b'L';
+            changed.push((k, kind));
+        }
+    });
+    changed
+}
+
+/// A currency (`Y`) field's value: a whole number of ten-thousandths. `None` when it's blank.
+pub(crate) fn currency(field: [u8; 8]) -> Option<f64> {
+    (field != [b' '; 8]).then(|| i64::from_le_bytes(field) as f64 / 10_000.0)
+}
+
+/// A date-time (`T`, `@`) field's value: the Julian day, then the milliseconds since midnight.
+/// `Ok(None)` when it's blank or all zeros, and `Err(())` when it isn't a date and time.
+pub(crate) fn moment(field: [u8; 8]) -> std::result::Result<Option<crate::date::DateTime>, ()> {
+    /// The Julian day of 1970-01-01.
+    const EPOCH: i64 = 2_440_588;
+    let [d0, d1, d2, d3, t0, t1, t2, t3] = field;
+    let (day, ms) = (i32::from_le_bytes([d0, d1, d2, d3]), i32::from_le_bytes([t0, t1, t2, t3]));
+    if field == [0; 8] || field == [b' '; 8] {
+        return Ok(None);
+    }
+    // (A time with no day isn't a moment, and isn't blank.)
+    if day == 0 {
+        return Err(());
+    }
+    // (A day may end on its last moment, written as 24:00.)
+    if !(0..=86_400_000).contains(&ms) {
+        return Err(());
+    }
+    let ms = (i64::from(day) - EPOCH) * 86_400_000 + i64::from(ms);
+    // (A day millions of years away passes what the microseconds hold.)
+    ms.checked_mul(1000).and_then(crate::date::DateTime::local).map(Some).ok_or(())
+}
+
 /// Changes the type of the `.dbf` columns whose type letter is `from` (either case) to `to` in the
 /// header, and returns their positions among the columns.
 fn retype_columns(dbf: &mut [u8], from: u8, to: u8) -> Vec<usize> {
-    let header_len = usize::from(u16::from_le_bytes([dbf.get(8).copied().unwrap_or(0), dbf.get(9).copied().unwrap_or(0)]));
     let mut changed = Vec::new();
-    for (k, start) in (32..header_len.min(dbf.len())).step_by(32).enumerate() {
-        if dbf.get(start).is_none_or(|b| *b == 0x0D) {
-            break;
-        }
-        if let Some(ty) = dbf.get_mut(start + 11)
+    each_column(dbf, |k, column| {
+        if let Some(ty) = column.get_mut(11)
             && ty.eq_ignore_ascii_case(&from)
         {
             *ty = to;
             changed.push(k);
         }
-    }
+    });
     changed
+}
+
+/// Gives `each` column's description in a `.dbf`'s header, by its position.
+fn each_column(dbf: &mut [u8], mut each: impl FnMut(usize, &mut [u8])) {
+    let header_len = usize::from(u16::from_le_bytes([dbf.get(8).copied().unwrap_or(0), dbf.get(9).copied().unwrap_or(0)]));
+    let end = header_len.min(dbf.len());
+    for (k, start) in (32..end).step_by(32).enumerate() {
+        if dbf.get(start).is_none_or(|b| *b == 0x0D) {
+            break;
+        }
+        if let Some(column) = dbf.get_mut(start..) {
+            each(k, column);
+        }
+    }
 }
 
 /// The records of a `.dbf` marked deleted (`*`), by their position, with their marks cleared so
@@ -412,13 +552,62 @@ pub(crate) struct Column {
 
 #[cfg(not(target_arch = "wasm32"))]
 /// A `.dbf` read as its bytes, without decoding a value: its columns, and each record that isn't
-/// marked deleted, as the bytes of each of its columns. `None` when the header doesn't describe
-/// records that fit the file.
+/// marked deleted ([`RawTable::records`]), whose cells are views of the file's bytes. It holds one
+/// slice a record, not one a cell: a cell is found from where its column lies in the record.
 pub(crate) struct RawTable<'a> {
     pub columns: Vec<Column>,
-    pub records: Vec<Vec<&'a [u8]>>,
-    /// The records marked deleted, which aren't among `records`.
+    /// Each record that isn't marked deleted, its deletion flag and all.
+    records: Vec<&'a [u8]>,
+    /// Where each column's cell lies in a record.
+    cells: Vec<std::ops::Range<usize>>,
+    /// The records marked deleted, which aren't among the records.
     pub deleted: usize,
+}
+
+/// A record of a [`RawTable`]: the bytes of each of its columns.
+#[cfg(not(target_arch = "wasm32"))]
+#[derive(Clone, Copy)]
+pub(crate) struct RawRecord<'t, 'a> {
+    bytes: &'a [u8],
+    cells: &'t [std::ops::Range<usize>],
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl<'a> RawRecord<'_, 'a> {
+    /// The bytes of column `column`'s cell.
+    pub fn get(&self, column: usize) -> Option<&'a [u8]> {
+        self.bytes.get(self.cells.get(column)?.clone())
+    }
+
+    /// The bytes of each column's cell, in column order.
+    pub fn cells(&self) -> impl Iterator<Item = &'a [u8]> + '_ {
+        let bytes = self.bytes;
+        self.cells.iter().map(move |at| bytes.get(at.clone()).unwrap_or_default())
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl<'a> RawTable<'a> {
+    /// How many records aren't marked deleted.
+    pub fn len(&self) -> usize {
+        self.records.len()
+    }
+
+    /// The `k`th record that isn't marked deleted.
+    pub fn record(&self, k: usize) -> Option<RawRecord<'_, 'a>> {
+        self.records.get(k).map(|bytes| RawRecord { bytes, cells: &self.cells })
+    }
+
+    /// The records that aren't marked deleted, in file order.
+    pub fn records(&self) -> impl ExactSizeIterator<Item = RawRecord<'_, 'a>> + '_ {
+        self.records.iter().map(|bytes| RawRecord { bytes, cells: &self.cells })
+    }
+
+    /// Every record's cells, for a test to index.
+    #[cfg(test)]
+    pub fn rows(&self) -> Vec<Vec<&'a [u8]>> {
+        self.records().map(|r| r.cells().collect()).collect()
+    }
 }
 
 /// Scans only the 1-byte deletion flag of each declared record without allocating a [`RawTable`].
@@ -466,22 +655,27 @@ pub(crate) fn raw_table(dbf: &[u8]) -> Option<RawTable<'_>> {
     if !trailing.is_empty() && trailing != [0x1a] {
         return None;
     }
+    // Each record is as wide as its columns together (checked above), so every cell is in it.
+    let mut at = 1;
+    let cells = columns
+        .iter()
+        .map(|c| {
+            let end = at + usize::from(c.len);
+            let cell = at..end;
+            at = end;
+            cell
+        })
+        .collect();
     let (mut records, mut deleted) = (Vec::new(), 0);
+    records.try_reserve_exact(count.min(body.len() / record_len)).ok()?;
     for record in body.chunks_exact(record_len).take(count) {
         if record.first() == Some(&b'*') {
             deleted += 1;
             continue;
         }
-        let mut at = 1;
-        let mut values = Vec::with_capacity(columns.len());
-        for c in &columns {
-            let end = at + usize::from(c.len);
-            values.push(record.get(at..end)?);
-            at = end;
-        }
-        records.push(values);
+        records.push(record);
     }
-    Some(RawTable { columns, records, deleted })
+    Some(RawTable { columns, records, cells, deleted })
 }
 
 /// Reads the column descriptors for Publish without decoding field values.
@@ -786,6 +980,24 @@ pub(crate) fn open_regular_file(path: &std::path::Path) -> std::io::Result<Optio
 mod tests {
     use super::*;
 
+    /// A day so far off that its microseconds pass an `i64` isn't a date, rather than a crash or
+    /// another date.
+    #[test]
+    fn a_moment_past_any_calendar_is_not_a_date() {
+        let field = |day: i32, ms: i32| {
+            let mut field = [0; 8];
+            field[..4].copy_from_slice(&day.to_le_bytes());
+            field[4..].copy_from_slice(&ms.to_le_bytes());
+            super::moment(field)
+        };
+        for day in [216_000_000, i32::MAX, i32::MIN] {
+            assert_eq!(field(day, 0), Err(()), "{day}");
+        }
+        assert!(matches!(field(2_440_588, 0), Ok(Some(_))));
+        assert_eq!(field(0, 0), Ok(None));
+        assert_eq!(field(0, 1), Err(()), "a time with no day is said, not taken as blank");
+    }
+
     /// A cancelled lease wait ends the import; ordinary optional-file failures keep their notice.
     #[test]
     fn cpg_cancellation_is_not_an_encoding_fallback() {
@@ -934,19 +1146,36 @@ mod tests {
         assert!(dates_as_text(&mut [0u8; 10]).is_empty());
     }
 
-    /// Float columns are marked as numeric columns; others, and what follows the header, are kept.
+    /// Number columns are marked as character columns, and their positions given; others, and what
+    /// follows the header, are kept.
     #[test]
-    fn float_columns_read_as_numeric() {
+    fn number_columns_read_as_text() {
         let mut dbf = vec![0u8; 32 + 3 * 32 + 2];
         dbf[8] = (32 + 3 * 32 + 1) as u8;
-        for (k, ty) in b"FfC".iter().copied().enumerate() {
+        for (k, ty) in b"fNL".iter().copied().enumerate() {
             dbf[32 + k * 32 + 11] = ty;
         }
         dbf[32 + 3 * 32] = 0x0D;
         dbf[32 + 3 * 32 + 1] = b'F';
-        floats_as_numeric(&mut dbf);
-        assert_eq!([dbf[43], dbf[75], dbf[107], dbf[129]], [b'N', b'N', b'C', b'F']);
-        floats_as_numeric(&mut [0u8; 10]);
+        assert_eq!(numbers_as_text(&mut dbf), [1, 0]);
+        assert_eq!([dbf[43], dbf[75], dbf[107], dbf[129]], [b'C', b'C', b'L', b'F']);
+        assert!(numbers_as_text(&mut [0u8; 10]).is_empty());
+    }
+
+    #[test]
+    fn a_number_column_holds_a_number_or_nothing() {
+        for (text, read) in [
+            ("  12.5", Ok(Some(12.5))),
+            ("-1.5E+003", Ok(Some(-1500.0))),
+            ("1809878594", Ok(Some(1_809_878_594.0))),
+            ("", Ok(None)),
+            ("****", Ok(None)),
+            ("12,50", Err(())),
+            ("12 50", Err(())),
+            ("n/a", Err(())),
+        ] {
+            assert_eq!(number(text), read, "{text:?}");
+        }
     }
 
     /// A header date that isn't one gets a placeholder; a real one, and a header cut too short

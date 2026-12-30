@@ -79,9 +79,30 @@ pub struct Read {
     /// lands (#2431).
     pub(crate) room: Option<crate::RoomMade>,
     pub(crate) reservation: Option<crate::undo_memory::Reservation>,
+    /// An export's file written, or why not, in place of a read ([`ReadAhead::exporting`]).
+    #[cfg(not(target_arch = "wasm32"))]
+    export: Option<Box<(super::exports::Started, Result<super::exports::Wrote, String>)>>,
 }
 
 impl Read {
+    /// Whether this is an export that finished, its file written or its item published: neither a
+    /// Cancel nor a changed project takes that back, so it lands to say so.
+    pub fn exported(&self) -> bool {
+        #[cfg(not(target_arch = "wasm32"))]
+        return self.export.as_ref().is_some_and(|export| export.1.is_ok());
+        #[cfg(target_arch = "wasm32")]
+        false
+    }
+
+    /// The export this is, or the read back.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn into_export(mut self) -> Result<(super::exports::Started, Result<super::exports::Wrote, String>), Box<Self>> {
+        match self.export.take() {
+            Some(export) => Ok(*export),
+            None => Err(Box::new(self)),
+        }
+    }
+
     /// Whether the admitted coordinate point creates its own layer, independently of selection.
     pub fn creates_point_layer(&self) -> bool {
         matches!(self.op.op(), CommandOp::Registered {spec, ..} if spec.id == "edit.addPoint")
@@ -116,6 +137,10 @@ impl Read {
             room: None,
             reservation: None,
             rows: None,
+            #[cfg(not(target_arch = "wasm32"))]
+            model: None,
+            #[cfg(not(target_arch = "wasm32"))]
+            export: None,
         })
     }
 }
@@ -152,6 +177,23 @@ impl ReadWork {
     pub(crate) fn with_key(mut self, key: String) -> Self {
         self.key = key;
         self
+    }
+
+    /// Names the read's progress `name`, for one whose notices are said by another.
+    pub(crate) fn named(mut self, name: &'static str) -> Self {
+        self.name = name;
+        self
+    }
+
+    /// Has `look` see what the read gave, on the read's own thread, before the command takes it.
+    pub(crate) fn looked_through(self, look: fn(&(dyn Any + Send))) -> Self {
+        let ReadWork { name, key, work: Work::Blocking(work) } = self;
+        let work = Box::new(move || {
+            let answer = work();
+            look(&*answer);
+            answer
+        });
+        ReadWork { name, key, work: Work::Blocking(work) }
     }
 
     /// The key the command takes this read by.
@@ -240,11 +282,42 @@ pub struct ReadAhead {
     /// Set when the edit starts ([`Self::refresh_table_input`]), carried to its landing.
     room: Option<crate::RoomMade>,
     reservation: Option<crate::undo_memory::Reservation>,
-    /// The rows a layer edit copies or a standalone-table delete addresses, as prepared.
+    /// The rows a layer edit copies or a row-addressed standalone-table edit names, as prepared.
     rows: Option<std::sync::Weak<rustgis_data::Table>>,
+    /// Saved project model resolved when a background `model.run` was prepared, checked on
+    /// queue dequeue so a model edited while waiting never starts stale work (#5877).
+    #[cfg(not(target_arch = "wasm32"))]
+    model: Option<Option<super::workflows::PreparedModel>>,
+    /// An agent's export, which this writes instead of reading.
+    #[cfg(not(target_arch = "wasm32"))]
+    export: Option<Box<super::exports::ExportRun>>,
 }
 
 impl ReadAhead {
+    /// An export an agent asked for, written on the thread its reads are made on and landed as
+    /// the window's own exports are ([`super::exports::export_land`]), not by running `op` again.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn exporting(op: Authorized<CommandOp>, run: super::exports::ExportRun) -> Self {
+        Self {
+            name: run.name,
+            op,
+            owner: run.started().owner,
+            source: None,
+            work: None,
+            ready: None,
+            identify: None,
+            // The export keeps the inputs it reads itself.
+            capture_inputs: false,
+            table: None,
+            preview: None,
+            room: None,
+            reservation: None,
+            rows: None,
+            model: None,
+            export: Some(Box::new(run)),
+        }
+    }
+
     /// The immutable registered invocation retained by this read, for queue presentation only.
     pub fn command(&self) -> Option<(&'static str, &Value)> {
         match self.op.op() {
@@ -259,6 +332,10 @@ impl ReadAhead {
 
     /// Whether this command has a read to make before it lands; otherwise landing runs it inline.
     pub fn reads(&self) -> bool {
+        #[cfg(not(target_arch = "wasm32"))]
+        if self.export.is_some() {
+            return true;
+        }
         self.work.is_some()
     }
 
@@ -278,6 +355,11 @@ impl ReadAhead {
     /// surface reads and inline layer calculations check their current memory needs when they land.
     pub fn refresh_table_input(self, s: &mut Session) -> Result<Self, String> {
         self.owner.check()?;
+        // An export took its inputs when it was admitted, and changes no rows.
+        #[cfg(not(target_arch = "wasm32"))]
+        if self.export.is_some() {
+            return Ok(self);
+        }
         let mut ahead = self.refresh_input(s)?;
         ahead.make_room(s)?;
         Ok(ahead)
@@ -310,6 +392,13 @@ impl ReadAhead {
 
     fn refresh_input(mut self, s: &Session) -> Result<Self, String> {
         let CommandOp::Registered { spec, params } = self.op.op() else { return Err("not a registered read command".into()) };
+        #[cfg(not(target_arch = "wasm32"))]
+        if let Some(prepared) = &self.model {
+            let current = super::workflows::resolved_project_model(s, params);
+            if current != *prepared {
+                return Err(super::workflows::model_changed_error(prepared.as_ref(), current.as_ref(), &s.project.models));
+            }
+        }
         if let Some(preview) = &self.preview {
             let dataset = if let Some(table) = s.named_table(spec, params) {
                 &s.project.table(table).ok_or("no table")?.dataset
@@ -330,6 +419,13 @@ impl ReadAhead {
                 let target = if self.table.is_some() { "table" } else { "layer" };
                 return Err(format!("the {target} changed while the edit was waiting: run the edit again"));
             }
+        }
+        // A move or turn that waited behind another starts from the pixels and the turn that one left: its plan is made again,
+        // so it holds the raster the layer has now, and one that had no work when it was asked (a plain move) has the work of the
+        // turn it now undoes, off the window (#5932).
+        if spec.id == "raster.moveScan" {
+            self.work = super::imagery::move_scan_ahead(s, params)?;
+            return Ok(self);
         }
         let Some((opened, table, instance)) = self.table else { return Ok(self) };
         if s.opened != opened
@@ -384,6 +480,13 @@ impl ReadAhead {
     /// [`rustgis_analysis::control`]). A read that fails gives its failure to the command, which
     /// says it as it would have; only a cancelled run (or a bug in a reader) is an error here.
     pub fn run(self, control: &std::sync::Arc<rustgis_analysis::control::Control>) -> Result<Read, String> {
+        #[cfg(not(target_arch = "wasm32"))]
+        if let Some(run) = self.export {
+            let started = run.started();
+            let export = Some(Box::new((started, run.run(control))));
+            let (op, owner) = (self.op, self.owner);
+            return Ok(Read { op, owner, source: None, ready: None, inputs: Vec::new(), room: None, reservation: None, export });
+        }
         let inputs = self.capture_inputs.then(rustgis_data::provenance::Capture::start);
         let ReadAhead { name, op, owner, source, work, mut ready, room, reservation, .. } = self;
         owner.check()?;
@@ -423,6 +526,8 @@ impl ReadAhead {
             inputs: inputs.as_ref().map_or_else(Vec::new, rustgis_data::provenance::Capture::inputs),
             room,
             reservation,
+            #[cfg(not(target_arch = "wasm32"))]
+            export: None,
         })
     }
 }
@@ -520,14 +625,23 @@ pub(crate) fn prepare(s: &mut Session, op: Authorized<CommandOp>, owner: Continu
         .and_then(|_| s.named_table(spec, params))
         .and_then(|id| s.project.table(id).map(|t| (s.opened, id, t.instance_id())));
     // A layer edit's worker copies the rows taken here: they must still be the layer's when it
-    // starts, so the memory checked then is what it copies (#2431).
+    // starts, so the memory checked then is what it copies (#2431). A row-addressed table edit
+    // (delete, or Calculate Field with `rows`) takes the same identity only as a guard: it is
+    // refused if the table's row storage changed while it waited, a value edit included.
     let rows = match table {
-        Some((_, id, _)) if spec.id == "edit.delete" => s.project.table(id).map(|t| t.dataset.features.allocation_key()),
+        Some((_, id, _))
+            if spec.id == "edit.delete" || (spec.id == "edit.calculateField" && params.get("rows").is_some_and(|rows| !rows.is_null())) =>
+        {
+            s.project.table(id).map(|t| t.dataset.features.allocation_key())
+        }
         None if work.is_some() && spec.mutates && crate::edits_features(spec.id) && !super::surface::reads_in_place(s, spec.id, params) => {
             s.layer_id(params).ok().and_then(|id| s.map().layer(id)).map(|l| l.dataset.features.allocation_key())
         }
         _ => None,
     };
+    #[cfg(not(target_arch = "wasm32"))]
+    let model = (spec.id == "model.run" && params.get("graph").is_none_or(Value::is_null))
+        .then(|| super::workflows::resolved_project_model(s, params));
     Ok(ReadAhead {
         name,
         op,
@@ -542,6 +656,10 @@ pub(crate) fn prepare(s: &mut Session, op: Authorized<CommandOp>, owner: Continu
         room: None,
         reservation: None,
         rows,
+        #[cfg(not(target_arch = "wasm32"))]
+        model,
+        #[cfg(not(target_arch = "wasm32"))]
+        export: None,
     })
 }
 

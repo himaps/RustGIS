@@ -1049,7 +1049,9 @@ fn units_checked(layer: &rustgis_map::Layer, b: &Block, water: bool, env: &rustg
         }
         // In longitude/latitude, whatever system the layer holds its coordinates in; a polygon
         // that can't be given there makes no contact, as the map draws none of it.
-        let Some(lonlat) = ft.geometry().zip(to.as_ref()).and_then(|(g, to)| rustgis_data::Dataset::converted_to_lonlat(to, g)) else {
+        let geometry = ft.geometry();
+        let Some(lonlat) = geometry.as_deref().zip(to.as_ref()).and_then(|(g, to)| rustgis_data::Dataset::converted_to_lonlat(to, g))
+        else {
             continue;
         };
         let Geometry::Polygon(polys) = &*lonlat else { continue };
@@ -1292,7 +1294,7 @@ pub(crate) fn water_runs(map: &Map, b: &Block, ground: &Ground, res: f64, scale:
     if let Some(l) = named.filter(|l| l.raster.is_none()) {
         crate::approximations::bed_not_raster(&l.name);
     }
-    let bed = named.and_then(|l| Some((l.name.as_str(), l.raster.as_ref()?.data.as_ref()?)));
+    let bed = named.and_then(|l| Some((l.name.as_str(), l.raster.as_ref()?.preview_ok("drawing the water surface at map resolution")?)));
     let cut = layer_cut(layer, b, true, bed, env);
     // Styled at the view centre's drawing scale, as the water layer is drawn on the surface.
     let styler = layer.styler_with(env.at_scale(Some(scale)));
@@ -1349,12 +1351,8 @@ pub(crate) fn water_runs(map: &Map, b: &Block, ground: &Ground, res: f64, scale:
                 // Tested in longitude and latitude (Web Mercator keeps each axis in order, so an
                 // edge's box meets the box's the same), only those near it put in Web Mercator.
                 let (lo, hi) = (merc_to_lonlat(Coord::new(b.x0 - ramp, b.y0 - ramp)), merc_to_lonlat(Coord::new(b.x1 + ramp, b.y1 + ramp)));
-                let lonlat = layer
-                    .dataset
-                    .features
-                    .geometry(row)
-                    .zip(to.as_ref())
-                    .and_then(|(g, to)| rustgis_data::Dataset::converted_to_lonlat(to, g));
+                let geometry = layer.dataset.features.geometry(row);
+                let lonlat = geometry.as_deref().zip(to.as_ref()).and_then(|(g, to)| rustgis_data::Dataset::converted_to_lonlat(to, g));
                 let Some(Geometry::Polygon(polys)) = lonlat.as_deref() else { return Vec::new() };
                 polys
                     .get(k)
@@ -1962,7 +1960,7 @@ pub(crate) fn draw_walls(
                 // (A round block's corner contact is where its first stretch begins, near enough.)
                 let start = closed && (ca - c).abs() <= 1e-9 * (b.x1 - b.x0);
                 let inside = (cz - ca).abs() >= 1e-12 && ((ca - c) * (cz - c) <= 0.0 || start);
-                inside.then(|| ((c - ca) / (cz - ca), *ta, *tz, *fa, *fz))
+                inside.then_some(((c - ca) / (cz - ca), *ta, *tz, *fa, *fz))
             });
             if let Some((t, ta, tz, fa, fz)) = at {
                 let (top, ft) = (pt(lerp(ta, tz, t)), pt(lerp(fa, fz, t)));
@@ -2072,7 +2070,7 @@ pub(crate) fn draw_walls(
                 // Where the foot meets the base inside the stretch, it bends there: along the base
                 // on one side, rising from it on the other, not straight across over the rock.
                 let bend = ((over_a < 0.0) != (over_z < 0.0))
-                    .then(|| t0 + (t1 - t0) * over_a / (over_a - over_z))
+                    .then_some(t0 + (t1 - t0) * over_a / (over_a - over_z))
                     .and_then(&mut under)
                     .map(|(p, _)| p);
                 if at_base {
@@ -2958,8 +2956,8 @@ mod tests {
         assert!(rows.ptr_eq(&same), "the same rows");
         // The same places in rows of their own, read for the first time.
         let (own, afresh) = read(&|d| {
-            let first = d.features.row(0).and_then(|r| r.geometry().cloned());
-            d.features.set_geometry(0, first).expect("a row");
+            let first = d.features.row(0).and_then(|r| r.geometry().map(std::borrow::Cow::into_owned));
+            d.features.set_geometry(0, first, &mut rustgis_data::ZmDrops::default()).expect("a row");
         });
         assert!(!same.ptr_eq(&own), "rows of their own");
         assert_eq!(redefined, afresh, "where they are now");
@@ -2992,8 +2990,8 @@ mod tests {
         let deg = |x: f64, y: f64| rustgis_geom::merc_to_lonlat(Coord::new(x, y));
         let a = vec![deg(-5000.0, -5000.0), deg(-gap, -5000.0), deg(-gap, 5000.0), deg(-5000.0, 5000.0), deg(-5000.0, -5000.0)];
         let bb = vec![deg(gap, 0.0), deg(5000.0, 0.0), deg(5000.0, 5000.0), deg(gap, 5000.0), deg(gap, 0.0)];
-        l.dataset.features.set_geometry(0, Some(Geometry::Polygon(vec![vec![a]])));
-        l.dataset.features.set_geometry(1, Some(Geometry::Polygon(vec![vec![bb]])));
+        l.dataset.features.set_geometry(0, Some(Geometry::Polygon(vec![vec![a]])), &mut rustgis_data::ZmDrops::default());
+        l.dataset.features.set_geometry(1, Some(Geometry::Polygon(vec![vec![bb]])), &mut rustgis_data::ZmDrops::default());
         l.touch_geometry();
         let u = units(m.layer_by_name("geo").unwrap(), &b, false, &Default::default()).units;
         u.get(2).cloned().unwrap_or_default()

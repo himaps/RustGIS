@@ -98,7 +98,9 @@ pub(crate) fn wrap_lon(lon: f64) -> f64 {
 /// first one-band raster.
 fn elevation_layer(app: &RustGisApp) -> Option<String> {
     let map = app.session.map();
-    let one_band = |l: &&rustgis_engine::map::Layer| l.raster.as_ref().and_then(|r| r.data.as_ref()).is_some_and(|d| d.band_count() == 1);
+    let one_band = |l: &&rustgis_engine::map::Layer| {
+        l.raster.as_ref().and_then(|r| r.preview_ok("checking the band count for the menu")).is_some_and(|d| d.band_count() == 1)
+    };
     let active = app.session.active_layer.and_then(|id| map.layer(id)).filter(one_band);
     active.or_else(|| map.layers.iter().find(one_band)).map(|l| l.name.clone())
 }
@@ -123,11 +125,9 @@ fn nav_target(raw: Coord, wrapped: Coord, engineering: bool) -> Option<Coord> {
     }
 }
 
-/// Runs a menu action; a failure shows in the status bar (the menu closes either way).
+/// Runs a menu action; a failure is said once, with what it left (the menu closes either way).
 fn run(app: &mut RustGisApp, id: &str, params: serde_json::Value) {
-    if let Err(e) = app.run(id, params) {
-        app.session.notify(e, true);
-    }
+    let _ = app.run_said(id, params);
 }
 
 /// The menu for the place `c` that was right-clicked.
@@ -164,8 +164,9 @@ pub fn show(app: &mut RustGisApp, ui: &mut Ui, c: Coord) {
     ui.separator();
     if let Some((layer, row)) = app.map.menu_text {
         if menu_row(ui, "g_text", tl!("Edit Text…"), "", true).clicked() {
+            let mark = app.session.notice_mark();
             if let Err(e) = crate::graphicformat::edit(app, layer, row) {
-                app.session.notify(e, true);
+                app.command_failed("select.rows", &e, mark);
             }
             ui.close();
         }
@@ -207,11 +208,11 @@ pub fn show(app: &mut RustGisApp, ui: &mut Ui, c: Coord) {
 }
 
 /// A viewshed of `radius` metres from `c` on `dem`, reading the ground as the Workflows pane's
-/// Ground heights says (`bilinear`): the pane its progress shows in.
-fn viewshed_here(bilinear: bool, dem: &str, c: Coord, radius: f64, name: &str) -> serde_json::Value {
+/// Ground heights says (`nearest` when overridden, default `bilinear`): the pane its progress shows in.
+fn viewshed_here(nearest: bool, dem: &str, c: Coord, radius: f64, name: &str) -> serde_json::Value {
     let mut p = json!({"layer": dem, "lon": c.x, "lat": c.y, "radius": radius, "name": name});
-    if bilinear {
-        p["heights"] = json!("bilinear");
+    if nearest {
+        p["heights"] = json!("nearest");
     }
     p
 }
@@ -241,7 +242,7 @@ fn quick_analysis(app: &mut RustGisApp, ui: &mut Ui, c: Coord) {
         {
             let name = i18n::fmt("Viewshed {radius}", &[("radius", &radius)]);
             // In the background on the desktop, its progress and Cancel in the Workflows pane.
-            let p = viewshed_here(app.workflow.bilinear, dem, c, r, &name);
+            let p = viewshed_here(app.workflow.nearest_heights, dem, c, r, &name);
             crate::analysispane::run_elsewhere(app, "visibility", "analysis.viewshed", p);
             ui.close();
         }
@@ -269,14 +270,14 @@ fn quick_analysis(app: &mut RustGisApp, ui: &mut Ui, c: Coord) {
 mod tests {
     use super::*;
 
-    /// Viewshed N km Here reads the ground between cells when the Workflows pane, where its
-    /// progress shows, is set to.
+    /// Viewshed N km Here reads the ground as the Workflows pane, where its progress shows, is set
+    /// to: default bilinear (omitted), or nearest when chosen.
     #[test]
     fn a_viewshed_here_reads_the_ground_as_the_workflows_pane_says() {
         let c = Coord::new(8.5, 47.4);
-        let nearest = viewshed_here(false, "dem", c, 2000.0, "Viewshed 2 km");
-        assert_eq!(nearest, json!({"layer": "dem", "lon": 8.5, "lat": 47.4, "radius": 2000.0, "name": "Viewshed 2 km"}));
-        assert_eq!(viewshed_here(true, "dem", c, 2000.0, "Viewshed 2 km")["heights"], json!("bilinear"));
+        let bilinear = viewshed_here(false, "dem", c, 2000.0, "Viewshed 2 km");
+        assert_eq!(bilinear, json!({"layer": "dem", "lon": 8.5, "lat": 47.4, "radius": 2000.0, "name": "Viewshed 2 km"}));
+        assert_eq!(viewshed_here(true, "dem", c, 2000.0, "Viewshed 2 km")["heights"], json!("nearest"));
     }
 
     /// A place on a world copy reaches the commands within ±180 (they refuse it otherwise), and
@@ -289,7 +290,11 @@ mod tests {
         assert!(app.run("gp.bufferPoint", json!({"lon": c.x, "lat": c.y, "distance": 500.0, "units": "Meters"})).is_ok());
         let before = app.session.notices.len();
         run(&mut app, "map.goToXY", json!({"lon": 500.0, "lat": 0.0}));
-        assert!(app.session.notices.get(before..).is_some_and(|n| n.iter().any(|n| n.error)), "the error is shown");
+        // Said once, with what the dispatch kept of it (its toast names the command), not again
+        // as plain text.
+        let errors: Vec<_> = app.session.notices.get(before..).unwrap_or_default().iter().filter(|n| n.error).collect();
+        assert_eq!(errors.len(), 1, "{errors:?}");
+        assert!(errors[0].failed().is_some() && errors[0].command() == Some("map.goToXY"), "{errors:?}");
         // Engineering maps keep the raw click inside ±180°/±MAX_LAT and disable navigation past it.
         let past_lon = Coord::new(190.0, 10.0);
         assert_eq!(nav_target(past_lon, place(past_lon), false), Some(place(past_lon)));

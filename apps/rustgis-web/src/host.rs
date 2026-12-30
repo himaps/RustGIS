@@ -140,7 +140,7 @@ pub(crate) fn host_purpose(purpose: &str) -> (&str, Vec<String>) {
         let exts = exts.split(',').map(|e| e.trim().trim_start_matches('.').to_ascii_lowercase()).filter(|e| !e.is_empty());
         return ("toolfile", exts.collect());
     }
-    for kind in ["dxf", "text", "marker"] {
+    for kind in ["dxf", "text", "marker", "georefPoints"] {
         if purpose.strip_prefix(kind).is_some_and(|rest| rest.starts_with(':')) {
             return (kind, Vec::new());
         }
@@ -199,6 +199,12 @@ pub(crate) fn plan(raw: &[Raw], total: usize, purpose: &str, multiple: bool) -> 
             (Bytes::Bad, _) => error(with("{name}: bytes must be a Uint8Array or an ArrayBuffer, so it was left out")),
             (Bytes::Len(_), Some(_)) => error(with("{name}: the host page gave both bytes and a url, so it was left out")),
             (Bytes::Missing, None) => error(with("{name}: the host page gave neither bytes nor a url, so it was left out")),
+            // Host bytes must be copied into a File on the page. Local picker
+            // handles can instead be passed straight to the worker for streaming.
+            (Bytes::Len(n), None) if purpose == "toolfile" && *n > rustgis_engine::plugins::tools::MAX_FILE => {
+                let mb = (rustgis_engine::plugins::tools::MAX_FILE >> 20).to_string();
+                error(i18n::fmt("{name} is larger than {mb} MB", &[("name", &name), ("mb", &mb)]));
+            }
             (Bytes::Len(_), None) => usable.push(Item::File(index, name)),
             (Bytes::Missing, Some(address)) => {
                 if !matches!(purpose, "data" | "project") {
@@ -354,7 +360,7 @@ mod tests {
         let project = plan(&raw[2..], 1, "project", false);
         assert_eq!(project.urls, [HostCommand::OpenProject { url: "https://example.org/p.rgis".into() }]);
 
-        for purpose in ["script", "shortcuts"] {
+        for purpose in ["script", "shortcuts", "georefPoints"] {
             let refused = plan(&raw, raw.len(), purpose, true);
             assert_eq!(refused.files, [(0, "a.geojson".to_string())], "{purpose}");
             assert!(refused.urls.is_empty(), "{purpose}");
@@ -414,6 +420,17 @@ mod tests {
         let p = plan(&[url("a.tif", "  ")], 1, "data", true);
         assert!(p.urls.is_empty());
         assert_eq!(texts(&p), ["a.tif: the host page's url is empty, too long or not text, so it was left out"]);
+    }
+
+    #[test]
+    fn host_tool_bytes_are_bounded_before_copying_to_a_file() {
+        let limit = rustgis_engine::plugins::tools::MAX_FILE;
+        for n in [limit, limit + 1] {
+            let input = Raw { bytes: Bytes::Len(n), ..bytes("streets.osm.pbf") };
+            let result = plan(&[input], 1, "toolfile", false);
+            assert_eq!(result.files.len(), usize::from(n == limit));
+            assert_eq!(result.notes.len(), usize::from(n > limit));
+        }
     }
 
     #[test]
@@ -524,6 +541,7 @@ mod tests {
     fn purposes_reach_the_host_in_the_apps_own_words() {
         assert_eq!(host_purpose("dxf:7"), ("dxf", vec![]));
         assert_eq!(host_purpose("text:3"), ("text", vec![]));
+        assert_eq!(host_purpose("georefPoints:3"), ("georefPoints", vec![]));
         assert_eq!(host_purpose("marker:9"), ("marker", vec![]));
         assert_eq!(host_purpose("toolfile:tif,.TIFF,"), ("toolfile", vec!["tif".to_string(), "tiff".to_string()]));
         assert_eq!(host_purpose("toolfile:"), ("toolfile", vec![]));
@@ -549,6 +567,7 @@ mod tests {
         for (purpose, list) in [
             ("shortcuts", &["json", "rgisshortcuts"][..]),
             ("script", &["txt"]),
+            ("georefPoints:3", &["points", "json", "jsonld", "csv", "txt"]),
             ("shapefile", &["shp", "dbf", "shx", "prj", "cpg", "cst", "zip"]),
             ("qgisProject", &["qgs", "qgz"]),
             ("ramp", &["rgisramp", "xml", "qml", "txt", "clr", "cpt"]),

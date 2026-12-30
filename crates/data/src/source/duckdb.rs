@@ -316,6 +316,13 @@ pub fn ambient_password(kind: &str) -> Option<String> {
     ambient_password_in(kind, |name| std::env::var(name).ok())
 }
 
+/// The password a MySQL or SQL Server connection to `address` signs in with: the one `given` for
+/// this add, else the one remembered for the address this session, else, when `ask` (the user is
+/// adding the database), the client's own ([`ambient_password`]).
+pub(super) fn password_for(kind: &str, address: &str, ask: bool, given: Option<&str>) -> Option<String> {
+    given.map(str::to_string).or_else(|| remembered_password(address)).or_else(|| if ask { ambient_password(kind) } else { None })
+}
+
 fn ambient_password_in(kind: &str, get: impl Fn(&str) -> Option<String>) -> Option<String> {
     let variable = match kind {
         "postgres" => "PGPASSWORD",
@@ -896,6 +903,159 @@ pub struct Preview {
     pub more: bool,
 }
 
+/// Advances past SQL whitespace, `--` line comments and `/* ... */` block comments (nested as in
+/// DuckDB).
+fn skip_sql_space_and_comments(mut rest: &str) -> &str {
+    loop {
+        rest = rest.trim_start();
+        if let Some(after) = rest.strip_prefix("--") {
+            rest = after.find(['\r', '\n']).and_then(|i| after.get(i + 1..)).unwrap_or("");
+        } else if let Some(mut after) = rest.strip_prefix("/*") {
+            let mut depth = 1usize;
+            while depth > 0 {
+                let open = after.find("/*");
+                let close = after.find("*/");
+                match (open, close) {
+                    (Some(o), Some(c)) if o < c => {
+                        depth += 1;
+                        after = after.get(o + 2..).unwrap_or("");
+                    }
+                    (_, Some(c)) => {
+                        depth -= 1;
+                        after = after.get(c + 2..).unwrap_or("");
+                    }
+                    _ => return "",
+                }
+            }
+            rest = after;
+        } else {
+            return rest;
+        }
+    }
+}
+
+/// Reads a SQL quoted literal or identifier (`quote` doubled inside) from the start of `rest`,
+/// returning its unescaped text and the remaining SQL, or `None` if unclosed.
+fn take_sql_quoted(rest: &str, quote: char) -> Option<(String, &str)> {
+    let mut after = rest.strip_prefix(quote)?;
+    let mut out = String::new();
+    while let Some(at) = after.find(quote) {
+        out.push_str(after.get(..at).unwrap_or_default());
+        after = after.get(at + quote.len_utf8()..).unwrap_or("");
+        if let Some(escaped) = after.strip_prefix(quote) {
+            out.push(quote);
+            after = escaped;
+        } else {
+            return Some((out, after));
+        }
+    }
+    None
+}
+
+/// Skips a SQL escape string (`E'...'`, honoring both `\` and `''` escapes) starting at its
+/// opening `'`, returning the remaining SQL or `None` if unclosed.
+fn skip_sql_escape_string(rest: &str) -> Option<&str> {
+    let after = rest.strip_prefix('\'')?;
+    let mut chars = after.char_indices();
+    while let Some((i, c)) = chars.next() {
+        if c == '\\' {
+            chars.next();
+        } else if c == '\'' {
+            let next = after.get(i + 1..).unwrap_or("");
+            if next.starts_with('\'') {
+                chars.next();
+            } else {
+                return Some(next);
+            }
+        }
+    }
+    None
+}
+
+/// Checks whether `rest` starts with a DuckDB/PostgreSQL dollar-quote delimiter (`$$` or `$tag$`).
+/// Returns `None` if not a dollar-quote opener, `Some(Some(next))` after the closing delimiter, or
+/// `Some(None)` if unclosed.
+fn skip_sql_dollar_quoted(rest: &str) -> Option<Option<&str>> {
+    let after = rest.strip_prefix('$')?;
+    let end_tag = after.find('$')?;
+    let tag = after.get(..end_tag)?;
+    if let Some(first) = tag.chars().next()
+        && (!(first.is_alphabetic() || first == '_') || !tag.chars().all(|c| c.is_alphanumeric() || c == '_'))
+    {
+        return None;
+    }
+    let delim = rest.get(..end_tag + 2)?;
+    let body = rest.get(end_tag + 2..)?;
+    Some(body.find(delim).and_then(|i| body.get(i + delim.len()..)))
+}
+
+fn is_kml_or_kmz_path(path: &str) -> bool {
+    // An address's query and fragment aren't its name; a local file's `?` and `#` are.
+    let path = if path.contains("://") { path.split(['?', '#']).next().unwrap_or(path) } else { path };
+    let lower = path.to_ascii_lowercase();
+    lower.ends_with(".kml") || lower.ends_with(".kmz")
+}
+
+/// Whether `sql` reads a KML or KMZ file with `ST_Read`, named as a text literal. The GDAL built
+/// into DuckDB's spatial extension may give only such a file's name and description, without
+/// saying that its ExtendedData fields were left out (#5517).
+pub fn reads_kml(sql: &str) -> bool {
+    let part_of_a_name = |c: char| c.is_alphanumeric() || c == '_';
+    let mut rest = sql;
+    loop {
+        rest = skip_sql_space_and_comments(rest);
+        let Some(first) = rest.chars().next() else {
+            return false;
+        };
+        if first == '\'' {
+            let Some((_, next)) = take_sql_quoted(rest, '\'') else {
+                return false;
+            };
+            rest = next;
+            continue;
+        }
+        if first == '$'
+            && let Some(after_dollar) = skip_sql_dollar_quoted(rest)
+        {
+            let Some(next) = after_dollar else {
+                return false;
+            };
+            rest = next;
+            continue;
+        }
+        let is_st_read = if first == '"' {
+            let Some((ident, next)) = take_sql_quoted(rest, '"') else {
+                return false;
+            };
+            rest = next;
+            ident.eq_ignore_ascii_case("st_read")
+        } else if part_of_a_name(first) {
+            let end = rest.find(|c: char| !part_of_a_name(c)).unwrap_or(rest.len());
+            let word = rest.get(..end).unwrap_or("");
+            rest = rest.get(end..).unwrap_or("");
+            if word.eq_ignore_ascii_case("e") && rest.starts_with('\'') {
+                let Some(next) = skip_sql_escape_string(rest) else {
+                    return false;
+                };
+                rest = next;
+                continue;
+            }
+            word.eq_ignore_ascii_case("st_read")
+        } else {
+            rest = rest.get(first.len_utf8()..).unwrap_or("");
+            false
+        };
+        if is_st_read
+            && let Some(after_open) = skip_sql_space_and_comments(rest).strip_prefix('(')
+            && let Some((path, after_path)) = take_sql_quoted(skip_sql_space_and_comments(after_open), '\'')
+            && matches!(skip_sql_space_and_comments(after_path).chars().next(), Some(',' | ')'))
+            && is_kml_or_kmz_path(&path)
+        {
+            return true;
+        }
+    }
+}
+
 /// Checks a query before it runs: one statement, not empty, not too long.
 fn checked(sql: &str) -> Result<&str> {
     let sql = sql.trim().trim_end_matches(';').trim_end();
@@ -1176,27 +1336,40 @@ pub fn tables(database: &Path) -> Result<Vec<Table>> {
 
 /// The tables (and views) of a database, file or connection, that have a geometry column.
 pub fn tables_of(database: &Database) -> Result<Vec<Table>> {
+    Ok(tables_and_others(database)?.0)
+}
+
+/// As [`tables_of`], with how many of the database's tables (and views) have no geometry column;
+/// 0 when none has one.
+pub fn tables_and_others(database: &Database) -> Result<(Vec<Table>, usize)> {
     let dir = cache_dir().ok_or_else(|| DataError::Format("no cache folder for DuckDB results".into()))?;
     tables_in(&dir, database)
 }
 
-fn tables_in(dir: &Path, database: &Database) -> Result<Vec<Table>> {
+fn tables_in(dir: &Path, database: &Database) -> Result<(Vec<Table>, usize)> {
     if !available() {
         return Err(missing());
     }
     std::fs::create_dir_all(dir)?;
     let select = format!(
-        "SELECT DISTINCT schema_name, table_name FROM duckdb_columns() WHERE database_name = 'src' AND starts_with(data_type, 'GEOMETRY') ORDER BY ALL LIMIT {LIST_LIMIT}"
+        "WITH t AS (SELECT schema_name, table_name, bool_or(starts_with(data_type, 'GEOMETRY')) AS spatial FROM duckdb_columns() \
+         WHERE database_name = 'src' GROUP BY schema_name, table_name) \
+         SELECT schema_name, table_name, (SELECT count(*) FROM t WHERE NOT spatial) AS others FROM t WHERE spatial ORDER BY ALL LIMIT {LIST_LIMIT}"
     );
     let rows = fetch(dir, &prelude(dir, Some(database), true)?, Some(database), &select, LIST_TIMEOUT)?;
-    Ok(rows
+    let others = match rows.get(0) {
+        Some(r) => r.get("others").and_then(|n| n.as_u64()).ok_or_else(|| DataError::Format("DuckDB gave no count of tables".into()))?,
+        None => 0,
+    };
+    let tables = rows
         .as_array()
         .into_iter()
         .flatten()
         .filter_map(|r| {
             Some(Table { schema: r.get("schema_name")?.as_str()?.to_string(), name: r.get("table_name")?.as_str()?.to_string() })
         })
-        .collect())
+        .collect();
+    Ok((tables, others as usize))
 }
 
 /// The table of a database named `name` (`table` or `schema.table`, any case).
@@ -1348,6 +1521,43 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_kml_read_with_st_read_is_recognised() {
+        for sql in [
+            "SELECT * FROM ST_Read('big.kml')",
+            "select * from st_read ( 'C:/data/It''s here.KMZ', layer='a')",
+            "SELECT * FROM ST_Read('survey#1.kml')",
+            "SELECT * FROM ST_Read('/vsizip/survey#1.kmz/doc.kml')",
+            "SELECT * FROM ST_Read('https://example.org/a.kml?v=2#layer')",
+            "SELECT * FROM ST_Read(/* source */ 'big.kml')",
+            "SELECT * FROM ST_Read /* fn */ (/* arg */ 'big.kmz')",
+            "SELECT * -- source\rFROM ST_Read('big.kml')",
+            "SELECT E'It\\'s' AS note, * FROM ST_Read('big.kml')",
+            "SELECT $$It's$$ AS note, * FROM ST_Read('big.kml')",
+            "SELECT $tag$It's$tag$ AS note, * FROM ST_Read('big.kml')",
+            "SELECT * FROM ST_Read('a.shp') UNION ALL SELECT * FROM ST_Read('b.kml')",
+        ] {
+            assert!(reads_kml(sql), "{sql}");
+        }
+        for sql in [
+            "SELECT * FROM ST_Read('big.gpkg')",
+            "SELECT * FROM ST_Read('big.kml.geojson')",
+            "SELECT * FROM ST_Read('a.kml' || '.gpkg')",
+            "SELECT * FROM ST_Read_Meta('big.kml')",
+            "SELECT * FROM my_st_read('big.kml')",
+            "SELECT 'big.kml' AS geom",
+            "SELECT 'ST_Read(''big.kml'')' AS note, ST_Point(1, 2) AS geom",
+            "SELECT E'ST_Read(\\'big.kml\\')' AS note, ST_Point(1, 2) AS geom",
+            "SELECT $$ST_Read('big.kml')$$ AS note, ST_Point(1, 2) AS geom",
+            "SELECT ST_Point(1, 2) AS geom /* ST_Read('big.kml') */",
+            "SELECT ST_Point(1, 2) AS geom /* outer /* inner */ ST_Read('big.kml') */",
+            "SELECT ST_Point(1, 2) AS geom -- ST_Read('big.kml')",
+            "SELECT * FROM ST_Read('big.kml",
+        ] {
+            assert!(!reads_kml(sql), "{sql}");
+        }
+    }
+
+    #[test]
     fn a_project_reads_own_passwords_reach_the_threads_it_starts() {
         // A cache of the test's own, so another test that clears the session's can't clear it.
         let _own = PasswordScope(Some(Default::default())).enter();
@@ -1457,6 +1667,18 @@ mod tests {
         assert!(missing_text("").contains("install it"));
         let phone = missing_text("a phone");
         assert!(phone.contains("a phone can't run") && !phone.contains("install"), "{phone}");
+    }
+
+    /// The password typed for an add serves it, whatever is remembered for the address, and isn't
+    /// remembered by that.
+    #[test]
+    fn the_password_given_for_an_add_is_the_one_used() {
+        let address = "mysql://me@password-for.test:3306/gis";
+        assert_eq!(password_for("mysql", address, false, Some("typed")).as_deref(), Some("typed"));
+        assert_eq!(password_for("mysql", address, false, None), None);
+        remember_password(address, "remembered");
+        assert_eq!(password_for("mysql", address, true, Some("typed")).as_deref(), Some("typed"));
+        assert_eq!(password_for("mysql", address, true, None).as_deref(), Some("remembered"));
     }
 
     /// Each kind reads only its own client's variable, and an empty one is none (a fake
@@ -1908,8 +2130,9 @@ mod tests {
             .status()
             .unwrap();
         assert!(st.success());
-        let tables = tables_in(&cache, &Database::File(db.clone())).unwrap();
+        let (tables, others) = tables_in(&cache, &Database::File(db.clone())).unwrap();
         assert_eq!(tables.iter().map(Table::label).collect::<Vec<_>>(), vec!["leak", "pts", "s2.polys"]);
+        assert_eq!(others, 1);
         // A view reaching outside the database is refused: tables are read confined to the cache.
         assert!(convert_table_in(&cache, &db, &tables[0], None).is_err());
         let tables = &tables[1..];

@@ -17,7 +17,7 @@ fn c(x: f64, y: f64) -> Coord {
 fn fixture(g: Geometry) -> (Session, u32) {
     let mut s = Session::new(Project::new("Source vertex snapping"));
     let mut data = Dataset::new("Paths", g.kind(), vec![]);
-    data.features = vec![Feature { id: 1, geometry: Some(g), attrs: vec![] }].into();
+    data.features = vec![Feature::new(1, Some(g), vec![])].into();
     let id = s.map_mut().add_dataset(data);
     s.map_mut().camera.res = 1.0;
     s.map_mut().editing.snapping =
@@ -152,7 +152,7 @@ fn legacy_policy_and_invalid_addresses_are_preserved() {
 fn source_row_order_and_visibility_still_choose_the_first_tie() {
     let (mut s, id) = fixture(Geometry::Line(vec![vec![c(100., 100.), c(-1., 0.)]]));
     let layer = s.map_mut().layer_mut(id).unwrap();
-    layer.dataset.features.push_row(Feature { id: 2, geometry: Some(Geometry::Line(vec![vec![c(200., 100.), c(1., 0.)]])), attrs: vec![] });
+    layer.dataset.features.push_row(Feature::new(2, Some(Geometry::Line(vec![vec![c(200., 100.), c(1., 0.)]])), vec![]));
     s.map_mut().editing.snapping.vertex = true;
     s.map_mut().editing.snapping.edge = false;
     hit(snap_vertex_except(&mut s, c(0., 0.), Some((id, 1, VertexId::new(0, 0, 0)))), c(-1., 0.), "vertex");
@@ -195,8 +195,11 @@ fn projection_cuts_do_not_supply_source_addresses_or_bridge_the_world() {
     hit(snap_vertex_except(&mut s, Coord::new(-110., 20.), node), Coord::new(-110., 20.), "vertex");
     assert!(snap_vertex_except(&mut s, Coord::new(-100., 20.), node).is_none());
     assert!(snap_vertex_except(&mut s, Coord::new(90., -20.), node).is_none());
-    let Geometry::Line(parts) = s.map().layer(id).unwrap().projected_cache().get(0).unwrap() else { panic!("line") };
-    assert!(parts.len() > 2, "the fixture must actually split at the world edge");
+    {
+        let cached = s.map().layer(id).unwrap().projected_cache().get(0).unwrap();
+        let Geometry::Line(parts) = &*cached else { panic!("line") };
+        assert!(parts.len() > 2, "the fixture must actually split at the world edge");
+    }
     s.map_mut().editing.snapping.vertex = false;
     s.map_mut().editing.snapping.edge = true;
     assert!(snap_vertex_except(&mut s, Coord::new(-90., -20.), node).is_none());

@@ -534,6 +534,66 @@ mod tests {
         assert_eq!(take_keys(h.state(), Some(Pane::Layout), &mut window_keys, |_| true).first().map(|k| k.pane), Some(Pane::Layout));
     }
 
+    /// The dialogs with no box to type in open with their button focused, so Backspace and Delete
+    /// aren't the layer list's behind them (#6053). Enter runs the dialog, and a refused run
+    /// leaves the button the focus.
+    #[test]
+    fn export_features_takes_the_keys_from_the_layer_list() {
+        let mut app = RustGisApp::with_sample();
+        app.session.project.add_table(rustgis_data::Dataset::new("T", rustgis_data::GeometryType::None, vec![]));
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("t.gpkg");
+        app.run("share.exportLayer", json!({"layer": "Lakes", "path": path})).unwrap();
+        app.run("gpkg.addLayer", json!({"path": path})).unwrap();
+        let mut h = window(app);
+        let before = layer_names(&h);
+        let dialogs = [
+            ("ui.exportLayer", json!({})),
+            ("ui.exportTable", json!({})),
+            ("ui.dialog", json!({"name": "gpkgSave"})),
+            ("ui.dialog", json!({"name": "gpkgDiscard"})),
+        ];
+        for (dialog, params) in dialogs {
+            for delete in [Key::Delete, Key::Backspace] {
+                h.get_by_label("Cities").click();
+                h.run_steps(2);
+                assert_eq!(pane(h.state()), Pane::Layers);
+                h.state_mut().run(dialog, params.clone()).unwrap();
+                h.run_steps(3);
+                assert!(h.state().dialogs.open.is_some(), "{dialog} {params}");
+                key(&mut h, delete);
+                assert_eq!(layer_names(&h), before, "{dialog} {params}, {delete:?}");
+                key(&mut h, Key::Escape);
+                assert_eq!(h.state().dialogs.open, None, "{dialog} {params}: Escape still cancels");
+            }
+        }
+        // Export Features refused, its layer gone: Enter pressed the button, which keeps the focus.
+        h.get_by_label("Cities").click();
+        h.run_steps(2);
+        h.state_mut().run("ui.exportLayer", json!({})).unwrap();
+        h.run_steps(3);
+        h.state_mut().run("layer.remove", json!({"layer": "Cities"})).unwrap();
+        h.run_steps(2);
+        let left = layer_names(&h);
+        key(&mut h, Key::Enter);
+        assert!(h.state().dialogs.error.is_some(), "Enter ran the export");
+        key(&mut h, Key::Delete);
+        assert_eq!((h.state().dialogs.open, layer_names(&h)), (Some("exportLayer"), left));
+        // Into a table of an existing GeoPackage there is a box: a refused export leaves it the
+        // focus, to correct the name in.
+        h.state_mut().dialogs.mode = "gpkg";
+        h.state_mut().dialogs.gpkg_mode = "addTable";
+        h.run_steps(3);
+        h.get_by_role_and_label(egui::accesskit::Role::TextInput, "Table").click();
+        h.run_steps(2);
+        key(&mut h, Key::Enter);
+        assert!(h.state().dialogs.error.is_some());
+        let typed = h.state().dialogs.text.clone();
+        h.event(Event::Text("x".into()));
+        h.run_steps(2);
+        assert_ne!(h.state().dialogs.text, typed, "typing goes on in the table name");
+    }
+
     /// Features selected, then a layer clicked in the list: Delete (and Backspace) removes that
     /// layer in one Undo step and leaves the features. Once the map is scrolled, Delete is for the
     /// features again (#2945).
@@ -711,6 +771,101 @@ mod tests {
         press(&mut h, view.left_top() + vec2(12.0, 12.0));
         assert_eq!(pane(h.state()), Pane::View);
         assert_eq!(f2(&mut h), (Some("renameLayer"), "Rivers".to_string()), "on the map");
+    }
+
+    /// However Rename Layer is opened, the keys after it are its box's: Backspace clears the name,
+    /// not the layer picked in the layer list, and typing and Enter rename the layer (#5374).
+    #[test]
+    fn typing_after_opening_rename_is_the_boxs() {
+        let mut h = window(RustGisApp::with_sample());
+        let id = h.state().session.map().layer_by_name("Cities").unwrap().id;
+        // The layer's row: a table's window has its name too.
+        let row = |h: &Window| {
+            let list = rect(h, Pane::Layers);
+            h.get_all_by_label("Cities").map(|n| n.rect().center()).find(|at| list.contains(*at)).unwrap()
+        };
+        for way in ["F2", "menu", "Command Search", "menu, the table in its own window"] {
+            if way == "menu, the table in its own window" {
+                // Drawn after the dialogs, in this window, as in the browser.
+                h.state_mut().session.table_layer = Some(id);
+                h.state_mut().run("ui.table.window", json!({"detached": true})).unwrap();
+                h.run_steps(4);
+            }
+            let at = row(&h);
+            press(&mut h, at);
+            assert_eq!(pane(h.state()), Pane::Layers, "{way}");
+            match way {
+                "F2" => key(&mut h, Key::F2),
+                "Command Search" => {
+                    h.state_mut().ui.command_search = Some("layer.rename".into());
+                    h.run_steps(3);
+                    key(&mut h, Key::Enter);
+                }
+                _ => {
+                    for pressed in [true, false] {
+                        h.event(Event::PointerButton { pos: at, button: PointerButton::Secondary, pressed, modifiers: Modifiers::NONE });
+                    }
+                    h.run_steps(3);
+                    let rename = h.get_by_label("Rename…").rect().center();
+                    press(&mut h, rename);
+                }
+            }
+            assert_eq!(h.state().dialogs.open, Some("renameLayer"), "{way}");
+            assert_eq!(h.state().dialogs.text, "Cities", "{way}");
+            key(&mut h, Key::Backspace);
+            assert!(h.state().session.map().layer(id).is_some(), "{way}: Backspace removed the layer behind the dialog");
+            assert_eq!(h.state().dialogs.text, "", "{way}: Backspace clears the name");
+            h.event(Event::Text("Towns".into()));
+            h.run_steps(2);
+            key(&mut h, Key::Enter);
+            assert_eq!(h.state().dialogs.open, None, "{way}");
+            assert_eq!(h.state().session.map().layer(id).unwrap().name, "Towns", "{way}");
+            h.state_mut().run("layer.rename", json!({"layer": id, "name": "Cities"})).unwrap();
+            h.run_steps(2);
+        }
+    }
+
+    /// After a name is refused the keys are still the Rename box's: Backspace doesn't remove the layer
+    /// picked in the layer list (#5374).
+    #[test]
+    fn typing_after_a_refused_rename_is_the_boxs() {
+        for button in [false, true] {
+            let mut h = window(RustGisApp::with_sample());
+            let id = h.state().session.map().layer_by_name("Cities").unwrap().id;
+            if button {
+                // The table in its own window is drawn after the dialogs, in this window, as in the browser.
+                h.state_mut().session.table_layer = Some(id);
+                h.state_mut().run("ui.table.window", json!({"detached": true})).unwrap();
+                h.run_steps(4);
+            }
+            let list = rect(&h, Pane::Layers);
+            let at = h.get_all_by_label("Cities").map(|n| n.rect().center()).find(|at| list.contains(*at)).unwrap();
+            press(&mut h, at);
+            key(&mut h, Key::F2);
+            key(&mut h, Key::Backspace);
+            if button {
+                let rename = h.get_by_role_and_label(egui::accesskit::Role::Button, "Rename").rect().center();
+                press(&mut h, rename);
+            } else {
+                // Backspace in the very next frame.
+                for k in [Key::Enter, Key::Backspace] {
+                    let down = Event::Key { key: k, physical_key: None, pressed: true, repeat: false, modifiers: Modifiers::NONE };
+                    h.input_mut().events.push(down);
+                    h.step();
+                }
+                h.key_up(Key::Enter);
+                h.key_up(Key::Backspace);
+                h.run_steps(2);
+            }
+            assert_eq!(h.state().dialogs.open, Some("renameLayer"), "button {button}: an empty name is refused");
+            key(&mut h, Key::Backspace);
+            assert!(h.state().session.map().layer(id).is_some(), "button {button}: Backspace removed the layer behind the dialog");
+            h.event(Event::Text("Towns".into()));
+            h.run_steps(2);
+            key(&mut h, Key::Enter);
+            assert_eq!(h.state().dialogs.open, None, "button {button}");
+            assert_eq!(h.state().session.map().layer(id).unwrap().name, "Towns", "button {button}");
+        }
     }
 
     /// First-person keys belong to the map: W held walks it only when the map is the pane in use,

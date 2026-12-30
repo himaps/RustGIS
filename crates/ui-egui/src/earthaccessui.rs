@@ -9,6 +9,8 @@ use rustgis_engine::render::rustgis_tiles::earthdata::{self, Collection, Granule
 use rustgis_engine::render::rustgis_tiles::{address::Reach, cache};
 use serde_json::{Value, json};
 
+use crate::portalsui::AskedIn;
+use crate::stacui::Footprints;
 use crate::{RustGisApp, Slot};
 
 /// An answer, with the reach it was read at.
@@ -57,7 +59,7 @@ pub struct State {
     page: usize,
     more: bool,
     /// The footprints layer drawn for the granules listed.
-    footprints: Option<u32>,
+    footprints: Option<Footprints>,
     /// GeoTIFFs added (their addresses), so Add says Added.
     added: Vec<String>,
     /// A token being typed.
@@ -70,7 +72,7 @@ pub struct State {
     was_remembered: bool,
     /// Preview pictures, by address.
     thumbs: std::collections::HashMap<String, Thumb>,
-    waiting: Option<(Asked, Answer)>,
+    waiting: Option<(Asked, AskedIn, Answer)>,
     pub error: Option<String>,
     pub info: Option<String>,
 }
@@ -139,12 +141,20 @@ fn poll_thumbs(app: &mut RustGisApp, ctx: &egui::Context) {
 /// Lands the answers.
 pub fn poll(app: &mut RustGisApp, ctx: &egui::Context) {
     poll_thumbs(app, ctx);
-    let Some((_, slot)) = &app.ui.earthaccess.waiting else { return };
+    let Some((_, _, slot)) = &app.ui.earthaccess.waiting else { return };
     let Some(r) = slot.lock().unwrap_or_else(|e| e.into_inner()).take() else {
         ctx.request_repaint_after(std::time::Duration::from_millis(100));
         return;
     };
-    let Some((asked, _)) = app.ui.earthaccess.waiting.take() else { return };
+    let Some((asked, asked_on, _)) = app.ui.earthaccess.waiting.take() else { return };
+    // Granules are searched where their map is, and drawn on it: never on another one.
+    // A failed search still says why.
+    if matches!(asked, Asked::Granules { .. }) && r.is_ok() && (asked_on.project_replaced(app) || asked_on.other_map(app)) {
+        let left = tl!("The project or map changed while the granules were searched for: nothing was listed or drawn. Search again.");
+        app.ui.earthaccess.error = Some(left.to_string());
+        app.session.notify(left, true);
+        return;
+    }
     let reach = r.as_ref().map_or(Reach::Public, |(_, reach)| *reach);
     let r = r.map(|(bytes, _)| bytes);
     let done = match asked {
@@ -188,10 +198,8 @@ pub fn poll(app: &mut RustGisApp, ctx: &egui::Context) {
 
 /// Draws the granules listed as one footprints layer, replacing the one drawn before.
 fn draw_footprints(app: &mut RustGisApp) -> Result<(), String> {
-    if let Some(id) = app.ui.earthaccess.footprints.take()
-        && app.session.map().layer(id).is_some()
-    {
-        app.run("layer.remove", json!({"layer": id}))?;
+    if let Some(old) = app.ui.earthaccess.footprints.take() {
+        old.remove(app)?;
     }
     let st = &app.ui.earthaccess;
     let fc = earthdata::footprints_geojson(&st.granules);
@@ -200,16 +208,14 @@ fn draw_footprints(app: &mut RustGisApp) -> Result<(), String> {
     }
     let name = st.collection.as_ref().map(|c| format!("{} footprints", c.short_name)).unwrap_or_else(|| "Earthdata footprints".into());
     let v = app.run("stac.addFootprints", json!({"footprints": fc, "name": name}))?;
-    app.ui.earthaccess.footprints = v["layer"].as_u64().and_then(|id| u32::try_from(id).ok());
+    app.ui.earthaccess.footprints = Footprints::drawn(app, &v);
     Ok(())
 }
 
 /// Takes the footprints layer drawn off the map, with the granules it showed.
 fn clear_granules(app: &mut RustGisApp) {
-    if let Some(id) = app.ui.earthaccess.footprints.take()
-        && app.session.map().layer(id).is_some()
-    {
-        let _ = app.run("layer.remove", json!({"layer": id}));
+    if let Some(old) = app.ui.earthaccess.footprints.take() {
+        let _ = old.remove(app);
     }
     let st = &mut app.ui.earthaccess;
     st.granules.clear();
@@ -231,7 +237,8 @@ fn search_collections(app: &mut RustGisApp, more: bool) {
         &json!({"keyword": st.keyword, "cloudHosted": st.cloud, "limit": 20, "page": page}),
     ) {
         Ok(url) => {
-            st.waiting = Some((Asked::Collections { more, page }, fetch(&url)));
+            let on = AskedIn::now(app);
+            app.ui.earthaccess.waiting = Some((Asked::Collections { more, page }, on, fetch(&url)));
         }
         Err(e) => st.error = Some(e),
     }
@@ -244,9 +251,10 @@ fn search_granules(app: &mut RustGisApp, more: bool) {
     let p = json!({"collection": c.id, "start": st.start, "end": st.end, "limit": PAGE, "page": page});
     match rustgis_engine::cmd::earthdata::granules_query(&app.session, &p) {
         Ok(url) => {
+            let on = AskedIn::now(app);
             let st = &mut app.ui.earthaccess;
             st.error = None;
-            st.waiting = Some((Asked::Granules { more, page }, fetch(&url)));
+            st.waiting = Some((Asked::Granules { more, page }, on, fetch(&url)));
         }
         Err(e) => app.ui.earthaccess.error = Some(e),
     }
@@ -394,7 +402,8 @@ pub fn pane(app: &mut RustGisApp, ui: &mut egui::Ui) {
     if let Some(short) = preset {
         app.ui.earthaccess.error = None;
         let url = earthdata::collections_url("", Some(&short), false, 50, 1);
-        app.ui.earthaccess.waiting = Some((Asked::Preset(short), fetch(&url)));
+        let on = AskedIn::now(app);
+        app.ui.earthaccess.waiting = Some((Asked::Preset(short), on, fetch(&url)));
     }
     if go || more_sets {
         search_collections(app, more_sets);
@@ -685,6 +694,24 @@ fn granules(app: &mut RustGisApp, ui: &mut egui::Ui, t: &crate::theme::Tokens, w
 mod tests {
     use super::*;
 
+    #[test]
+    fn a_search_draws_over_its_own_footprints_only() {
+        let granule = || Granule {
+            geometry: Some(json!({"type": "Polygon", "coordinates": [[[0, 0], [1, 0], [1, 1], [0, 1], [0, 0]]]})),
+            ..Granule::default()
+        };
+        crate::stacui::tests::draws_over_its_own_footprints_only("Earthdata footprints", |app| {
+            app.ui.earthaccess.granules = vec![granule()];
+            draw_footprints(app).unwrap();
+        });
+        // Choosing another dataset takes them off too.
+        crate::stacui::tests::draws_over_its_own_footprints_only("Earthdata footprints", |app| {
+            clear_granules(app);
+            app.ui.earthaccess.granules = vec![granule()];
+            draw_footprints(app).unwrap();
+        });
+    }
+
     /// The first frame reads the remembered token, only where there is a credential store.
     #[test]
     #[cfg(not(target_arch = "wasm32"))]
@@ -757,6 +784,33 @@ mod tests {
                 asked.iter().any(|(u, c)| u.starts_with(&tif) && *c == observed),
                 "the GeoTIFF, its answer read {observed:?}: {asked:?}"
             );
+        }
+    }
+
+    /// Granules that answer after another project or map came into view are not drawn on it
+    /// (#6053); those of the map they were searched on are.
+    #[test]
+    fn late_granules_are_not_drawn_on_another_map() {
+        let answer = json!({"feed":{"entry":[{"id":"G1","title":"Scene","boxes":["0 0 1 1"]}]}}).to_string();
+        for change in [None, Some("project"), Some("map")] {
+            let mut app = RustGisApp::with_sample();
+            let slot: Answer = Slot::default();
+            *slot.lock().unwrap() = Some(Ok((answer.clone().into_bytes(), Reach::Public)));
+            app.ui.earthaccess.waiting = Some((Asked::Granules { more: false, page: 1 }, AskedIn::now(&app), slot));
+            match change {
+                // Another project, with the same map in view: only its generation differs.
+                Some("project") => app.session.opened += 1,
+                Some(_) => {
+                    app.run("map.new", json!({})).unwrap();
+                }
+                None => {}
+            }
+            let layers = app.session.map().layers.len();
+            poll(&mut app, &egui::Context::default());
+            let added = usize::from(change.is_none());
+            assert_eq!(app.session.map().layers.len(), layers + added, "{change:?}: {:?}", app.ui.earthaccess.error);
+            assert_eq!(app.ui.earthaccess.granules.len(), added, "{change:?}");
+            assert_eq!(app.ui.earthaccess.error.is_some(), change.is_some(), "{change:?}: {:?}", app.ui.earthaccess.error);
         }
     }
 
