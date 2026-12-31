@@ -3850,6 +3850,7 @@ No AlphaEarth layer on the map	地图上没有 AlphaEarth 图层
 no answer after {secs} seconds	{secs} 秒后无应答
 No available font draws the {language} text, so those characters cannot be displayed or exported.	没有可用字体能绘制 {language} 文本，因此这些字符无法显示或导出。
 No available font draws the {script} text.	没有可用字体能绘制 {script} 文本。
+No features found	未找到要素
 no body	无正文
 No bookmark matches the filter.	没有书签与筛选条件匹配。
 No bookmarks yet	暂无书签

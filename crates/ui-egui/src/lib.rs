@@ -6062,8 +6062,12 @@ impl RustGisApp {
         }
         let mark = self.session.notice_mark();
         let ahead = rustgis_engine::cmd::reads::read_ahead(&mut self.session, "identify", params).inspect_err(|error| {
-            // The last click's answer isn't this one's: it closes, as Explore's does.
-            self.map.popup = None;
+            // A failed read is a blank place, as an Explore click's is: an unpinned pop-up
+            // closes, a pinned one stays, and an older candidate lets go.
+            if !self.map.popup_pinned {
+                self.map.popup = None;
+            }
+            self.map.clear_pending_identify();
             self.command_failed("identify", error, mark);
         })?;
         let info = ahead.identify_candidates().cloned().unwrap_or(Value::Null);
