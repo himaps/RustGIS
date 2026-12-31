@@ -6446,9 +6446,9 @@ fn popup(app: &mut RustGisApp, ui: &mut Ui, rect: Rect) {
     let mut pin_toggle = false;
     let mut new_limit = None;
     let mut height_limited = false;
-    // The drawn height of the header, picture and rows below the border and gaps: the cap a
-    // fitting popup shrinks from when the grip is dragged upward.
-    let mut fitted_cap = limit.y;
+    // The height the header, picture and rows need at their full content, below the border and
+    // gaps: a fitting popup's drawn height, and where the rows stop overflowing.
+    let mut content_h = limit.y;
     // Keyed by the feature: egui remembers an area's (and a scroll area's and grid's) size, and
     // the next popup mustn't start from the last one's.
     let key = (&layer, &title, attrs.len());
@@ -6695,7 +6695,7 @@ fn popup(app: &mut RustGisApp, ui: &mut Ui, rect: Rect) {
                     });
                 // +0.5 absorbs sub-pixel rounding, so rows that just fit don't count as overflowing.
                 height_limited = rows.content_size.y > rows.inner_rect.height() + 0.5;
-                fitted_cap = header.response.rect.height() + picture_h + rows.content_size.y.min(rows.inner_rect.height());
+                content_h = header.response.rect.height() + picture_h + rows.content_size.y;
             });
         // The corner grip: dragging it sets the width and the height limit.
         let r = frame.response.rect;
@@ -6714,30 +6714,24 @@ fn popup(app: &mut RustGisApp, ui: &mut Ui, rect: Rect) {
             // When the rows overflow, any vertical travel counts (the cap is the drawn height).
             // When they fit, upward travel on frames moving mostly upward is buffered past the
             // slop, so sideways tremor during a width drag leaves the remembered height alone.
+            let fresh = |active: bool| PopupGripDrag {
+                anchor: if active { limit.y } else { content_h },
+                original_limit: limit.y,
+                start_y: total.y - d.y,
+                up: 0.0,
+                active,
+            };
             let mut drag = if resp.drag_started() {
-                let active = height_limited;
-                PopupGripDrag {
-                    anchor: if active { limit.y } else { fitted_cap },
-                    original_limit: limit.y,
-                    start_y: total.y - d.y,
-                    up: 0.0,
-                    active,
-                }
+                fresh(height_limited)
             } else {
-                ui.ctx().data(|m| m.get_temp::<PopupGripDrag>(drag_id)).unwrap_or(PopupGripDrag {
-                    anchor: fitted_cap,
-                    original_limit: limit.y,
-                    start_y: total.y - d.y,
-                    up: 0.0,
-                    active: height_limited,
-                })
+                ui.ctx().data(|m| m.get_temp::<PopupGripDrag>(drag_id)).unwrap_or_else(|| fresh(height_limited))
             };
             if !drag.active {
                 if d.y != 0.0 && d.y.abs() > d.x.abs() {
                     drag.up = (drag.up - d.y).max(0.0);
                     if d.y < 0.0 && drag.up >= POPUP_GRIP_SHRINK_SLOP {
                         drag.active = true;
-                        drag.anchor = fitted_cap;
+                        drag.anchor = content_h;
                         drag.start_y = total.y + drag.up;
                         drag.up = 0.0;
                     }
@@ -6750,10 +6744,10 @@ fn popup(app: &mut RustGisApp, ui: &mut Ui, rect: Rect) {
             let w = if d.x > 0.0 { content_w + d.x } else { limit.x.min(content_w + d.x) };
             let h = if drag.active {
                 let cap = drag.anchor + (total.y - drag.start_y);
-                // Below the drawn height the popup follows the slot; above it the rows fit and a
-                // larger remembered cap is kept, so dragging back up shrinks through the same
+                // Below the full content height the popup follows the slot; above it the rows fit
+                // and a larger remembered cap is kept, so dragging back up shrinks through the same
                 // height instead of snapping.
-                if cap < fitted_cap { cap } else { drag.original_limit.max(cap) }
+                if cap < content_h { cap } else { drag.original_limit.max(cap) }
             } else {
                 limit.y
             };
@@ -9281,6 +9275,17 @@ mod tests {
         let y = remembered_limit(&h).expect("the grip remembers the limit").y;
         let want = POPUP_LIMIT_DEFAULT.y - 40.0;
         assert!((y - want).abs() <= 1.5, "dragging up 40px lowers the remembered height to {want}, not {y}");
+        // A 1px move back down must follow from the shrunk cap, not snap to the original limit.
+        let bottom = popup_panel(&h, "Tall", rows);
+        let at = bottom.max - vec2(6.0, 6.0);
+        h.drag_at(at);
+        h.run_steps(1);
+        h.hover_at(at + vec2(0.0, 1.0));
+        h.run_steps(2);
+        let down = remembered_limit(&h).expect("the grip remembers the limit").y;
+        assert!((down - (want + 1.0)).abs() <= 1.5, "1px down from the shrunk cap moves it to {down}, not {}", want + 1.0);
+        h.drop_at(at + vec2(0.0, 1.0));
+        h.run_steps(2);
     }
 
     /// With rows overflowing, the cap is the drawn height, so a mostly sideways drag with upward
@@ -9319,6 +9324,8 @@ mod tests {
         }
         let shrunk = popup_panel(&h, "Medium", rows);
         assert!((full.height() - shrunk.height() - 40.0).abs() <= 1.5, "{} -> {}", full.height(), shrunk.height());
+        let cap = remembered_limit(&h).expect("the grip remembers the limit").y;
+        assert!(cap < shrunk.height() && shrunk.height() - cap <= 10.0, "the cap {cap} follows the drawn height {}", shrunk.height());
         for step in 1..=4 {
             h.hover_at(at + vec2(0.0, -40.0 + 40.0 * step as f32 / 4.0));
             h.run_steps(2);
