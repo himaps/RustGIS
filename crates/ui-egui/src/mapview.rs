@@ -6154,6 +6154,7 @@ fn popup(app: &mut RustGisApp, ui: &mut Ui, rect: Rect) {
     let mut close = false;
     let mut new_limit = None;
     let mut height_limited = false;
+    let mut fitted_cap = limit.y;
     // Keyed by the feature: egui remembers an area's (and a scroll area's and grid's) size, and
     // the next popup mustn't start from the last one's.
     let key = (&layer, &title, attrs.len());
@@ -6368,7 +6369,9 @@ fn popup(app: &mut RustGisApp, ui: &mut Ui, rect: Rect) {
                                 });
                         });
                     });
+                // +0.5 absorbs sub-pixel rounding, so rows that just fit don't count as overflowing.
                 height_limited = rows.content_size.y > rows.inner_rect.height() + 0.5;
+                fitted_cap = header.response.rect.height() + picture_h + rows.inner_rect.height();
             });
         // The corner grip: dragging it sets the width and the height limit.
         let r = frame.response.rect;
@@ -6381,14 +6384,23 @@ fn popup(app: &mut RustGisApp, ui: &mut Ui, rect: Rect) {
         }
         if resp.dragged() {
             let d = resp.drag_delta();
+            let total = resp.total_drag_delta().unwrap_or_default();
             // From the width shown, which the names can hold wider than the remembered one. Dragged
             // narrower than they allow, it keeps the remembered width.
             let w = if d.x > 0.0 { content_w + d.x } else { limit.x.min(content_w + d.x) };
-            // A short popup must not write its own height back as the cap: only rows that actually
-            // overflow the limit set a new height when the grip is dragged vertically. The cap is
-            // the remembered height, not the drawn one: the frame also has its border and the gap
-            // above the rows, which would make the cap drift by that much on every drag frame.
-            let h = if height_limited && d.y != 0.0 { limit.y + d.y } else { limit.y };
+            // A popup whose rows overflow its cap follows the pointer 1:1 through the remembered
+            // cap (not the drawn height: the frame also has its border and the gap above the rows,
+            // which would make the cap drift by that much on every drag frame). A popup whose rows
+            // all fit can still be made shorter by dragging mostly upward: only then does the cap
+            // start from the rows' drawn height, so a width drag (or sideways jitter) leaves the
+            // remembered height alone.
+            let h = if height_limited {
+                limit.y + d.y
+            } else if total.y <= -2.0 && -total.y > total.x.abs() {
+                fitted_cap + total.y
+            } else {
+                limit.y
+            };
             new_limit = Some(vec2(w, h).clamp(vec2(240.0, 120.0), space));
         }
         ui.ctx().data_mut(|d| d.insert_temp(shown_id, r.height()));
@@ -8450,22 +8462,24 @@ mod tests {
         h.run_steps(4);
         let key = ("osm_strait_all_4326".to_string(), "Test Feature".to_string(), rows);
         let panel = h.ctx.memory(|m| m.area_rect(egui::Id::unique(("identify_popup", &key)))).expect("the popup area is laid out");
-        use egui_kittest::kittest::Queryable;
-        let close = h.get_by_label("×").rect();
         // The header's padding is 12px (plus the 1px frame stroke): the close button must end on
         // the panel's right edge, not short of it.
-        let gap = panel.right() - close.right();
+        assert_close_button_at_panel_edge(&h, panel);
+    }
+
+    /// The close button ends 12px padding + 1px stroke from the panel's right edge.
+    fn assert_close_button_at_panel_edge(h: &egui_kittest::Harness<'_, RustGisApp>, panel: Rect) {
+        use egui_kittest::kittest::Queryable;
+        let gap = panel.right() - h.get_by_label("×").rect().right();
         assert!((gap - 13.0).abs() <= 1.5, "the close button ends {gap}px from the panel's right edge");
     }
 
     /// Short keys must not widen the rows past the header: the close button ends on the panel's right edge.
     #[test]
     fn a_short_popup_header_reaches_the_panel_right_edge() {
-        use egui_kittest::kittest::Queryable;
         let h = popup_harness(vec2(1000., 700.), json!({"name": "Short", "gb": "450000"}));
         let panel = popup_panel(&h, "Short", 2);
-        let gap = panel.right() - h.get_by_label("×").rect().right();
-        assert!((gap - 13.0).abs() <= 1.5, "the close button ends {gap}px from the panel's right edge");
+        assert_close_button_at_panel_edge(&h, panel);
     }
 
     /// The popup alone on a map of this size, showing one feature with these attributes.
@@ -8556,14 +8570,45 @@ mod tests {
         let at = before.max - vec2(6.0, 6.0);
         h.drag_at(at);
         h.run_steps(1);
+        // A little sideways drift (1px up over the drag) must not count as a vertical drag.
         for step in 1..=4 {
-            h.hover_at(at + vec2(40.0 * step as f32 / 4.0, 0.0));
+            h.hover_at(at + vec2(40.0 * step as f32 / 4.0, -1.0 * step as f32 / 4.0));
             h.run_steps(1);
         }
-        h.drop_at(at + vec2(40.0, 0.0));
+        h.drop_at(at + vec2(40.0, -1.0));
         h.run_steps(2);
         assert_eq!(limit(&h).y, 360.0, "width drag must not remember the short popup's height");
         assert!((limit(&h).x - 350.0).abs() <= 1.0, "the width still changed: {:?}", limit(&h));
+    }
+
+    /// A popup whose rows fit under the cap can still be shortened by dragging the grip upward.
+    #[test]
+    fn the_popup_grip_shortens_a_fitting_popup() {
+        let mut attrs = serde_json::Map::new();
+        attrs.insert("name".into(), json!("Medium"));
+        for i in 0..9 {
+            attrs.insert(format!("field_{i}"), json!(format!("value {i}")));
+        }
+        let rows = attrs.len();
+        let mut h = popup_harness(vec2(1000., 700.), Value::Object(attrs));
+        let before = popup_panel(&h, "Medium", rows);
+        assert!(before.height() > 200.0 && before.height() < 340.0, "the popup should fit under the cap: {}", before.height());
+        let at = before.max - vec2(6.0, 6.0);
+        h.drag_at(at);
+        h.run_steps(1);
+        for step in 1..=4 {
+            h.hover_at(at + vec2(0.0, -40.0 * step as f32 / 4.0));
+            h.run_steps(1);
+        }
+        h.drop_at(at + vec2(0.0, -40.0));
+        h.run_steps(2);
+        let after = popup_panel(&h, "Medium", rows);
+        assert!(
+            (before.height() - after.height() - 40.0).abs() <= 1.5,
+            "dragging up 40px should shorten the popup by 40px: {} -> {}",
+            before.height(),
+            after.height()
+        );
     }
 
     /// Rows that overflow the height cap can still be resized vertically with the grip.
