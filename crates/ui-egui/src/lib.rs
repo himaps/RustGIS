@@ -6125,13 +6125,17 @@ impl RustGisApp {
         let info = ahead.identify_candidates().cloned().unwrap_or(Value::Null);
         let coord = |key| params.get(key).and_then(|v| v.as_f64().or_else(|| v.as_str().and_then(|s| s.trim().parse().ok())));
         if let (false, Some(lon), Some(lat)) = (info.is_null(), coord("lon"), coord("lat")) {
-            let map = self.session.project.active_map;
-            let mut popup = mapview::Popup::new(info.clone(), rustgis_engine::geom::Coord::new(lon, lat), map, self.session.opened);
-            popup.capture_layers(self.session.map());
-            self.map.popup = Some(popup);
-            mapview::start_pixel_read(self, ahead);
+            // As an Explore click's: a real feature replaces the pop-up, a WMS-only ask waits in
+            // the background while a pinned pop-up shows, and a newer Identify invalidates an
+            // older blank click's hidden candidate.
+            mapview::install_identify(self, info.clone(), rustgis_engine::geom::Coord::new(lon, lat), ahead);
         } else {
-            self.map.popup = None;
+            // A blank place: an unpinned pop-up closes; while pinned it stays, as an Explore
+            // click's. A newer Identify also lets go of an older click's hidden candidate.
+            if !self.map.popup_pinned {
+                self.map.popup = None;
+            }
+            self.map.clear_pending_identify();
         }
         Ok(info)
     }
