@@ -6036,6 +6036,13 @@ fn follow_asks(app: &mut RustGisApp, ctx: &egui::Context) {
     }
 }
 
+/// The remembered popup size before the corner grip is used: width, height.
+const POPUP_LIMIT_DEFAULT: egui::Vec2 = egui::Vec2::new(310.0, 360.0);
+/// The smallest size the corner grip can set.
+const POPUP_LIMIT_MIN: egui::Vec2 = egui::Vec2::new(240.0, 120.0);
+/// Upward grip travel on a fitting popup that starts shortening it; more than any sideways drift.
+const POPUP_GRIP_SHRINK_SLOP: f32 = 2.0;
+
 fn popup(app: &mut RustGisApp, ui: &mut Ui, rect: Rect) {
     follow_asks(app, ui.ctx());
     follow_popup(app);
@@ -6135,7 +6142,7 @@ fn popup(app: &mut RustGisApp, ui: &mut Ui, rect: Rect) {
     let limit_id = egui::Id::unique("identify_popup_limit");
     let shown_id = egui::Id::unique("identify_popup_shown");
     let space = vec2((rect.width() - 24.0).max(240.0), (rect.height() - 24.0).max(140.0));
-    let limit = ui.ctx().data(|d| d.get_temp::<egui::Vec2>(limit_id)).unwrap_or(vec2(310.0, 360.0)).min(space);
+    let limit = ui.ctx().data(|d| d.get_temp::<egui::Vec2>(limit_id)).unwrap_or(POPUP_LIMIT_DEFAULT).min(space);
     let last_h = ui.ctx().data(|d| d.get_temp::<f32>(shown_id)).unwrap_or(limit.y);
     // As wide as the longest name with room for the values beside it, or wider if remembered so.
     // The values wrap, so a long one (a web address) doesn't widen it. Rows wider than this would
@@ -6154,6 +6161,8 @@ fn popup(app: &mut RustGisApp, ui: &mut Ui, rect: Rect) {
     let mut close = false;
     let mut new_limit = None;
     let mut height_limited = false;
+    // The drawn height of the header, picture and rows below the border and gaps: the cap a
+    // fitting popup shrinks from when the grip is dragged upward.
     let mut fitted_cap = limit.y;
     // Keyed by the feature: egui remembers an area's (and a scroll area's and grid's) size, and
     // the next popup mustn't start from the last one's.
@@ -6179,6 +6188,10 @@ fn popup(app: &mut RustGisApp, ui: &mut Ui, rect: Rect) {
         }
     }
     egui::Area::new(area).fixed_pos(pos).order(egui::Order::Middle).show(ui.ctx(), |ui| {
+        // An Area's ui is bounded by last frame's rect, which would keep a popup shortened by the
+        // grip from growing again; leave room for the cap, the border and the item gaps.
+        let slack = 2.0 + 2.0 * ui.spacing().item_spacing.y;
+        ui.set_max_height(limit.y + slack);
         let frame = egui::Frame::NONE
             .fill(t.menu)
             .stroke(Stroke::new(1.0, t.border_strong))
@@ -6371,7 +6384,7 @@ fn popup(app: &mut RustGisApp, ui: &mut Ui, rect: Rect) {
                     });
                 // +0.5 absorbs sub-pixel rounding, so rows that just fit don't count as overflowing.
                 height_limited = rows.content_size.y > rows.inner_rect.height() + 0.5;
-                fitted_cap = header.response.rect.height() + picture_h + rows.inner_rect.height();
+                fitted_cap = header.response.rect.height() + picture_h + rows.content_size.y.min(rows.inner_rect.height());
             });
         // The corner grip: dragging it sets the width and the height limit.
         let r = frame.response.rect;
@@ -6388,20 +6401,18 @@ fn popup(app: &mut RustGisApp, ui: &mut Ui, rect: Rect) {
             // From the width shown, which the names can hold wider than the remembered one. Dragged
             // narrower than they allow, it keeps the remembered width.
             let w = if d.x > 0.0 { content_w + d.x } else { limit.x.min(content_w + d.x) };
-            // A popup whose rows overflow its cap follows the pointer 1:1 through the remembered
-            // cap (not the drawn height: the frame also has its border and the gap above the rows,
-            // which would make the cap drift by that much on every drag frame). A popup whose rows
-            // all fit can still be made shorter by dragging mostly upward: only then does the cap
-            // start from the rows' drawn height, so a width drag (or sideways jitter) leaves the
-            // remembered height alone.
+            // Overflowing rows follow the pointer through the remembered cap, not the drawn
+            // height (whose border and gaps would make the cap drift every frame). A fitting
+            // popup shrinks from its drawn height only on a mostly upward drag, so sideways drift
+            // during a width drag leaves the height alone.
             let h = if height_limited {
                 limit.y + d.y
-            } else if total.y <= -2.0 && -total.y > total.x.abs() {
+            } else if total.y <= -POPUP_GRIP_SHRINK_SLOP && -total.y > total.x.abs() {
                 fitted_cap + total.y
             } else {
                 limit.y
             };
-            new_limit = Some(vec2(w, h).clamp(vec2(240.0, 120.0), space));
+            new_limit = Some(vec2(w, h).clamp(POPUP_LIMIT_MIN, space));
         }
         ui.ctx().data_mut(|d| d.insert_temp(shown_id, r.height()));
         drawn = Some((ui.layer_id(), r));
@@ -8553,7 +8564,7 @@ mod tests {
             let after = popup_panel(&h, "A", 2);
             assert!((after.width() - before.width() - wider).abs() <= 1.0, "{dx}: {} to {}", before.width(), after.width());
             if wider == 0.0 {
-                assert_eq!(limit(&h), Some(310.0), "the remembered width stays");
+                assert_eq!(limit(&h), Some(POPUP_LIMIT_DEFAULT.x), "the remembered width stays");
             }
         }
     }
@@ -8577,7 +8588,7 @@ mod tests {
         }
         h.drop_at(at + vec2(40.0, -1.0));
         h.run_steps(2);
-        assert_eq!(limit(&h).y, 360.0, "width drag must not remember the short popup's height");
+        assert_eq!(limit(&h).y, POPUP_LIMIT_DEFAULT.y, "width drag must not remember the short popup's height");
         assert!((limit(&h).x - 350.0).abs() <= 1.0, "the width still changed: {:?}", limit(&h));
     }
 
@@ -8636,7 +8647,46 @@ mod tests {
             .ctx
             .data(|d| d.get_temp::<egui::Vec2>(egui::Id::unique("identify_popup_limit")).map(|l| l.y))
             .expect("the grip remembers the limit");
-        assert!((y - 320.0).abs() <= 1.5, "dragging up 40px lowers the remembered height from 360 to 320, not {y}");
+        let want = POPUP_LIMIT_DEFAULT.y - 40.0;
+        assert!((y - want).abs() <= 1.5, "dragging up 40px lowers the remembered height to {want}, not {y}");
+    }
+
+    /// Dragging a shrunk fitting popup back down hands over to the fitting path without a jump.
+    #[test]
+    fn the_popup_grip_drags_a_shrunk_fitting_popup_back_down() {
+        let mut attrs = serde_json::Map::new();
+        attrs.insert("name".into(), json!("Medium"));
+        for i in 0..9 {
+            attrs.insert(format!("field_{i}"), json!(format!("value {i}")));
+        }
+        let rows = attrs.len();
+        let mut h = popup_harness(vec2(1000., 700.), Value::Object(attrs));
+        let full = popup_panel(&h, "Medium", rows);
+        let at = full.max - vec2(6.0, 6.0);
+        h.drag_at(at);
+        h.run_steps(1);
+        for step in 1..=4 {
+            h.hover_at(at + vec2(0.0, -40.0 * step as f32 / 4.0));
+            h.run_steps(2);
+        }
+        let shrunk = popup_panel(&h, "Medium", rows);
+        assert!((full.height() - shrunk.height() - 40.0).abs() <= 1.5, "{} -> {}", full.height(), shrunk.height());
+        for step in 1..=4 {
+            h.hover_at(at + vec2(0.0, -40.0 + 40.0 * step as f32 / 4.0));
+            h.run_steps(2);
+            let now = popup_panel(&h, "Medium", rows);
+            let want = full.height() - (40.0 - 40.0 * step as f32 / 4.0);
+            assert!((now.height() - want).abs() <= 1.5, "step {step}: height {} should be {want}", now.height());
+        }
+        // Dragging past the content height keeps the popup at its content height.
+        h.hover_at(at + vec2(0.0, 10.0));
+        h.run_steps(2);
+        let lower = popup_panel(&h, "Medium", rows);
+        assert!((lower.height() - full.height()).abs() <= 1.5, "dragging below content keeps {}px, not {}", full.height(), lower.height());
+        h.drop_at(at + vec2(0.0, 10.0));
+        h.run_steps(2);
+        let after = popup_panel(&h, "Medium", rows);
+        assert!((after.height() - full.height()).abs() <= 1.5, "after the drop: {}px, not {}", after.height(), full.height());
     }
 
     #[test]
