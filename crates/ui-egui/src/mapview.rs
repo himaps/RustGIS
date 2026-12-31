@@ -5866,16 +5866,6 @@ enum Home<'a> {
 /// removed layer leave its list, and it closes when the one it shows is gone or another map is in
 /// view. Checked once per change of the session.
 fn follow_popup(app: &mut RustGisApp) {
-    // A WMS-only candidate a blank click started dies with the map or project it was asked of,
-    // as the pop-up does.
-    if app
-        .map
-        .pending_identify
-        .as_ref()
-        .is_some_and(|probe| probe.map != app.session.project.active_map || probe.opened != app.session.opened)
-    {
-        app.map.pending_identify = None;
-    }
     // Fallback for callers that construct a Popup directly without calling `capture_layers`.
     if let Some(pp) = &mut app.map.popup
         && pp.layer_stamps.is_none()
@@ -9967,13 +9957,12 @@ mod tests {
         assert_eq!(pp.info["results"][0]["pixelState"], "pending", "the pop-up keeps waiting on its own read");
     }
 
-    /// A `ui.identify` on a real feature invalidates a blank click's still-pending WMS
-    /// candidate: the late answer cannot take the newer pop-up over afterwards. The command's
-    /// pinned blank behavior matches an Explore click's, too.
-    #[test]
-    fn ui_identify_invalidates_a_blank_clicks_pending_wms_candidate() {
-        use egui_kittest::kittest::Queryable;
-        let _turn = crate::fetching::turn();
+    /// A selection harness with a queryable WMS layer ("Over", drawn over everything) in
+    /// visible pop-up mode and the Explore tool set. Its identify fetches are held in the
+    /// returned receiver until the test answers them; the caller holds a fetching turn.
+    fn wms_selection_harness()
+    -> (egui_kittest::Harness<'static, RustGisApp>, std::sync::mpsc::Receiver<(String, rustgis_engine::render::rustgis_tiles::cache::Done)>)
+    {
         use rustgis_engine::render::rustgis_tiles::cache;
         let (send, requests) = std::sync::mpsc::channel();
         // Hold only identify requests; tile fetches fail fast and harmlessly.
@@ -9993,6 +9982,17 @@ mod tests {
         for _ in 0..4 {
             h.step();
         }
+        (h, requests)
+    }
+
+    /// A `ui.identify` on a real feature invalidates a blank click's still-pending WMS
+    /// candidate: the late answer cannot take the newer pop-up over afterwards. The command's
+    /// pinned blank behavior matches an Explore click's, too.
+    #[test]
+    fn ui_identify_invalidates_a_blank_clicks_pending_wms_candidate() {
+        use egui_kittest::kittest::Queryable;
+        let _turn = crate::fetching::turn();
+        let (mut h, requests) = wms_selection_harness();
         // The pinned pop-up: the point at [0.5, 0.5].
         selection_click(&mut h, [0.5, 0.5]);
         for _ in 0..4 {
@@ -10081,25 +10081,7 @@ mod tests {
     #[test]
     fn ui_identify_leaves_the_selection_as_the_command_always_has() {
         let _turn = crate::fetching::turn();
-        use rustgis_engine::render::rustgis_tiles::cache;
-        let (send, requests) = std::sync::mpsc::channel();
-        // Hold only identify requests; tile fetches fail fast and harmlessly.
-        cache::set_fetcher(move |url, done| {
-            let lower = url.to_ascii_lowercase();
-            if lower.contains("request=getcapabilities") || lower.contains("request=getfeatureinfo") {
-                send.send((url, done)).unwrap();
-            } else {
-                done(Err("tile fixture failure".into()));
-            }
-        });
-        let mut h = selection_harness();
-        let url = "https://wms.example.org/?SERVICE=WMS&VERSION=1.3.0&REQUEST=GetMap&LAYERS=over&STYLES=&CRS=EPSG:3857&BBOX={bbox-epsg-3857}&WIDTH=256&HEIGHT=256&FORMAT=image%2Fpng";
-        h.state_mut().run("map.addTiles", json!({"url": url, "name": "Over", "overlay": true})).unwrap();
-        h.state_mut().run("map.popupMode", json!({"mode": "visible"})).unwrap();
-        h.state_mut().run("tool.set", json!({"tool": "explore"})).unwrap();
-        for _ in 0..4 {
-            h.step();
-        }
+        let (mut h, _requests) = wms_selection_harness();
         h.state_mut().run("select.rows", json!({"layer": "Points", "rows": [0]})).unwrap();
         // A local feature's pop-up: it opens, and the earlier selection stays.
         h.state_mut().run("ui.identify", json!({"lon": 2.0, "lat": 2.0})).unwrap();
@@ -10116,7 +10098,6 @@ mod tests {
         }
         assert!(h.state().map.popup.is_some(), "the WMS-only spot opens the waiting pop-up");
         assert_eq!(selection_rows(&h), vec![0], "a WMS-only pop-up opens without clearing the selection");
-        let _ = requests;
     }
 
     /// Renaming the active map keeps a hidden candidate: the live instance identifies the map
@@ -10214,24 +10195,7 @@ mod tests {
     fn a_pinned_waiting_popup_survives_an_empty_answer() {
         let _turn = crate::fetching::turn();
         use egui_kittest::kittest::Queryable;
-        use rustgis_engine::render::rustgis_tiles::cache;
-        let (send, requests) = std::sync::mpsc::channel();
-        cache::set_fetcher(move |url, done| {
-            let lower = url.to_ascii_lowercase();
-            if lower.contains("request=getcapabilities") || lower.contains("request=getfeatureinfo") {
-                send.send((url, done)).unwrap();
-            } else {
-                done(Err("tile fixture failure".into()));
-            }
-        });
-        let mut h = selection_harness();
-        let url = "https://wms.example.org/?SERVICE=WMS&VERSION=1.3.0&REQUEST=GetMap&LAYERS=over&STYLES=&CRS=EPSG:3857&BBOX={bbox-epsg-3857}&WIDTH=256&HEIGHT=256&FORMAT=image%2Fpng";
-        h.state_mut().run("map.addTiles", json!({"url": url, "name": "Over", "overlay": true})).unwrap();
-        h.state_mut().run("map.popupMode", json!({"mode": "visible"})).unwrap();
-        h.state_mut().run("tool.set", json!({"tool": "explore"})).unwrap();
-        for _ in 0..4 {
-            h.step();
-        }
+        let (mut h, requests) = wms_selection_harness();
         // A blank click the WMS layer covers: the waiting pop-up opens.
         selection_click(&mut h, [3.5, 1.5]);
         for _ in 0..2 {
@@ -10257,7 +10221,6 @@ mod tests {
             pp.info["attributes"]
         );
         assert!(app.map.popup_pinned, "the pin stays on");
-        let _ = requests;
     }
 
     /// Browsing to a service result clears vector selection without an Undo step. A Similar
