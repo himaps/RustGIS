@@ -6153,6 +6153,7 @@ fn popup(app: &mut RustGisApp, ui: &mut Ui, rect: Rect) {
     );
     let mut close = false;
     let mut new_limit = None;
+    let mut height_limited = false;
     // Keyed by the feature: egui remembers an area's (and a scroll area's and grid's) size, and
     // the next popup mustn't start from the last one's.
     let key = (&layer, &title, attrs.len());
@@ -6311,7 +6312,7 @@ fn popup(app: &mut RustGisApp, ui: &mut Ui, rect: Rect) {
                 ui.spacing_mut().scroll = egui::style::ScrollStyle::solid();
                 // Full width, so the scrollbar sits on the right edge; as tall as the rows, up to
                 // the limit.
-                egui::ScrollArea::vertical()
+                let rows = egui::ScrollArea::vertical()
                     .id_salt(("popup_rows", key))
                     .auto_shrink([false, true])
                     .max_height((limit.y - header.response.rect.height() - picture_h).max(40.0))
@@ -6320,45 +6321,54 @@ fn popup(app: &mut RustGisApp, ui: &mut Ui, rect: Rect) {
                         egui::Frame::NONE.inner_margin(egui::Margin { left: 12, right: 14, top: 6, bottom: 12 }).show(ui, |ui| {
                             // The values take the width the names leave, so the stripes reach the scrollbar.
                             let value_w = (ui.available_width() - name_w - 12.0).max(value_min_w);
-                            egui::Grid::new(("popup_grid", key)).num_columns(2).striped(true).spacing(vec2(12.0, 4.0)).show(ui, |ui| {
-                                for (k, v) in &attrs {
-                                    let name = egui::Label::new(egui::RichText::new(k).size(11.5).color(t.text_dim));
-                                    if name_w < longest_w {
-                                        ui.scope(|ui| {
-                                            ui.set_width(name_w);
-                                            ui.add(name.wrap());
-                                        });
-                                    } else {
-                                        ui.add(name);
-                                    }
-                                    ui.scope(|ui| {
-                                        // A fixed column: long values wrap, and the stripes span it.
-                                        ui.set_min_width(value_w);
-                                        ui.set_max_width(value_w);
-                                        let text = v.as_str().unwrap_or("");
-                                        // A web address is a link that opens in the browser (a new
-                                        // tab on the web, so the map stays open).
-                                        if let Some(url) = crate::popupmedia::web_link(text) {
-                                            ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Wrap);
-                                            ui.add(
-                                                egui::Hyperlink::from_label_and_url(egui::RichText::new(url).size(11.5), url)
-                                                    .open_in_new_tab(true),
-                                            )
-                                            .context_menu(|ui| {
-                                                if ui.button(tl!("Copy Link")).clicked() {
-                                                    ui.ctx().copy_text(url.to_string());
-                                                    ui.close();
-                                                }
+                            // The key column is as wide as the longest key, even when that is less
+                            // than Grid's default minimum column width, or the rows widen the popup
+                            // past its header.
+                            egui::Grid::new(("popup_grid", key))
+                                .num_columns(2)
+                                .striped(true)
+                                .min_col_width(0.0)
+                                .spacing(vec2(12.0, 4.0))
+                                .show(ui, |ui| {
+                                    for (k, v) in &attrs {
+                                        let name = egui::Label::new(egui::RichText::new(k).size(11.5).color(t.text_dim));
+                                        if name_w < longest_w {
+                                            ui.scope(|ui| {
+                                                ui.set_width(name_w);
+                                                ui.add(name.wrap());
                                             });
                                         } else {
-                                            ui.add(egui::Label::new(egui::RichText::new(text).size(11.5)).wrap());
+                                            ui.add(name);
                                         }
-                                    });
-                                    ui.end_row();
-                                }
-                            });
+                                        ui.scope(|ui| {
+                                            // A fixed column: long values wrap, and the stripes span it.
+                                            ui.set_min_width(value_w);
+                                            ui.set_max_width(value_w);
+                                            let text = v.as_str().unwrap_or("");
+                                            // A web address is a link that opens in the browser (a new
+                                            // tab on the web, so the map stays open).
+                                            if let Some(url) = crate::popupmedia::web_link(text) {
+                                                ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Wrap);
+                                                ui.add(
+                                                    egui::Hyperlink::from_label_and_url(egui::RichText::new(url).size(11.5), url)
+                                                        .open_in_new_tab(true),
+                                                )
+                                                .context_menu(|ui| {
+                                                    if ui.button(tl!("Copy Link")).clicked() {
+                                                        ui.ctx().copy_text(url.to_string());
+                                                        ui.close();
+                                                    }
+                                                });
+                                            } else {
+                                                ui.add(egui::Label::new(egui::RichText::new(text).size(11.5)).wrap());
+                                            }
+                                        });
+                                        ui.end_row();
+                                    }
+                                });
                         });
                     });
+                height_limited = rows.content_size.y > rows.inner_rect.height() + 0.5;
             });
         // The corner grip: dragging it sets the width and the height limit.
         let r = frame.response.rect;
@@ -6374,7 +6384,12 @@ fn popup(app: &mut RustGisApp, ui: &mut Ui, rect: Rect) {
             // From the width shown, which the names can hold wider than the remembered one. Dragged
             // narrower than they allow, it keeps the remembered width.
             let w = if d.x > 0.0 { content_w + d.x } else { limit.x.min(content_w + d.x) };
-            new_limit = Some(vec2(w, r.height() + d.y).clamp(vec2(240.0, 120.0), space));
+            // A short popup must not write its own height back as the cap: only rows that actually
+            // overflow the limit set a new height when the grip is dragged vertically. The cap is
+            // the remembered height, not the drawn one: the frame also has its border and the gap
+            // above the rows, which would make the cap drift by that much on every drag frame.
+            let h = if height_limited && d.y != 0.0 { limit.y + d.y } else { limit.y };
+            new_limit = Some(vec2(w, h).clamp(vec2(240.0, 120.0), space));
         }
         ui.ctx().data_mut(|d| d.insert_temp(shown_id, r.height()));
         drawn = Some((ui.layer_id(), r));
@@ -8443,6 +8458,16 @@ mod tests {
         assert!((gap - 13.0).abs() <= 1.5, "the close button ends {gap}px from the panel's right edge");
     }
 
+    /// Short keys must not widen the rows past the header: the close button ends on the panel's right edge.
+    #[test]
+    fn a_short_popup_header_reaches_the_panel_right_edge() {
+        use egui_kittest::kittest::Queryable;
+        let h = popup_harness(vec2(1000., 700.), json!({"name": "Short", "gb": "450000"}));
+        let panel = popup_panel(&h, "Short", 2);
+        let gap = panel.right() - h.get_by_label("×").rect().right();
+        assert!((gap - 13.0).abs() <= 1.5, "the close button ends {gap}px from the panel's right edge");
+    }
+
     /// The popup alone on a map of this size, showing one feature with these attributes.
     fn popup_harness(size: egui::Vec2, attrs: Value) -> egui_kittest::Harness<'static, RustGisApp> {
         let mut app = pixel_app();
@@ -8517,6 +8542,56 @@ mod tests {
                 assert_eq!(limit(&h), Some(310.0), "the remembered width stays");
             }
         }
+    }
+
+    /// Dragging only the width of a short popup must leave the remembered height cap alone.
+    #[test]
+    fn resizing_a_short_popup_width_keeps_the_height_limit() {
+        let limit = |h: &egui_kittest::Harness<'_, RustGisApp>| {
+            h.ctx.data(|d| d.get_temp::<egui::Vec2>(egui::Id::unique("identify_popup_limit"))).expect("the grip remembers the limit")
+        };
+        let mut h = popup_harness(vec2(1000., 700.), json!({"name": "Short", "gb": "450000"}));
+        let before = popup_panel(&h, "Short", 2);
+        assert!(before.height() < 250.0, "the short popup should be {}, not capped", before.height());
+        let at = before.max - vec2(6.0, 6.0);
+        h.drag_at(at);
+        h.run_steps(1);
+        for step in 1..=4 {
+            h.hover_at(at + vec2(40.0 * step as f32 / 4.0, 0.0));
+            h.run_steps(1);
+        }
+        h.drop_at(at + vec2(40.0, 0.0));
+        h.run_steps(2);
+        assert_eq!(limit(&h).y, 360.0, "width drag must not remember the short popup's height");
+        assert!((limit(&h).x - 350.0).abs() <= 1.0, "the width still changed: {:?}", limit(&h));
+    }
+
+    /// Rows that overflow the height cap can still be resized vertically with the grip.
+    #[test]
+    fn the_popup_grip_sets_the_height_limit_when_rows_overflow() {
+        let mut attrs = serde_json::Map::new();
+        attrs.insert("name".into(), json!("Tall"));
+        for i in 0..30 {
+            attrs.insert(format!("field_{i}"), json!(format!("value {i}")));
+        }
+        let rows = attrs.len();
+        let mut h = popup_harness(vec2(1000., 700.), Value::Object(attrs));
+        let before = popup_panel(&h, "Tall", rows);
+        assert!(before.height() > 340.0, "the tall popup should reach the cap: {}", before.height());
+        let at = before.max - vec2(6.0, 6.0);
+        h.drag_at(at);
+        h.run_steps(1);
+        for step in 1..=4 {
+            h.hover_at(at + vec2(0.0, -40.0 * step as f32 / 4.0));
+            h.run_steps(1);
+        }
+        h.drop_at(at + vec2(0.0, -40.0));
+        h.run_steps(2);
+        let y = h
+            .ctx
+            .data(|d| d.get_temp::<egui::Vec2>(egui::Id::unique("identify_popup_limit")).map(|l| l.y))
+            .expect("the grip remembers the limit");
+        assert!((y - 320.0).abs() <= 1.5, "dragging up 40px lowers the remembered height from 360 to 320, not {y}");
     }
 
     #[test]
