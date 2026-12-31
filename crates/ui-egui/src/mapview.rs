@@ -6047,12 +6047,14 @@ const POPUP_GRIP_SHRINK_SLOP: f32 = 2.0;
 /// pointer's travel from where the drag started, not the previous frame's cap.
 #[derive(Clone, Copy)]
 struct PopupGripDrag {
-    /// The height cap the drag follows from: the remembered cap when the rows overflow, or the
-    /// drawn height of the header, picture and rows when they fit.
+    /// The height cap the drag follows while active: the remembered cap when it started on
+    /// overflowing rows, or the full content height once a fitting popup starts shrinking.
     anchor: f32,
     /// The remembered limit when the drag began, kept so dragging back down restores it.
     original_limit: f32,
-    /// The pointer's y relative to the press when the drag began (or when it started shortening).
+    /// The pointer's y relative to the press where the followed travel starts: the drag's first
+    /// frame when overflowing, or the start of the buffered upward travel when a fitting popup
+    /// starts shrinking.
     start_y: f32,
     /// Upward travel on mostly upward frames, before the slop is passed.
     up: f32,
@@ -6422,13 +6424,7 @@ fn popup(app: &mut RustGisApp, ui: &mut Ui, rect: Rect) {
             // When the rows overflow, any vertical travel counts (the cap is the drawn height).
             // When they fit, upward travel on frames moving mostly upward is buffered past the
             // slop, so sideways tremor during a width drag leaves the remembered height alone.
-            let fresh = |active: bool| PopupGripDrag {
-                anchor: if active { limit.y } else { content_h },
-                original_limit: limit.y,
-                start_y: total.y - d.y,
-                up: 0.0,
-                active,
-            };
+            let fresh = |active: bool| PopupGripDrag { anchor: limit.y, original_limit: limit.y, start_y: total.y - d.y, up: 0.0, active };
             let mut drag = if resp.drag_started() {
                 fresh(height_limited)
             } else {
@@ -6440,6 +6436,7 @@ fn popup(app: &mut RustGisApp, ui: &mut Ui, rect: Rect) {
                     if d.y < 0.0 && drag.up >= POPUP_GRIP_SHRINK_SLOP {
                         drag.active = true;
                         drag.anchor = content_h;
+                        // The pointer's y before the buffered upward travel: current = start - up.
                         drag.start_y = total.y + drag.up;
                         drag.up = 0.0;
                     }
@@ -8796,7 +8793,7 @@ mod tests {
     fn the_popup_grip_reversing_from_below_content_follows_the_pointer() {
         let rows = 10;
         let mut h = popup_harness(vec2(1000., 700.), feature_of("Medium", 9));
-        h.ctx.data_mut(|d| d.insert_temp(egui::Id::unique("identify_popup_limit"), vec2(310.0, 200.0)));
+        h.ctx.data_mut(|d| d.insert_temp(egui::Id::unique("identify_popup_limit"), vec2(POPUP_LIMIT_DEFAULT.x, 200.0)));
         h.run_steps(2);
         let before = popup_panel(&h, "Medium", rows);
         assert!(before.height() < 250.0, "the seeded cap shows a shorter popup: {}", before.height());
