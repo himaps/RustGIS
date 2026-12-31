@@ -9136,7 +9136,7 @@ mod tests {
         h.run_steps(1);
         // A little sideways drift (1px up over the drag) must not count as a vertical drag.
         for step in 1..=4 {
-            h.hover_at(at + vec2(40.0 * step as f32 / 4.0, -1.0 * step as f32 / 4.0));
+            h.hover_at(at + vec2(40.0 * step as f32 / 4.0, -(step as f32) / 4.0));
             h.run_steps(1);
         }
         h.drop_at(at + vec2(40.0, -1.0));
