@@ -6040,8 +6040,25 @@ fn follow_asks(app: &mut RustGisApp, ctx: &egui::Context) {
 const POPUP_LIMIT_DEFAULT: egui::Vec2 = egui::Vec2::new(310.0, 360.0);
 /// The smallest size the corner grip can set.
 const POPUP_LIMIT_MIN: egui::Vec2 = egui::Vec2::new(240.0, 120.0);
-/// Upward grip travel from the press that starts shortening a fitting popup, so a tremor doesn't.
+/// Upward travel on frames moving mostly upward that starts shortening a fitting popup, so a tremor doesn't.
 const POPUP_GRIP_SHRINK_SLOP: f32 = 2.0;
+
+/// One drag of the popup's corner grip, kept in egui's temp data so the height follows the
+/// pointer's travel from where the drag started, not the previous frame's cap.
+#[derive(Clone, Copy)]
+struct PopupGripDrag {
+    /// The height cap the drag follows from: the remembered cap when the rows overflow, or the
+    /// drawn height of the header, picture and rows when they fit.
+    anchor: f32,
+    /// The remembered limit when the drag began, kept so dragging back down restores it.
+    original_limit: f32,
+    /// The pointer's y relative to the press when the drag began (or when it started shortening).
+    start_y: f32,
+    /// Upward travel on mostly upward frames, before the slop is passed.
+    up: f32,
+    /// Whether vertical travel currently drives the height.
+    active: bool,
+}
 
 fn popup(app: &mut RustGisApp, ui: &mut Ui, rect: Rect) {
     follow_asks(app, ui.ctx());
@@ -6400,22 +6417,56 @@ fn popup(app: &mut RustGisApp, ui: &mut Ui, rect: Rect) {
         if resp.dragged() {
             let d = resp.drag_delta();
             let total = resp.total_drag_delta().unwrap_or_default();
+            let drag_id = egui::Id::unique("identify_popup_grip_drag");
+            // One drag remembers the cap it follows from and the pointer's y at the previous frame.
+            // When the rows overflow, any vertical travel counts (the cap is the drawn height).
+            // When they fit, upward travel on frames moving mostly upward is buffered past the
+            // slop, so sideways tremor during a width drag leaves the remembered height alone.
+            let mut drag = if resp.drag_started() {
+                let active = height_limited;
+                PopupGripDrag {
+                    anchor: if active { limit.y } else { fitted_cap },
+                    original_limit: limit.y,
+                    start_y: total.y - d.y,
+                    up: 0.0,
+                    active,
+                }
+            } else {
+                ui.ctx().data(|m| m.get_temp::<PopupGripDrag>(drag_id)).unwrap_or(PopupGripDrag {
+                    anchor: fitted_cap,
+                    original_limit: limit.y,
+                    start_y: total.y - d.y,
+                    up: 0.0,
+                    active: height_limited,
+                })
+            };
+            if !drag.active {
+                if d.y != 0.0 && d.y.abs() > d.x.abs() {
+                    drag.up = (drag.up - d.y).max(0.0);
+                    if d.y < 0.0 && drag.up >= POPUP_GRIP_SHRINK_SLOP {
+                        drag.active = true;
+                        drag.anchor = fitted_cap;
+                        drag.start_y = total.y + drag.up;
+                        drag.up = 0.0;
+                    }
+                } else if d.x != 0.0 {
+                    drag.up = 0.0;
+                }
+            }
             // From the width shown, which the names can hold wider than the remembered one. Dragged
             // narrower than they allow, it keeps the remembered width.
             let w = if d.x > 0.0 { content_w + d.x } else { limit.x.min(content_w + d.x) };
-            // Overflowing rows follow the pointer through the remembered cap: the cap is the drawn
-            // height, so vertical pointer movement moves it (even during a mostly sideways drag).
-            // A fitting popup has no drawn height to follow: once upward travel past the slop
-            // starts shortening it, the cap starts from the drawn height and follows the pointer
-            // 1:1 (also after sideways travel); width travel alone leaves the remembered height.
-            let h = if height_limited {
-                limit.y + d.y
-            } else if total.y <= -POPUP_GRIP_SHRINK_SLOP {
-                fitted_cap + total.y
+            let h = if drag.active {
+                let cap = drag.anchor + (total.y - drag.start_y);
+                // Below the drawn height the popup follows the slot; above it the rows fit and a
+                // larger remembered cap is kept, so dragging back up shrinks through the same
+                // height instead of snapping.
+                if cap < fitted_cap { cap } else { drag.original_limit.max(cap) }
             } else {
                 limit.y
             };
             new_limit = Some(vec2(w, h).clamp(POPUP_LIMIT_MIN, space));
+            ui.ctx().data_mut(|m| m.insert_temp(drag_id, drag));
         }
         ui.ctx().data_mut(|d| d.insert_temp(shown_id, r.height()));
         drawn = Some((ui.layer_id(), r));
@@ -8528,6 +8579,16 @@ mod tests {
         h.ctx.data(|d| d.get_temp::<egui::Vec2>(egui::Id::unique("identify_popup_limit")))
     }
 
+    /// A feature with a name and `n` extra fields, for the grip tests.
+    fn feature_of(name: &str, n: usize) -> Value {
+        let mut attrs = serde_json::Map::new();
+        attrs.insert("name".into(), json!(name));
+        for i in 0..n {
+            attrs.insert(format!("field_{i}"), json!(format!("value {i}")));
+        }
+        Value::Object(attrs)
+    }
+
     /// On a map too narrow for the longest name, the name wraps: the values keep their column, and
     /// the popup and its close button stay on the map.
     #[test]
@@ -8585,12 +8646,12 @@ mod tests {
         let at = before.max - vec2(6.0, 6.0);
         h.drag_at(at);
         h.run_steps(1);
-        // A little sideways drift (1px up over the drag) must not count as a vertical drag.
+        // A little upward drift (4px over the drag) must not count as a vertical drag.
         for step in 1..=4 {
-            h.hover_at(at + vec2(40.0 * step as f32 / 4.0, -(step as f32) / 4.0));
+            h.hover_at(at + vec2(40.0 * step as f32 / 4.0, -(step as f32)));
             h.run_steps(1);
         }
-        h.drop_at(at + vec2(40.0, -1.0));
+        h.drop_at(at + vec2(40.0, -4.0));
         h.run_steps(2);
         assert_eq!(limit(&h).y, POPUP_LIMIT_DEFAULT.y, "width drag must not remember the short popup's height");
         assert!((limit(&h).x - 350.0).abs() <= 1.0, "the width still changed: {:?}", limit(&h));
@@ -8599,13 +8660,8 @@ mod tests {
     /// A popup whose rows fit under the cap can still be shortened by dragging the grip upward.
     #[test]
     fn the_popup_grip_shortens_a_fitting_popup() {
-        let mut attrs = serde_json::Map::new();
-        attrs.insert("name".into(), json!("Medium"));
-        for i in 0..9 {
-            attrs.insert(format!("field_{i}"), json!(format!("value {i}")));
-        }
-        let rows = attrs.len();
-        let mut h = popup_harness(vec2(1000., 700.), Value::Object(attrs));
+        let rows = 10;
+        let mut h = popup_harness(vec2(1000., 700.), feature_of("Medium", 9));
         let before = popup_panel(&h, "Medium", rows);
         assert!(before.height() > 200.0 && before.height() < 340.0, "the popup should fit under the cap: {}", before.height());
         let at = before.max - vec2(6.0, 6.0);
@@ -8629,13 +8685,8 @@ mod tests {
     /// A drag that starts sideways then goes up still follows the pointer's full upward travel.
     #[test]
     fn the_popup_grip_after_a_sideways_start_tracks_the_pointer() {
-        let mut attrs = serde_json::Map::new();
-        attrs.insert("name".into(), json!("Medium"));
-        for i in 0..9 {
-            attrs.insert(format!("field_{i}"), json!(format!("value {i}")));
-        }
-        let rows = attrs.len();
-        let mut h = popup_harness(vec2(1000., 700.), Value::Object(attrs));
+        let rows = 10;
+        let mut h = popup_harness(vec2(1000., 700.), feature_of("Medium", 9));
         let full = popup_panel(&h, "Medium", rows);
         let at = full.max - vec2(6.0, 6.0);
         h.drag_at(at);
@@ -8661,13 +8712,8 @@ mod tests {
     /// Rows that overflow the height cap can still be resized vertically with the grip.
     #[test]
     fn the_popup_grip_sets_the_height_limit_when_rows_overflow() {
-        let mut attrs = serde_json::Map::new();
-        attrs.insert("name".into(), json!("Tall"));
-        for i in 0..30 {
-            attrs.insert(format!("field_{i}"), json!(format!("value {i}")));
-        }
-        let rows = attrs.len();
-        let mut h = popup_harness(vec2(1000., 700.), Value::Object(attrs));
+        let rows = 31;
+        let mut h = popup_harness(vec2(1000., 700.), feature_of("Tall", 30));
         let before = popup_panel(&h, "Tall", rows);
         assert!(before.height() > 340.0, "the tall popup should reach the cap: {}", before.height());
         let at = before.max - vec2(6.0, 6.0);
@@ -8688,13 +8734,8 @@ mod tests {
     /// drift still follows the pointer vertically.
     #[test]
     fn the_popup_grip_on_overflowing_rows_follows_vertical_drift() {
-        let mut attrs = serde_json::Map::new();
-        attrs.insert("name".into(), json!("Tall"));
-        for i in 0..30 {
-            attrs.insert(format!("field_{i}"), json!(format!("value {i}")));
-        }
-        let rows = attrs.len();
-        let mut h = popup_harness(vec2(1000., 700.), Value::Object(attrs));
+        let rows = 31;
+        let mut h = popup_harness(vec2(1000., 700.), feature_of("Tall", 30));
         let before = popup_panel(&h, "Tall", rows);
         let at = before.max - vec2(6.0, 6.0);
         h.drag_at(at);
@@ -8713,13 +8754,8 @@ mod tests {
     /// Dragging a shrunk fitting popup back down hands over to the fitting path without a jump.
     #[test]
     fn the_popup_grip_drags_a_shrunk_fitting_popup_back_down() {
-        let mut attrs = serde_json::Map::new();
-        attrs.insert("name".into(), json!("Medium"));
-        for i in 0..9 {
-            attrs.insert(format!("field_{i}"), json!(format!("value {i}")));
-        }
-        let rows = attrs.len();
-        let mut h = popup_harness(vec2(1000., 700.), Value::Object(attrs));
+        let rows = 10;
+        let mut h = popup_harness(vec2(1000., 700.), feature_of("Medium", 9));
         let full = popup_panel(&h, "Medium", rows);
         let at = full.max - vec2(6.0, 6.0);
         h.drag_at(at);
@@ -8746,6 +8782,38 @@ mod tests {
         h.run_steps(2);
         let after = popup_panel(&h, "Medium", rows);
         assert!((after.height() - full.height()).abs() <= 1.5, "after the drop: {}px, not {}", after.height(), full.height());
+    }
+
+    /// A drag that grows past the content height and comes back up still follows the pointer.
+    #[test]
+    fn the_popup_grip_reversing_from_below_content_follows_the_pointer() {
+        let rows = 10;
+        let mut h = popup_harness(vec2(1000., 700.), feature_of("Medium", 9));
+        h.ctx.data_mut(|d| d.insert_temp(egui::Id::unique("identify_popup_limit"), vec2(310.0, 200.0)));
+        h.run_steps(2);
+        let before = popup_panel(&h, "Medium", rows);
+        assert!(before.height() < 250.0, "the seeded cap shows a shorter popup: {}", before.height());
+        let at = before.max - vec2(6.0, 6.0);
+        h.drag_at(at);
+        h.run_steps(1);
+        for step in 1..=5 {
+            h.hover_at(at + vec2(0.0, 30.0 * step as f32));
+            h.run_steps(2);
+        }
+        let tall = popup_panel(&h, "Medium", rows);
+        assert!(tall.height() > 300.0, "dragging down grows to the content height: {}", tall.height());
+        h.hover_at(at + vec2(0.0, 50.0));
+        h.run_steps(2);
+        let back = popup_panel(&h, "Medium", rows);
+        let want = before.height() + 50.0;
+        assert!((back.height() - want).abs() <= 1.5, "at +50px the popup is {want}px, not {}", back.height());
+        h.hover_at(at + vec2(0.0, -2.0));
+        h.run_steps(2);
+        let up = popup_panel(&h, "Medium", rows);
+        let want = before.height() - 2.0;
+        assert!((up.height() - want).abs() <= 1.5, "2px above the press the popup is {want}px, not {}", up.height());
+        h.drop_at(at + vec2(0.0, -2.0));
+        h.run_steps(2);
     }
 
     #[test]
