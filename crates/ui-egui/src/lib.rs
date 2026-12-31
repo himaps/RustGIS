@@ -6069,10 +6069,11 @@ impl RustGisApp {
         let info = ahead.identify_candidates().cloned().unwrap_or(Value::Null);
         let coord = |key| params.get(key).and_then(|v| v.as_f64().or_else(|| v.as_str().and_then(|s| s.trim().parse().ok())));
         if let (false, Some(lon), Some(lat)) = (info.is_null(), coord("lon"), coord("lat")) {
-            // As an Explore click's: a real feature replaces the pop-up, a WMS-only ask waits in
-            // the background while a pinned pop-up shows, and a newer Identify invalidates an
-            // older blank click's hidden candidate.
-            mapview::install_identify(self, info.clone(), rustgis_engine::geom::Coord::new(lon, lat), ahead);
+            // As an Explore click's installation: a real feature replaces the pop-up, a WMS-only
+            // ask waits in the background while a pinned pop-up shows, and a newer Identify
+            // invalidates an older blank click's hidden candidate. The command never owns the
+            // selection, as it always has — not even here, where embedding pages may run it.
+            mapview::install_identify(self, info.clone(), rustgis_engine::geom::Coord::new(lon, lat), ahead, false);
         } else {
             // A blank place: an unpinned pop-up closes; while pinned it stays, as an Explore
             // click's. A newer Identify also lets go of an older click's hidden candidate.

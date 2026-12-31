@@ -175,6 +175,10 @@ pub struct Popup {
     /// While the Identify popup is pinned, the screen point the panel stays at: the map can pan or
     /// zoom under it without moving or hiding it. `None` until the pinned pop-up is first drawn.
     pin_pos: Option<Pos2>,
+    /// The map's name when a hidden candidate was asked, beside its index: a map removed from
+    /// under the index leaves another (a duplicate) in its place, and the candidate must not
+    /// answer there. `None` on a pop-up that never was a hidden candidate.
+    pub(crate) map_name: Option<String>,
     /// Weak identity stamps for vector layers shown in this popup when it opened, so reloads or
     /// edits refresh or close stale attributes without holding a strong `Arc` copy of the table (#2643).
     layer_stamps: Option<Vec<LayerStamp>>,
@@ -264,6 +268,7 @@ impl Popup {
             map,
             opened,
             pin_pos: None,
+            map_name: None,
             layer_stamps: None,
             asks,
             since: web_time::Instant::now(),
@@ -338,9 +343,17 @@ pub(crate) fn start_pixel_read(app: &mut RustGisApp, ahead: rustgis_engine::cmd:
 /// results — asks on their way, not a result) either waits in the background while a pinned
 /// pop-up shows or opens the waiting pop-up as before, and a blank place closes an unpinned
 /// pop-up while a pinned one stays. A newer Identify also invalidates an older blank click's
-/// hidden candidate. Returns whether this call installed the pop-up that `ahead`'s read
-/// belongs to.
-pub(crate) fn install_identify(app: &mut RustGisApp, info: Value, c: Coord, ahead: rustgis_engine::cmd::reads::ReadAhead) -> bool {
+/// hidden candidate. `select` says whether this Identify owns the selection, as a click does:
+/// it selects the feature it found and clears the selection when it found none — the popup
+/// commands pass `false` and leave the selection as it is, as they always have. Returns
+/// whether this call installed the pop-up that `ahead`'s read belongs to.
+pub(crate) fn install_identify(
+    app: &mut RustGisApp,
+    info: Value,
+    c: Coord,
+    ahead: rustgis_engine::cmd::reads::ReadAhead,
+    select: bool,
+) -> bool {
     let found = (!info.is_null()).then_some(&info);
     // A real feature, or only a WMS ask still on its way: an answer that is neither is a blank
     // place.
@@ -350,7 +363,9 @@ pub(crate) fn install_identify(app: &mut RustGisApp, info: Value, c: Coord, ahea
     app.map.pending_identify = None;
     let mut opened_here = false;
     if let Some(v) = found.filter(|_| has_feature) {
-        select_first_found(app, v);
+        if select {
+            select_first_found(app, v);
+        }
         let mut popup = Popup::new(v.clone(), c, app.session.project.active_map, app.session.opened);
         popup.capture_layers(app.session.map());
         app.map.popup = Some(popup);
@@ -359,13 +374,18 @@ pub(crate) fn install_identify(app: &mut RustGisApp, info: Value, c: Coord, ahea
         if app.map.popup_pinned && app.map.popup.is_some() {
             // While pinned, the shown pop-up keeps its place, its selection and its own pixel
             // read: the ask waits in the background as a hidden candidate that takes over only
-            // if it finds a feature ([`follow_asks`]).
-            let probe = Popup::new(v.clone(), c, app.session.project.active_map, app.session.opened);
+            // if it finds a feature ([`follow_asks`]). The candidate is bound to the map it was
+            // asked of by name as well as by index: a map removed from under the index leaves
+            // another (a duplicate) in its place.
+            let mut probe = Popup::new(v.clone(), c, app.session.project.active_map, app.session.opened);
+            probe.map_name = Some(app.session.map().name.clone());
             app.map.pending_identify = Some(probe);
         } else {
-            // As before this change, finding no local row of one's own clears the selection;
-            // the waiting pop-up opens.
-            select_first_found(app, v);
+            // A click owns the selection: finding no local row of its own clears it. The popup
+            // commands leave it as it is while the waiting pop-up opens.
+            if select {
+                select_first_found(app, v);
+            }
             let mut popup = Popup::new(v.clone(), c, app.session.project.active_map, app.session.opened);
             popup.capture_layers(app.session.map());
             app.map.popup = Some(popup);
@@ -374,7 +394,9 @@ pub(crate) fn install_identify(app: &mut RustGisApp, info: Value, c: Coord, ahea
     } else if !app.map.popup_pinned || app.map.popup.is_none() {
         // An empty place closes the pop-up; while pinned it stays open with what it shows
         // selected.
-        clear_selection_quietly(app);
+        if select {
+            clear_selection_quietly(app);
+        }
         app.map.popup = None;
     }
     // Only a call that installed the pop-up this read belongs to may start it: a blank click
@@ -5029,7 +5051,9 @@ fn interact(app: &mut RustGisApp, ui: &mut Ui, resp: &egui::Response, rect: Rect
                 match rustgis_engine::cmd::reads::read_ahead(&mut app.session, "identify", &params) {
                     Ok(ahead) => {
                         let info = ahead.identify_candidates().cloned().unwrap_or(Value::Null);
-                        install_identify(app, info, c, ahead);
+                        // A click owns the selection: it selects what it found and clears what
+                        // it didn't.
+                        install_identify(app, info, c, ahead, true);
                     }
                     Err(error) => app.session.notify(error, true),
                 }
@@ -6158,6 +6182,14 @@ fn follow_asks(app: &mut RustGisApp, ctx: &egui::Context) {
         let Some(probe) = app.map.pending_identify.as_mut() else { break 'candidate };
         // The candidate dies with the map or project it was asked of, as the pop-up does.
         if probe.map != active || probe.opened != opened {
+            drop_candidate = true;
+            break 'candidate;
+        }
+        // By name as well: a map removed from under this index leaves another (a duplicate) in
+        // its place, and the candidate belongs to the map it was asked of, not to whoever sits
+        // at the index now. A candidate built without a name (a test's) passes as before.
+        let same_map = app.session.project.maps.get(active).is_some_and(|m| probe.map_name.as_ref().is_none_or(|name| m.name == *name));
+        if !same_map {
             drop_candidate = true;
             break 'candidate;
         }
@@ -9966,6 +9998,96 @@ mod tests {
         }
         let pp = h.state().map.popup.as_ref().expect("the newer pop-up survives");
         assert!((pp.at.x - 2.0).abs() < 0.2 && (pp.at.y - 2.0).abs() < 0.2, "the late answer does not take the pop-up over");
+    }
+
+    /// A `map.remove` command that deletes the active map leaves a duplicate in its place (the
+    /// same index, the same project, the same named WMS layer): a candidate asked on the
+    /// removed map must not answer there, even with its answer ready for the frame. Its name,
+    /// beside the index, is what tells the maps apart.
+    #[test]
+    fn removing_the_active_map_drops_a_candidates_ready_answer() {
+        let mut s = rustgis_engine::Session::new(rustgis_engine::sample::world_project());
+        let url = "https://wms.example.org/?SERVICE=WMS&VERSION=1.3.0&REQUEST=GetMap&LAYERS=over&STYLES=&CRS=EPSG:3857&BBOX={bbox-epsg-3857}&WIDTH=256&HEIGHT=256&FORMAT=image%2Fpng";
+        s.run("map.addTiles", &json!({"url": url, "name": "Over", "overlay": true})).unwrap();
+        let original = s.project.maps[s.project.active_map].name.clone();
+        // The duplicate holds the same named WMS layer; ask on the original.
+        s.run("map.duplicate", &json!({})).unwrap();
+        s.run("map.activate", &json!({"name": original})).unwrap();
+        let (map, opened) = (s.project.active_map, s.opened);
+        let mut app = RustGisApp::new(s);
+        // The pinned pop-up on the original map, and the blank click's candidate — whose
+        // answer is already in.
+        let mut pp = Popup::new(json!({"layer": "Notes", "attributes": {"name": "A"}}), Coord::new(8.6, 46.65), map, opened);
+        pp.capture_layers(app.session.map());
+        app.map.popup = Some(pp);
+        app.map.popup_pinned = true;
+        app.map.popup_rev = app.session.revision;
+        let mut probe = Popup::new(json!({}), Coord::new(-30.0, 0.0), map, opened);
+        probe.map_name = Some(original.clone());
+        let bern = br#"{"type":"FeatureCollection","features":[{"type":"Feature","properties":{"name":"Bern"},"geometry":null}]}"#;
+        probe.asks.push(Ask {
+            layer: "Over".into(),
+            also: Vec::new(),
+            capabilities: false,
+            request: None,
+            slot: std::sync::Arc::new(std::sync::Mutex::new(Some(Ok((bern.to_vec(), Reach::Local))))),
+        });
+        app.map.pending_identify = Some(probe);
+        // The ordinary command deletes the active map: the duplicate takes index 0, and the
+        // candidate's index and project still match — its name does not.
+        app.session.run("map.remove", &json!({"name": original})).unwrap();
+        follow_asks(&mut app, &egui::Context::default());
+        assert!(app.map.pending_identify.is_none(), "the candidate dies with its map, by name");
+        let pp = app.map.popup.as_ref().expect("the shown pop-up stays as it was");
+        assert!((pp.at.x - 8.6).abs() < 0.001, "the pinned pop-up is untouched by the swap");
+        assert!(
+            results_of(&pp.info).iter().all(|v| v["attributes"]["name"] != "Bern"),
+            "the candidate's answer never took the pop-up over"
+        );
+    }
+
+    /// The `ui.identify` command keeps the selection as it always has: a local feature's pop-up
+    /// opens without selecting it, and a WMS-only waiting pop-up opens without clearing — only
+    /// an Explore click owns the selection (embedding pages run this command).
+    #[test]
+    fn ui_identify_leaves_the_selection_as_the_command_always_has() {
+        let _turn = crate::fetching::turn();
+        use rustgis_engine::render::rustgis_tiles::cache;
+        let (send, requests) = std::sync::mpsc::channel();
+        // Hold only identify requests; tile fetches fail fast and harmlessly.
+        cache::set_fetcher(move |url, done| {
+            let lower = url.to_ascii_lowercase();
+            if lower.contains("request=getcapabilities") || lower.contains("request=getfeatureinfo") {
+                send.send((url, done)).unwrap();
+            } else {
+                done(Err("tile fixture failure".into()));
+            }
+        });
+        let mut h = selection_harness();
+        let url = "https://wms.example.org/?SERVICE=WMS&VERSION=1.3.0&REQUEST=GetMap&LAYERS=over&STYLES=&CRS=EPSG:3857&BBOX={bbox-epsg-3857}&WIDTH=256&HEIGHT=256&FORMAT=image%2Fpng";
+        h.state_mut().run("map.addTiles", json!({"url": url, "name": "Over", "overlay": true})).unwrap();
+        h.state_mut().run("map.popupMode", json!({"mode": "visible"})).unwrap();
+        h.state_mut().run("tool.set", json!({"tool": "explore"})).unwrap();
+        for _ in 0..4 {
+            h.step();
+        }
+        h.state_mut().run("select.rows", json!({"layer": "Points", "rows": [0]})).unwrap();
+        // A local feature's pop-up: it opens, and the earlier selection stays.
+        h.state_mut().run("ui.identify", json!({"lon": 2.0, "lat": 2.0})).unwrap();
+        for _ in 0..2 {
+            h.step();
+        }
+        let pp = h.state().map.popup.as_ref().expect("the command opens the feature's pop-up");
+        assert!((pp.at.x - 2.0).abs() < 0.2 && (pp.at.y - 2.0).abs() < 0.2, "the command's pop-up is at the identified point");
+        assert_eq!(selection_rows(&h), vec![0], "a local feature's pop-up opens without touching the selection");
+        // A WMS-only spot: the waiting pop-up opens, and the selection still stays.
+        h.state_mut().run("ui.identify", json!({"lon": 3.5, "lat": 1.5})).unwrap();
+        for _ in 0..2 {
+            h.step();
+        }
+        assert!(h.state().map.popup.is_some(), "the WMS-only spot opens the waiting pop-up");
+        assert_eq!(selection_rows(&h), vec![0], "a WMS-only pop-up opens without clearing the selection");
+        let _ = requests;
     }
 
     /// Browsing to a service result clears vector selection without an Undo step. A Similar
