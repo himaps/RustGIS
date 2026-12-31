@@ -6040,7 +6040,7 @@ fn follow_asks(app: &mut RustGisApp, ctx: &egui::Context) {
 const POPUP_LIMIT_DEFAULT: egui::Vec2 = egui::Vec2::new(310.0, 360.0);
 /// The smallest size the corner grip can set.
 const POPUP_LIMIT_MIN: egui::Vec2 = egui::Vec2::new(240.0, 120.0);
-/// Upward grip travel on a fitting popup that starts shortening it; more than any sideways drift.
+/// Upward grip travel from the press that starts shortening a fitting popup, so a tremor doesn't.
 const POPUP_GRIP_SHRINK_SLOP: f32 = 2.0;
 
 fn popup(app: &mut RustGisApp, ui: &mut Ui, rect: Rect) {
@@ -6189,8 +6189,10 @@ fn popup(app: &mut RustGisApp, ui: &mut Ui, rect: Rect) {
     }
     egui::Area::new(area).fixed_pos(pos).order(egui::Order::Middle).show(ui.ctx(), |ui| {
         // An Area's ui is bounded by last frame's rect, which would keep a popup shortened by the
-        // grip from growing again; leave room for the cap, the border and the item gaps.
-        let slack = 2.0 + 2.0 * ui.spacing().item_spacing.y;
+        // grip from growing again; leave room for the cap, the 1px borders and the gaps above and
+        // below a picture (or the one gap between header and rows).
+        let gaps = if picture.is_some() { 2.0 } else { 1.0 };
+        let slack = 2.0 + gaps * ui.spacing().item_spacing.y;
         ui.set_max_height(limit.y + slack);
         let frame = egui::Frame::NONE
             .fill(t.menu)
@@ -6401,15 +6403,15 @@ fn popup(app: &mut RustGisApp, ui: &mut Ui, rect: Rect) {
             // From the width shown, which the names can hold wider than the remembered one. Dragged
             // narrower than they allow, it keeps the remembered width.
             let w = if d.x > 0.0 { content_w + d.x } else { limit.x.min(content_w + d.x) };
-            // Overflowing rows follow the pointer through the remembered cap: when the rows
-            // overflow, the cap is the drawn height, so vertical pointer movement moves it (even on
-            // a mostly sideways drag). A fitting popup has no drawn height to follow, so only a
-            // frame that moves mostly upward starts shortening it from its drawn height; sideways
-            // drift during a width drag leaves the remembered height alone.
+            // Overflowing rows follow the pointer through the remembered cap: the cap is the drawn
+            // height, so vertical pointer movement moves it (even during a mostly sideways drag).
+            // A fitting popup has no drawn height to follow: once upward travel past the slop
+            // starts shortening it, the cap starts from the drawn height and follows the pointer
+            // 1:1 (also after sideways travel); width travel alone leaves the remembered height.
             let h = if height_limited {
                 limit.y + d.y
-            } else if d.y < 0.0 && total.y <= -POPUP_GRIP_SHRINK_SLOP && -total.y > total.x.abs() {
-                fitted_cap + d.y
+            } else if total.y <= -POPUP_GRIP_SHRINK_SLOP {
+                fitted_cap + total.y
             } else {
                 limit.y
             };
@@ -8624,9 +8626,9 @@ mod tests {
         );
     }
 
-    /// A drag that starts sideways then goes up shrinks only once upward travel wins, without a jump.
+    /// A drag that starts sideways then goes up still follows the pointer's full upward travel.
     #[test]
-    fn the_popup_grip_after_a_sideways_start_shrinks_without_a_jump() {
+    fn the_popup_grip_after_a_sideways_start_tracks_the_pointer() {
         let mut attrs = serde_json::Map::new();
         attrs.insert("name".into(), json!("Medium"));
         for i in 0..9 {
@@ -8651,7 +8653,7 @@ mod tests {
             assert!(last - now <= 11.5, "step {step}: height jumped from {last} to {now}");
             last = now;
         }
-        assert!((full.height() - last - 20.0).abs() <= 1.5, "only the two mostly-upward frames shrink it: {} -> {last}", full.height());
+        assert!((full.height() - last - 60.0).abs() <= 1.5, "the full 60px upward travel shrinks it: {} -> {last}", full.height());
         h.drop_at(at + vec2(40.0, -60.0));
         h.run_steps(2);
     }
