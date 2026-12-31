@@ -10065,8 +10065,8 @@ mod tests {
 
     /// A `map.remove` command that deletes the active map leaves a duplicate in its place (the
     /// same index, the same project, the same named WMS layer): a candidate asked on the
-    /// removed map must not answer there, even with its answer ready for the frame. Its name,
-    /// beside the index, is what tells the maps apart.
+    /// removed map must not answer there, even with its answer ready for the frame. Its live
+    /// instance, beside the index, is what tells the maps apart.
     #[test]
     fn removing_the_active_map_drops_a_candidates_ready_answer() {
         let mut s = rustgis_engine::Session::new(rustgis_engine::sample::world_project());
@@ -10101,7 +10101,7 @@ mod tests {
         // candidate's index and project still match — its name does not.
         app.session.run("map.remove", &json!({"name": original})).unwrap();
         follow_asks(&mut app, &egui::Context::default());
-        assert!(app.map.pending_identify.is_none(), "the candidate dies with its map, by name");
+        assert!(app.map.pending_identify.is_none(), "the candidate dies with its map, by instance");
         let pp = app.map.popup.as_ref().expect("the shown pop-up stays as it was");
         assert!((pp.at.x - 8.6).abs() < 0.001, "the pinned pop-up is untouched by the swap");
         assert!(
