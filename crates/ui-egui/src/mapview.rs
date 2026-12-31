@@ -6401,14 +6401,15 @@ fn popup(app: &mut RustGisApp, ui: &mut Ui, rect: Rect) {
             // From the width shown, which the names can hold wider than the remembered one. Dragged
             // narrower than they allow, it keeps the remembered width.
             let w = if d.x > 0.0 { content_w + d.x } else { limit.x.min(content_w + d.x) };
-            // Overflowing rows follow the pointer through the remembered cap, not the drawn
-            // height (whose border and gaps would make the cap drift every frame). A fitting
-            // popup shrinks from its drawn height only on a mostly upward drag, so sideways drift
-            // during a width drag leaves the height alone.
+            // Overflowing rows follow the pointer through the remembered cap: when the rows
+            // overflow, the cap is the drawn height, so vertical pointer movement moves it (even on
+            // a mostly sideways drag). A fitting popup has no drawn height to follow, so only a
+            // frame that moves mostly upward starts shortening it from its drawn height; sideways
+            // drift during a width drag leaves the remembered height alone.
             let h = if height_limited {
                 limit.y + d.y
-            } else if total.y <= -POPUP_GRIP_SHRINK_SLOP && -total.y > total.x.abs() {
-                fitted_cap + total.y
+            } else if d.y < 0.0 && total.y <= -POPUP_GRIP_SHRINK_SLOP && -total.y > total.x.abs() {
+                fitted_cap + d.y
             } else {
                 limit.y
             };
@@ -8520,6 +8521,11 @@ mod tests {
         h.ctx.memory(|m| m.area_rect(egui::Id::unique(("identify_popup", &key)))).expect("the popup area is laid out")
     }
 
+    /// The size the corner grip remembers for the next popup, if the grip has set it.
+    fn remembered_limit(h: &egui_kittest::Harness<'_, RustGisApp>) -> Option<egui::Vec2> {
+        h.ctx.data(|d| d.get_temp::<egui::Vec2>(egui::Id::unique("identify_popup_limit")))
+    }
+
     /// On a map too narrow for the longest name, the name wraps: the values keep their column, and
     /// the popup and its close button stay on the map.
     #[test]
@@ -8545,9 +8551,7 @@ mod tests {
     #[test]
     fn the_popup_grip_starts_from_the_width_shown() {
         let long = "seamark:recommended_track:minimum_depth:of_the_track";
-        let limit = |h: &egui_kittest::Harness<'_, RustGisApp>| {
-            h.ctx.data(|d| d.get_temp::<egui::Vec2>(egui::Id::unique("identify_popup_limit"))).map(|l| l.x)
-        };
+        let limit = |h: &egui_kittest::Harness<'_, RustGisApp>| remembered_limit(h).map(|l| l.x);
         for (dx, wider) in [(40.0, 40.0), (-40.0, 0.0)] {
             let mut h = popup_harness(vec2(1000., 700.), json!({"name": "A", long: "1"}));
             let before = popup_panel(&h, "A", 2);
@@ -8572,9 +8576,7 @@ mod tests {
     /// Dragging only the width of a short popup must leave the remembered height cap alone.
     #[test]
     fn resizing_a_short_popup_width_keeps_the_height_limit() {
-        let limit = |h: &egui_kittest::Harness<'_, RustGisApp>| {
-            h.ctx.data(|d| d.get_temp::<egui::Vec2>(egui::Id::unique("identify_popup_limit"))).expect("the grip remembers the limit")
-        };
+        let limit = |h: &egui_kittest::Harness<'_, RustGisApp>| remembered_limit(h).expect("the grip remembers the limit");
         let mut h = popup_harness(vec2(1000., 700.), json!({"name": "Short", "gb": "450000"}));
         let before = popup_panel(&h, "Short", 2);
         assert!(before.height() < 250.0, "the short popup should be {}, not capped", before.height());
@@ -8622,6 +8624,38 @@ mod tests {
         );
     }
 
+    /// A drag that starts sideways then goes up shrinks only once upward travel wins, without a jump.
+    #[test]
+    fn the_popup_grip_after_a_sideways_start_shrinks_without_a_jump() {
+        let mut attrs = serde_json::Map::new();
+        attrs.insert("name".into(), json!("Medium"));
+        for i in 0..9 {
+            attrs.insert(format!("field_{i}"), json!(format!("value {i}")));
+        }
+        let rows = attrs.len();
+        let mut h = popup_harness(vec2(1000., 700.), Value::Object(attrs));
+        let full = popup_panel(&h, "Medium", rows);
+        let at = full.max - vec2(6.0, 6.0);
+        h.drag_at(at);
+        h.run_steps(1);
+        for step in 1..=4 {
+            h.hover_at(at + vec2(10.0 * step as f32, 0.0));
+            h.run_steps(2);
+        }
+        let mut last = popup_panel(&h, "Medium", rows).height();
+        assert!((last - full.height()).abs() <= 1.5, "the sideways part keeps the height: {last}");
+        for step in 1..=6 {
+            h.hover_at(at + vec2(40.0, -10.0 * step as f32));
+            h.run_steps(2);
+            let now = popup_panel(&h, "Medium", rows).height();
+            assert!(last - now <= 11.5, "step {step}: height jumped from {last} to {now}");
+            last = now;
+        }
+        assert!((full.height() - last - 20.0).abs() <= 1.5, "only the two mostly-upward frames shrink it: {} -> {last}", full.height());
+        h.drop_at(at + vec2(40.0, -60.0));
+        h.run_steps(2);
+    }
+
     /// Rows that overflow the height cap can still be resized vertically with the grip.
     #[test]
     fn the_popup_grip_sets_the_height_limit_when_rows_overflow() {
@@ -8643,12 +8677,35 @@ mod tests {
         }
         h.drop_at(at + vec2(0.0, -40.0));
         h.run_steps(2);
-        let y = h
-            .ctx
-            .data(|d| d.get_temp::<egui::Vec2>(egui::Id::unique("identify_popup_limit")).map(|l| l.y))
-            .expect("the grip remembers the limit");
+        let y = remembered_limit(&h).expect("the grip remembers the limit").y;
         let want = POPUP_LIMIT_DEFAULT.y - 40.0;
         assert!((y - want).abs() <= 1.5, "dragging up 40px lowers the remembered height to {want}, not {y}");
+    }
+
+    /// With rows overflowing, the cap is the drawn height, so a mostly sideways drag with upward
+    /// drift still follows the pointer vertically.
+    #[test]
+    fn the_popup_grip_on_overflowing_rows_follows_vertical_drift() {
+        let mut attrs = serde_json::Map::new();
+        attrs.insert("name".into(), json!("Tall"));
+        for i in 0..30 {
+            attrs.insert(format!("field_{i}"), json!(format!("value {i}")));
+        }
+        let rows = attrs.len();
+        let mut h = popup_harness(vec2(1000., 700.), Value::Object(attrs));
+        let before = popup_panel(&h, "Tall", rows);
+        let at = before.max - vec2(6.0, 6.0);
+        h.drag_at(at);
+        h.run_steps(1);
+        for step in 1..=4 {
+            h.hover_at(at + vec2(10.0 * step as f32, -2.5 * step as f32));
+            h.run_steps(1);
+        }
+        h.drop_at(at + vec2(40.0, -10.0));
+        h.run_steps(2);
+        let limit = remembered_limit(&h).expect("the grip remembers the limit");
+        assert!((limit.y - (POPUP_LIMIT_DEFAULT.y - 10.0)).abs() <= 1.5, "drift up 10px lowers the cap to {}, not 350", limit.y);
+        assert!((limit.x - 350.0).abs() <= 1.0, "the width still changed: {limit:?}");
     }
 
     /// Dragging a shrunk fitting popup back down hands over to the fitting path without a jump.
