@@ -6668,7 +6668,7 @@ const POPUP_GRIP_SHRINK_SLOP: f32 = 2.0;
 #[derive(Clone, Copy)]
 struct PopupGripDrag {
     /// The height cap the drag follows while active: the remembered cap when it started on
-    /// overflowing rows, or the full content height once a fitting popup starts shrinking.
+    /// overflowing rows, or the height shown once a fitting popup starts shrinking.
     anchor: f32,
     /// The remembered limit when the drag began, kept so dragging back down restores it.
     original_limit: f32,
@@ -6787,7 +6787,8 @@ fn popup(app: &mut RustGisApp, ui: &mut Ui, rect: Rect) {
     let limit_id = egui::Id::unique("identify_popup_limit");
     let shown_id = egui::Id::unique("identify_popup_shown");
     let space = vec2((rect.width() - 24.0).max(240.0), (rect.height() - 24.0).max(140.0));
-    let limit = ui.ctx().data(|d| d.get_temp::<egui::Vec2>(limit_id)).unwrap_or(POPUP_LIMIT_DEFAULT).min(space);
+    let remembered = ui.ctx().data(|d| d.get_temp::<egui::Vec2>(limit_id)).unwrap_or(POPUP_LIMIT_DEFAULT);
+    let limit = remembered.min(space);
     let last_h = ui.ctx().data(|d| d.get_temp::<f32>(shown_id)).unwrap_or(limit.y);
     // As wide as the longest name with room for the values beside it, or wider if remembered so.
     // The values wrap, so a long one (a web address) doesn't widen it. Rows wider than this would
@@ -6946,6 +6947,8 @@ fn popup(app: &mut RustGisApp, ui: &mut Ui, rect: Rect) {
                         });
                     });
                 let mut picture_h = 0.0;
+                // What the height limit takes off the picture.
+                let mut picture_cut = 0.0;
                 if let Some(picture) = &picture {
                     let shown =
                         egui::Frame::NONE.inner_margin(egui::Margin { left: 12, right: 12, top: 8, bottom: 0 }).show(
@@ -6960,7 +6963,9 @@ fn popup(app: &mut RustGisApp, ui: &mut Ui, rect: Rect) {
                                     let room = (limit.y - header.response.rect.height() - 40.0).max(40.0);
                                     let base: f32 = if picture_is_data { 240.0 } else { 180.0 };
                                     let tallest = base.min(room);
-                                    let scale = (ui.available_width() / size.x.max(1.0)).min(tallest / size.y.max(1.0)).min(1.5);
+                                    let scale_to = |h: f32| (ui.available_width() / size.x.max(1.0)).min(h / size.y.max(1.0)).min(1.5);
+                                    let scale = scale_to(tallest);
+                                    picture_cut = size.y * (scale_to(base) - scale);
                                     ui.add(
                                         egui::Image::new((tex.id(), size * scale))
                                             .corner_radius(CornerRadius::same(6))
@@ -7067,8 +7072,9 @@ fn popup(app: &mut RustGisApp, ui: &mut Ui, rect: Rect) {
                         });
                     });
                 // +0.5 absorbs sub-pixel rounding, so rows that just fit don't count as overflowing.
-                height_limited = rows.content_size.y > rows.inner_rect.height() + 0.5;
-                content_h = header.response.rect.height() + picture_h + rows.content_size.y;
+                // A picture gives way before the rows do, so one cut short counts too.
+                height_limited = picture_cut > 0.5 || rows.content_size.y > rows.inner_rect.height() + 0.5;
+                content_h = header.response.rect.height() + picture_h + picture_cut + rows.content_size.y;
             });
         // The corner grip: dragging it sets the width and the height limit.
         let r = frame.response.rect;
@@ -7102,7 +7108,8 @@ fn popup(app: &mut RustGisApp, ui: &mut Ui, rect: Rect) {
                     drag.up = (drag.up - d.y).max(0.0);
                     if d.y < 0.0 && drag.up >= POPUP_GRIP_SHRINK_SLOP {
                         drag.active = true;
-                        drag.anchor = content_h;
+                        // A narrowing drag can have wrapped the rows past the limit since the press.
+                        drag.anchor = content_h.min(limit.y);
                         // The pointer's y before the buffered upward travel: current = start - up.
                         drag.start_y = total.y + drag.up;
                         drag.up = 0.0;
@@ -7123,7 +7130,15 @@ fn popup(app: &mut RustGisApp, ui: &mut Ui, rect: Rect) {
             } else {
                 limit.y
             };
-            new_limit = Some(vec2(w, h).clamp(POPUP_LIMIT_MIN, space));
+            let mut new = vec2(w, h).clamp(POPUP_LIMIT_MIN, space);
+            // A side the drag leaves alone keeps what is remembered, not what a small map cut it to.
+            if new.x == limit.x {
+                new.x = remembered.x;
+            }
+            if new.y == limit.y {
+                new.y = remembered.y;
+            }
+            new_limit = Some(new);
             ui.ctx().data_mut(|m| m.insert_temp(drag_id, drag));
         }
         ui.ctx().data_mut(|d| d.insert_temp(shown_id, r.height()));
@@ -9781,6 +9796,151 @@ mod tests {
         // Header + picture row + the 40px rows floor + borders and gaps: about 150px. Before the
         // Area was bounded by the view, the rows sank to about 29px and the popup stayed under 140.
         assert!(panel.height() >= 140.0, "the rows keep their floor: the popup is only {}", panel.height());
+    }
+
+    /// Narrowing a fitting popup can wrap its values past the cap. Going up in the same drag then
+    /// shortens it from the height shown, not from its longer content.
+    #[test]
+    fn the_popup_grip_shortens_a_popup_that_overflowed_while_narrowing() {
+        let mut attrs = serde_json::Map::new();
+        attrs.insert("name".into(), json!("Wrapped"));
+        for i in 0..6 {
+            attrs.insert(format!("field_{i}"), json!("a value long enough to wrap when narrow"));
+        }
+        let mut h = popup_harness(vec2(1000., 700.), Value::Object(attrs));
+        h.ctx.data_mut(|d| d.insert_temp(egui::Id::unique("identify_popup_limit"), vec2(500.0, 260.0)));
+        h.run_steps(3);
+        let wide = popup_panel(&h, "Wrapped", 7).height();
+        assert!(wide < 250.0, "it fits while wide: {wide}");
+        let at = grip_drag_point(&h);
+        h.drag_at(at);
+        h.run_steps(1);
+        for step in 1..=5 {
+            h.hover_at(at - vec2(50.0 * step as f32, 0.0));
+            h.run_steps(2);
+        }
+        let narrow = popup_panel(&h, "Wrapped", 7).height();
+        assert!(narrow > 255.0, "narrowed, its rows reach the cap: {narrow}");
+        for step in 1..=4 {
+            h.hover_at(at - vec2(250.0, 10.0 * step as f32));
+            h.run_steps(2);
+            let now = popup_panel(&h, "Wrapped", 7).height();
+            let want = narrow - 10.0 * step as f32;
+            assert!((now - want).abs() <= 1.5, "step {step}: {now}px tall, not {want}");
+        }
+        h.drop_at(at - vec2(250.0, 40.0));
+        h.run_steps(2);
+    }
+
+    /// A picture gives way before the rows do, so a popup with one shrinks and grows with the grip
+    /// without jumping to its full height, in one drag or in two, with a row under it or none.
+    #[test]
+    fn the_popup_grip_resizes_a_popup_with_a_picture() {
+        use base64::Engine;
+        let mut png = std::io::Cursor::new(Vec::new());
+        image::RgbaImage::from_pixel(200, 200, image::Rgba([90, 140, 200, 255])).write_to(&mut png, image::ImageFormat::Png).unwrap();
+        let photo = format!("data:image/png;base64,{}", base64::engine::general_purpose::STANDARD.encode(png.into_inner()));
+        for (attrs, title, rows) in [(json!({"name": "Photo", "photo": photo}), "Photo", 1), (json!({"photo": photo}), "Feature", 0)] {
+            let mut h = popup_harness(vec2(1000., 700.), attrs);
+            let height = |h: &egui_kittest::Harness<'_, RustGisApp>| popup_panel(h, title, rows).height();
+            let full = height(&h);
+            let at = grip_drag_point(&h);
+            h.drag_at(at);
+            h.run_steps(1);
+            let mut last = full;
+            for up in [10.0, 40.0, 70.0, 100.0] {
+                h.hover_at(at - vec2(0.0, up));
+                // Every frame, so that a flicker shows.
+                for _ in 0..4 {
+                    h.run_steps(1);
+                    let now = height(&h);
+                    assert!(now <= last + 1.5, "{title}: {up}px up, it grew from {last} to {now}");
+                    last = now;
+                }
+            }
+            assert!(full - last >= 90.0, "{title}: 100px up shortens it: {full} to {last}");
+            for up in [70.0, 40.0] {
+                h.hover_at(at - vec2(0.0, up));
+                for _ in 0..4 {
+                    h.run_steps(1);
+                    let now = height(&h);
+                    assert!(now >= last - 1.5 && now <= last + 31.5, "{title}: back to {up}px up, it went from {last} to {now}");
+                }
+                last = height(&h);
+            }
+            h.drop_at(at - vec2(0.0, 40.0));
+            h.run_steps(2);
+            let short = height(&h);
+            assert!(full - short >= 25.0, "{title}: it stays shortened: {full} to {short}");
+            // A second drag, downward only, brings the picture back.
+            let at = grip_drag_point(&h);
+            h.drag_at(at);
+            h.run_steps(1);
+            for step in 1..=5 {
+                h.hover_at(at + vec2(0.0, 20.0 * step as f32));
+                h.run_steps(2);
+            }
+            h.drop_at(at + vec2(0.0, 100.0));
+            h.run_steps(2);
+            assert!((height(&h) - full).abs() <= 1.5, "{title}: 100px down restores it: {} not {full}", height(&h));
+        }
+    }
+
+    /// On a map smaller than the remembered size, a drag along one side leaves the other side's
+    /// remembered size alone.
+    #[test]
+    fn resizing_a_popup_on_a_small_map_keeps_the_other_side() {
+        for (size, n, by) in [(vec2(500., 300.), 1, vec2(-40.0, 0.0)), (vec2(300., 700.), 30, vec2(0.0, -40.0))] {
+            let mut h = popup_harness(size, feature_of("Small", n));
+            let at = grip_drag_point(&h);
+            h.drag_at(at);
+            h.run_steps(1);
+            for step in 1..=4 {
+                h.hover_at(at + by * (step as f32 / 4.0));
+                h.run_steps(1);
+            }
+            h.drop_at(at + by);
+            h.run_steps(2);
+            assert_eq!(remembered_limit(&h), Some(POPUP_LIMIT_DEFAULT + by), "on a {size:?} map");
+        }
+    }
+
+    /// In the whole map view, the grip resizes a pinned popup in place without panning the map,
+    /// and unpinning it keeps the size.
+    #[test]
+    fn a_pinned_popup_resizes_in_place_and_keeps_its_size_unpinned() {
+        use egui_kittest::kittest::Queryable;
+        let mut h = selection_harness();
+        h.state_mut().run("tool.set", json!({"tool": "explore"})).unwrap();
+        h.run_steps(4);
+        selection_click(&mut h, [0.5, 0.5]);
+        h.run_steps(3);
+        h.get_by_label("Pin Popup").click();
+        h.run_steps(2);
+        let place = h.state().map.popup.as_ref().unwrap().pin_pos.expect("pinned in place");
+        let camera = h.state().session.map().camera.center;
+        let before = h.get_by_label("Resize Popup").rect().max;
+        let at = grip_drag_point(&h);
+        // From the pin button to the grip first, as a mouse goes, so that isn't part of the drag.
+        h.hover_at(at);
+        h.run_steps(1);
+        h.drag_at(at);
+        h.run_steps(1);
+        for step in 1..=4 {
+            h.hover_at(at + vec2(10.0 * step as f32, 0.0));
+            h.run_steps(1);
+        }
+        h.drop_at(at + vec2(40.0, 0.0));
+        h.run_steps(3);
+        let limit = remembered_limit(&h).expect("the grip remembers the limit");
+        let after = h.get_by_label("Resize Popup").rect().max;
+        assert!((after - before - vec2(40.0, 0.0)).length() <= 1.5, "the corner follows the pointer: {before:?} to {after:?}");
+        assert_eq!(h.state().session.map().camera.center, camera, "the map doesn't pan");
+        assert_eq!(h.state().map.popup.as_ref().expect("it stays open").pin_pos, Some(place), "it stays where it was pinned");
+        h.get_by_label("Unpin Popup").click();
+        h.run_steps(3);
+        assert!(h.state().map.popup.is_some() && !h.state().map.popup_pinned);
+        assert_eq!(remembered_limit(&h), Some(limit), "unpinning keeps the size");
     }
 
     #[test]
