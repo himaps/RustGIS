@@ -4936,7 +4936,7 @@ Removed {id}.	已移除 {id}。
 Removed {name}	已移除 {name}
 Removes the parts of input features that fall inside erase polygons.	移除输入要素中落在擦除多边形内的部分。
 Removes vertices that deviate less than a tolerance (Douglas–Peucker).	移除偏离小于容差的折点（Douglas–Peucker）。
-Removing the unused copies…	正在删除未使用的副本…
+Resize Popup	调整弹窗大小
 Rename	重命名
 Rename Bookmark	重命名书签
 Rename Column	重命名列
