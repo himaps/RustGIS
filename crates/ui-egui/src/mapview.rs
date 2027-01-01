@@ -6296,7 +6296,7 @@ const POPUP_GRIP_SHRINK_SLOP: f32 = 2.0;
 #[derive(Clone, Copy)]
 struct PopupGripDrag {
     /// The height cap the drag follows while active: the remembered cap when it started on
-    /// overflowing rows, or the height shown once a fitting popup starts shrinking.
+    /// overflowing rows, or the full content height once a fitting popup starts shrinking.
     anchor: f32,
     /// The remembered limit when the drag began, kept so dragging back down restores it.
     original_limit: f32,
@@ -6655,6 +6655,10 @@ fn popup(app: &mut RustGisApp, ui: &mut Ui, rect: Rect) {
                             // The key column is as wide as the longest key, even when that is less
                             // than Grid's default minimum column width, or the rows widen the popup
                             // past its header.
+                            // A cell of wrapped text starts one line tall: left to itself it takes the
+                            // height its row had in the last frame, so a popup made wider would keep
+                            // the height its values needed when narrow.
+                            let line_h = ui.spacing().interact_size.y;
                             egui::Grid::new(("popup_grid", key))
                                 .num_columns(2)
                                 .striped(true)
@@ -6666,6 +6670,7 @@ fn popup(app: &mut RustGisApp, ui: &mut Ui, rect: Rect) {
                                         if name_w < longest_w {
                                             ui.scope(|ui| {
                                                 ui.set_width(name_w);
+                                                ui.set_max_height(line_h);
                                                 ui.add(name.wrap());
                                             });
                                         } else {
@@ -6675,6 +6680,7 @@ fn popup(app: &mut RustGisApp, ui: &mut Ui, rect: Rect) {
                                             // A fixed column: long values wrap, and the stripes span it.
                                             ui.set_min_width(value_w);
                                             ui.set_max_width(value_w);
+                                            ui.set_max_height(line_h);
                                             let text = v.as_str().unwrap_or("");
                                             // A web address is a link that opens in the browser (a new
                                             // tab on the web, so the map stays open).
@@ -6732,12 +6738,15 @@ fn popup(app: &mut RustGisApp, ui: &mut Ui, rect: Rect) {
             if !drag.active {
                 // A mostly sideways frame is width travel: its vertical part is drift and drops
                 // out of the buffer, so only genuinely upward motion starts a shrink.
-                if d.y != 0.0 && d.y.abs() > d.x.abs() {
+                if d.y.abs() > d.x.abs() && height_limited {
+                    // Narrowed since the press, the rows wrapped past the limit: from here on they
+                    // overflow, as if the drag had started so.
+                    drag = fresh(true);
+                } else if d.y.abs() > d.x.abs() {
                     drag.up = (drag.up - d.y).max(0.0);
                     if d.y < 0.0 && drag.up >= POPUP_GRIP_SHRINK_SLOP {
                         drag.active = true;
-                        // A narrowing drag can have wrapped the rows past the limit since the press.
-                        drag.anchor = content_h.min(limit.y);
+                        drag.anchor = content_h;
                         // The pointer's y before the buffered upward travel: current = start - up.
                         drag.start_y = total.y + drag.up;
                         drag.up = 0.0;
@@ -9434,38 +9443,63 @@ mod tests {
         assert!(panel.height() >= 140.0, "the rows keep their floor: the popup is only {}", panel.height());
     }
 
-    /// Narrowing a fitting popup can wrap its values past the cap. Going up in the same drag then
-    /// shortens it from the height shown, not from its longer content.
+    /// Narrowing a fitting popup can wrap its values past the cap. Going up or down in the same
+    /// drag then follows the pointer from the height shown.
     #[test]
-    fn the_popup_grip_shortens_a_popup_that_overflowed_while_narrowing() {
+    fn the_popup_grip_follows_a_popup_that_overflowed_while_narrowing() {
         let mut attrs = serde_json::Map::new();
         attrs.insert("name".into(), json!("Wrapped"));
         for i in 0..6 {
-            attrs.insert(format!("field_{i}"), json!("a value long enough to wrap when narrow"));
+            attrs.insert(format!("field_{i}"), json!("a value that fits on one line of a wide popup and takes several in a narrow one"));
         }
-        let mut h = popup_harness(vec2(1000., 700.), Value::Object(attrs));
-        h.ctx.data_mut(|d| d.insert_temp(egui::Id::unique("identify_popup_limit"), vec2(500.0, 260.0)));
-        h.run_steps(3);
-        let wide = popup_panel(&h, "Wrapped", 7).height();
-        assert!(wide < 250.0, "it fits while wide: {wide}");
-        let at = grip_drag_point(&h);
-        h.drag_at(at);
-        h.run_steps(1);
-        for step in 1..=5 {
-            h.hover_at(at - vec2(50.0 * step as f32, 0.0));
+        for by in [-10.0, 10.0] {
+            let mut h = popup_harness(vec2(1200., 700.), Value::Object(attrs.clone()));
+            let height = |h: &egui_kittest::Harness<'_, RustGisApp>| popup_panel(h, "Wrapped", 7).height();
+            let seed = |h: &mut egui_kittest::Harness<'_, RustGisApp>, y: f32| {
+                h.ctx.data_mut(|d| d.insert_temp(egui::Id::unique("identify_popup_limit"), vec2(900.0, y)));
+                h.run_steps(4);
+            };
+            // The cap is just above what the wide popup needs, whatever the fonts.
+            seed(&mut h, 600.0);
+            let wide = height(&h);
+            seed(&mut h, wide + 5.0);
+            assert!((height(&h) - wide).abs() <= 1.0, "it fits while wide: {wide}");
+            let at = grip_drag_point(&h);
+            h.drag_at(at);
+            h.run_steps(1);
+            for step in 1..=6 {
+                h.hover_at(at - vec2(100.0 * step as f32, 0.0));
+                h.run_steps(2);
+            }
+            let narrow = height(&h);
+            assert!(narrow > wide + 5.0, "narrowed, its rows reach the cap: {wide} to {narrow}");
+            for step in 1..=4 {
+                h.hover_at(at + vec2(-600.0, by * step as f32));
+                h.run_steps(2);
+                let want = narrow + by * step as f32;
+                assert!((height(&h) - want).abs() <= 1.5, "step {step} of {by}: {}px tall, not {want}", height(&h));
+            }
+            h.drop_at(at + vec2(-600.0, by * 4.0));
             h.run_steps(2);
         }
-        let narrow = popup_panel(&h, "Wrapped", 7).height();
-        assert!(narrow > 255.0, "narrowed, its rows reach the cap: {narrow}");
-        for step in 1..=4 {
-            h.hover_at(at - vec2(250.0, 10.0 * step as f32));
-            h.run_steps(2);
-            let now = popup_panel(&h, "Wrapped", 7).height();
-            let want = narrow - 10.0 * step as f32;
-            assert!((now - want).abs() <= 1.5, "step {step}: {now}px tall, not {want}");
-        }
-        h.drop_at(at - vec2(250.0, 40.0));
-        h.run_steps(2);
+    }
+
+    /// Widening a popup until its values fit on one line takes away the height they wrapped to.
+    #[test]
+    fn widening_a_popup_shortens_the_rows_that_no_longer_wrap() {
+        let long = "a value that fits on one line of a wide popup and takes several in a narrow one";
+        let height_at = |h: &mut egui_kittest::Harness<'_, RustGisApp>, w: f32| {
+            h.ctx.data_mut(|d| d.insert_temp(egui::Id::unique("identify_popup_limit"), vec2(w, 600.0)));
+            h.run_steps(4);
+            popup_panel(h, "Short", 3).height()
+        };
+        let mut h = popup_harness(vec2(1200., 700.), json!({"name": "Short", "a": long, "b": long}));
+        let mut one_line = popup_harness(vec2(1200., 700.), json!({"name": "Short", "a": "x", "b": "x"}));
+        let want = height_at(&mut one_line, 900.0);
+        let narrow = height_at(&mut h, 300.0);
+        assert!(narrow > want + 10.0, "narrow, the values wrap: {narrow}, one line each {want}");
+        let wide = height_at(&mut h, 900.0);
+        assert!((wide - want).abs() <= 1.0, "wide, each takes one line: {wide}px tall, not {want}");
     }
 
     /// A picture gives way before the rows do, so a popup with one shrinks and grows with the grip
