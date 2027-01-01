@@ -6164,7 +6164,8 @@ fn follow_asks(app: &mut RustGisApp, ctx: &egui::Context) {
                 pp.index = index_after(&before, index, info["results"].as_array().map(Vec::as_slice).unwrap_or_default());
             }
             pp.info = info;
-            if waited {
+            // A popup command's pop-up leaves the selection alone, whichever answer lands.
+            if waited && pp.select_owned {
                 select_shown(app);
             }
         }
@@ -10178,6 +10179,9 @@ mod tests {
             request: None,
             slot: std::sync::Arc::new(std::sync::Mutex::new(Some(Ok((bern.to_vec(), Reach::Local))))),
         });
+        // A second WMS layer, whose answer comes after the first one promoted the candidate.
+        let later: crate::Slot<Result<(Vec<u8>, Reach), String>> = crate::Slot::default();
+        probe.asks.push(Ask { layer: "Over".into(), also: Vec::new(), capabilities: false, request: None, slot: later.clone() });
         app.map.pending_identify = Some(probe);
         follow_asks(&mut app, &egui::Context::default());
         let pp = app.map.popup.as_ref().expect("the answer's feature takes the pop-up's place");
@@ -10187,6 +10191,36 @@ mod tests {
             1,
             "a command's promotion leaves the selection as it is"
         );
+        let basel = br#"{"type":"FeatureCollection","features":[{"type":"Feature","properties":{"name":"Basel"},"geometry":null}]}"#;
+        *later.lock().unwrap() = Some(Ok((basel.to_vec(), Reach::Local)));
+        follow_asks(&mut app, &egui::Context::default());
+        let pp = app.map.popup.as_ref().expect("the promoted pop-up stays");
+        assert_eq!(pp.info["results"].as_array().map(Vec::len), Some(2), "the later answer landed: {}", pp.info);
+        assert_eq!(
+            app.session.map().layer_by_name("Countries").unwrap().selection.len(),
+            1,
+            "a later answer leaves the selection as it is"
+        );
+    }
+
+    /// With the sticky pin on but no result shown, a second WMS-only click replaces the waiting
+    /// pop-up: the first click's answer must not discard the newer request.
+    #[test]
+    fn the_newest_wms_only_click_replaces_a_pinned_waiting_popup() {
+        let _turn = crate::fetching::turn();
+        let (mut h, requests) = wms_selection_harness();
+        h.state_mut().map.popup_pinned = true;
+        selection_click(&mut h, [3.5, 1.5]);
+        h.run_steps(2);
+        let (_, first) = requests.try_recv().expect("the first click asks the WMS layer");
+        selection_click(&mut h, [1.5, 3.5]);
+        h.run_steps(2);
+        assert!(h.state().map.pending_identify.is_none(), "no candidate waits behind a pop-up without a result");
+        first(Err("WMS fixture failure".into()));
+        h.run_steps(3);
+        let pp = h.state().map.popup.as_ref().expect("the newer request's pop-up is still open");
+        assert!((pp.at.x - 1.5).abs() < 0.2 && (pp.at.y - 3.5).abs() < 0.2, "the pop-up is the newer click's: {:?}", pp.at);
+        assert!(!pp.asks.is_empty(), "the newer request still waits for its answer");
     }
 
     /// A waiting pop-up that the user pins keeps its place when its answer comes up empty: it
