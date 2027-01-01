@@ -95,14 +95,17 @@
   <link rel="stylesheet" href="style.css" />
 </head>
 <body>
-<header id="title-block-header">
-<h1 class="title">AI Assistant</h1>
-</header>
 <nav id="TOC" role="doc-toc">
 <h2 id="toc-title">Contents</h2>
 <ul>
 <li><a href="#ai-assistant" id="toc-ai-assistant">AI Assistant</a>
 <ul>
+<li><a href="#access" id="toc-access">Access</a></li>
+<li><a href="#choose-who-answers" id="toc-choose-who-answers">Choose who
+answers</a></li>
+<li><a href="#connect-my-agent" id="toc-connect-my-agent">Connect my
+agent</a></li>
+<li><a href="#on-a-phone" id="toc-on-a-phone">On a phone</a></li>
 <li><a href="#turning-the-assistant-off"
 id="toc-turning-the-assistant-off">Turning the assistant off</a></li>
 <li><a href="#attaching-pictures" id="toc-attaching-pictures">Attaching
@@ -110,6 +113,14 @@ pictures</a></li>
 <li><a href="#choosing-a-model" id="toc-choosing-a-model">Choosing a
 model</a>
 <ul>
+<li><a href="#amazon-bedrock" id="toc-amazon-bedrock">Amazon
+Bedrock</a></li>
+<li><a href="#steps" id="toc-steps">Steps</a></li>
+<li><a href="#long-runs" id="toc-long-runs">Long runs</a></li>
+<li><a href="#tokens-and-effort" id="toc-tokens-and-effort">Tokens and
+effort</a></li>
+<li><a href="#openrouter-private-routing"
+id="toc-openrouter-private-routing">OpenRouter private routing</a></li>
 <li><a href="#signing-in-with-chatgpt"
 id="toc-signing-in-with-chatgpt">Signing in with ChatGPT</a></li>
 </ul></li>
@@ -134,11 +145,12 @@ conversations</a></li>
 </ul>
 </nav>
 <h1 id="ai-assistant">AI Assistant</h1>
-<figure markdown="span">
-  ![The AI Assistant pane: asked for the five most populous African countries, it read the Countries table, selected them and zoomed to them](https://assets.rustgis.app/images/assistant.webp)
-  <figcaption>The AI Assistant selects the five most populous African countries and zooms to them.</figcaption>
+<figure>
+<img src="https://assets.rustgis.app/images/assistant.webp"
+alt="The AI Assistant selects the five most populous African countries and zooms to them." />
+<figcaption aria-hidden="true">The AI Assistant selects the five most
+populous African countries and zooms to them.</figcaption>
 </figure>
-
 <p><strong>Analyze › AI Assistant</strong> (also View › Windows, or
 Command Search) opens a chat pane. Ask a question about your data or say
 what to do with the map, and the assistant answers by running RustGIS
@@ -152,17 +164,30 @@ population."</li>
 <li>"Switch to a dark basemap and hide the rivers."</li>
 </ul>
 <p>Each step it takes shows in the conversation (click one to see its
-parameters and result). Project edits use the usual undo history, so
-Ctrl+Z takes them back; undo does not remove exported files or reverse
-actions outside the project. Check the tool results and map rather than
-relying only on the model's reply. Commands that would read or write
-files, connect to an address on the internet, run a plugin, script, task
-or model, or replace the project wait for you: <strong>Allow</strong> or
-<strong>Decline</strong>. SQL queries also ask, because SQL can access
-files and the network. <strong>Allow such actions for this
-conversation</strong> remembers the exact command and all its
-parameters, not general access to a file or server. Plugin commands and
-tools, user automation and project replacement ask every time.</p>
+parameters and result). It can run several commands in one step, which
+one Ctrl+Z takes back together. Project edits use the usual undo
+history, so Ctrl+Z takes them back; undo does not remove exported files
+or reverse actions outside the project. Check the tool results and map
+rather than relying only on the model's reply. The Undo arrow below a
+reply takes back its project edits together. Hover over it to see what
+changed, or tap the arrow on a phone to open the details and confirm.
+Undo any later changes first. If Undo History no longer reaches the
+whole reply, the details explain why the action is unavailable. Once the
+whole reply is undone, the Redo arrow restores its edits. The details
+for a reply that uses files say “Any files this reply touched stay where
+they are.” A step that gives a command or tool a parameter it doesn't
+take is refused and changes nothing, so a misspelt key never leaves part
+of a change to undo; the assistant sees the parameters it takes and
+tries again.</p>
+<p>At the <a href="#access"><strong>Ask</strong> access level</a>,
+choose <strong>Allow</strong> or <strong>Decline</strong> when a command
+would read or write files, connect to an address on the internet, run a
+plugin, script, task or model, or replace the project. SQL queries also
+ask because SQL can access files and the network. <strong>Don't ask
+again for exactly this action</strong> remembers the exact command and
+all its parameters, not general access to a file or server. Plugin
+commands and tools, user automation and project replacement ask every
+time.</p>
 <p>The approval freezes the ordered operations shown, including tool
 defaults, target layers, selected layers used implicitly, and the
 current source and account choices. Changing those, editing a task or
@@ -185,8 +210,237 @@ earlier messages when the message box is empty or showing a recalled
 message. Drag the grip above it to resize it. <strong>Stop</strong> ends
 the current assistant run; background local-agent threads have their own
 Stop controls.</p>
+<p>Type <code>@</code> in the message box and pick a layer by name. For
+example, <code>@Countries</code> refers to Countries and
+<code>@"Major Roads"</code> refers to Major Roads. The mention stays in
+your message as text. When you send it, the Assistant gives the provider
+the named layer's type, feature count, fields and extent where
+available. You can type the same syntax with
+<code>rustgis-cli ask</code>. An unknown layer name stays in the message
+as typed.</p>
 <p>From the command line, <code>rustgis-cli ask</code> sends one request
-(see <a href="https://rustgis.app/cli/">Command Line</a>).</p>
+(see <a href="https://rustgis.app/cli/#asking-the-ai-assistant">Command Line</a>).</p>
+<h2 id="access">Access</h2>
+<p><strong>Access</strong>, above the message box, says what the
+assistant runs without asking.</p>
+<table>
+<thead>
+<tr>
+<th>Level</th>
+<th>Runs without asking</th>
+<th>Still asks</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><strong>Ask</strong></td>
+<td>Project edits</td>
+<td>Files, the internet, SQL, scripts, tasks, notebooks, models,
+plugins, app settings and replacing the project</td>
+</tr>
+<tr>
+<td><strong>Project folder</strong></td>
+<td>Also Add Data (and listing a file's layers or columns) for files in
+the saved project's folder, and Export Map, Export Features, Export
+Table and the geoprocessing history's code
+(<code>gp.historyScript</code>, <code>gp.historyCode</code> with a
+<code>.py</code>, <code>.sh</code> or <code>.txt</code>
+<code>path</code>) to new files there</td>
+<td>Everything else Ask asks about: overwriting a file, files elsewhere,
+hidden or linked ones, every other file command, the internet, SQL,
+scripts and plugins</td>
+</tr>
+<tr>
+<td><strong>Full access, for this session</strong></td>
+<td>Also file operations with known, ordinary inputs and destinations,
+the internet, scripts, tasks, notebooks, models and installed
+plugins</td>
+<td>Protected file paths, operations whose file inputs or destinations
+RustGIS cannot fully identify in advance, SQL queries, and changes to
+plugins, the GeoLibre tools, connections, sign-ins, saved credentials or
+app settings. The session log and the session script, S3 bucket listings
+that use a connection, and replacing the project also require
+approval.</td>
+</tr>
+</tbody>
+</table>
+<p><strong>Project folder</strong> needs a saved project: it works in
+the folder holding the <code>.rgis</code> file, and the assistant is
+told that folder's path. An unsaved project (or one opened from a
+package) has no folder, and one saved in your home folder or above it is
+too broad: the level then asks as <strong>Ask</strong> does, and says so
+under the choice. Use paths inside that folder tree, without hidden
+names or links: a full path without parent traversals, or one relative
+to the folder, which is read from it. An export needs an unused
+basename. Every file the operation might open, including a linked
+layer's source that an export reopens, must be identified and inside the
+tree. Protected app files and paths that cannot be identified need fresh
+approval.</p>
+<p>Add Data runs without approval for CSV, TSV, TXT, DAT, XLSX, GeoJSON,
+JSON, GPX, GeoPackage, FlatGeobuf, Parquet, Shapefile and GeoTIFF files
+within the folder. Every file of the same name beside it (a Shapefile's
+<code>.shx</code>, <code>.dbf</code>, <code>.prj</code> and
+<code>.cpg</code>, a GeoTIFF's world file, <code>.aux.xml</code>,
+<code>.ovr</code> and <code>.prj</code>, the QGIS style) must be a plain
+file there too, not a link, and each is checked again as it is opened,
+also when a linked layer reads it later. The Assistant's add reads only
+the pictures embedded in that style, never one it names by file. Formats
+with unresolved companion files or external references, such as VRT and
+KML, still ask. Saving a project directly in Documents makes the whole
+Documents tree available for these operations. Checks are made just
+before the command runs. They exclude hard-linked files, and cannot
+prevent concurrent changes to files or links after the check. The
+desktop default changed from <strong>Ask</strong> to <strong>Project
+folder</strong> for profiles without a saved choice, including profiles
+from older versions. To go back to <strong>Ask</strong>, choose it in
+<strong>Access</strong> above the message box. RustGIS remembers an
+explicit <strong>Ask</strong> or <strong>Project folder</strong> choice.
+The phone starts at <strong>Ask</strong>, and the browser starts at
+<strong>Ask</strong> because it has no project folder to offer.</p>
+<p>Full access is never saved: a launch returns to the remembered level,
+and turning the assistant off ends it. While it is on, a warning above
+the message box and <strong>Assistant: full access</strong> in the
+status bar say so; <strong>Back to Ask</strong>, or a click on the
+status bar, ends it, from the assistant's next action on. On a phone, a
+warning and <strong>Back to Ask</strong> also appear above the bar when
+the assistant is idle and its sheet is closed. Subagents work at the
+same level.</p>
+<p>All levels ask before changing the default raster style
+(<code>raster.setDefaultStyle</code>), which is an app setting, and
+before excluding features from Needs attention
+(<code>attention.exclude</code>), as the reason is saved with the
+project as yours: the card shows it with the layer and how many shapes.
+When an operation still asks at Full access, it needs fresh approval
+even if you previously approved it in Ask. Import QGIS and GeoLibre
+projects yourself because the files and web addresses they name cannot
+be reviewed before opening them. If you approve an Assistant's QGIS
+style import, only the marker pictures embedded in the style are read,
+not those it names by file; a marker this leaves without its picture is
+reported as <code>dropped.style-picture</code>. A connected agent's QGIS
+project import can run under its explicit full grant and follows the
+same picture rule. A style passed with <code>layer.addDataText</code> or
+<code>layer.addDataBytes</code> as <code>qgisStyleText</code> has no
+folder, so a picture it names by file cannot be read for any caller and
+is reported as <code>dropped.marker-picture</code>; embed that picture
+instead.</p>
+<p>With full access, a layer or web page written to mislead the model
+can have it overwrite data files or send data out without asking. Use it
+with data and models you trust, and check what the conversation says it
+ran. RustGIS refuses external runners it hasn't reviewed. A task,
+notebook or model that came from a file or was made by an assistant,
+agent or plugin can only edit the project.</p>
+<p>In the browser there are no files on disk to read or write: exports
+download, and full access lasts until you close or reload the page.</p>
+<p>The choice covers only the assistant built into RustGIS. <a
+href="#connect-my-agent">Connected agents</a> keep their own settings,
+as do the <a href="#agents-on-this-computer">agents on this computer</a>
+that the assistant hands tasks to. Handing one a task still asks unless
+you turned that off for them.</p>
+<h2 id="choose-who-answers">Choose who answers</h2>
+<p>In the desktop app, until you choose an AI, the pane shows the ways
+to use one.</p>
+<p>On a computer, the top of the chat pane says who answers.
+<strong>AI</strong> names it, such as <strong>ChatGPT</strong>,
+<strong>Gemini</strong> or <strong>Ollama</strong>: a service that
+carries many makers' models, such as OpenRouter or Opper, goes by its
+own name. <strong>Another AI…</strong> shows the choices to set up a
+different one. <strong>Using</strong> says how it is reached and with
+which model, such as <strong>Your API key</strong> or <strong>Your
+ChatGPT account</strong>. When there is more than one way, it is a menu:
+choosing one that isn't set up yet opens the settings for its key or
+sign-in. The browser and phone choose in the settings.</p>
+<p>Some accounts only work in their own agent, such as a Google account
+in Google Antigravity CLI, a GitHub Copilot plan in GitHub Copilot CLI
+and a Cursor plan in Cursor. When RustGIS finds that agent on this
+computer, it is offered here: <strong>Gemini</strong> with <strong>Your
+Google account</strong>, <strong>GitHub Copilot</strong> and
+<strong>Cursor</strong>. goose and OpenCode, which run the AI you set up
+in them, appear under their own names. Codex, Gemini CLI and Claude Code
+are not offered here: RustGIS reaches the same ChatGPT account and
+Gemini key itself, and Anthropic's terms don't cover a Claude plan used
+this way. You can still <a href="#connect-my-agent">connect them</a> or
+have the assistant <a href="#agents-on-this-computer">hand them
+tasks</a>.</p>
+<p>If you install an agent while RustGIS is open, open Assistant
+settings to refresh the list. Install <code>rustgis-cli</code> beside
+the desktop app, or use the standard macOS CLI installation in <a
+href="https://rustgis.app/installation/">Installation</a>.</p>
+<p>OpenCode's default Build mode cannot confirm Ask or Project folder
+permissions. Before sending, configure OpenCode to start in a mode that
+asks for approval. An already active Plan mode is accepted for read-only
+work. RustGIS refuses an unrecognized mode instead of assuming it is
+safe.</p>
+<p>Sign in through the agent's own app or terminal first. The agent uses
+its own account, limits and costs. Sending a message starts it. The chat
+shows the agent's steps and asks for approvals there.
+<strong>Access</strong> applies both here and in agent windows. The
+agent's own shell, files and web access follow its permissions. You can
+undo project edits made through RustGIS commands.</p>
+<p>When an agent says which models it offers, <strong>Model</strong>
+shows the one in use and lets you choose another between messages. A new
+session starts with the agent's own default.</p>
+<p><strong>Stop</strong> ends the agent session. The next message starts
+a fresh session. Closing the pane, switching to another right-hand pane,
+opening the Project backstage or another project, or choosing another AI
+(including <strong>Another AI…</strong>) or route also ends the current
+agent session. This keeps an agent from waiting for approvals in a pane
+you cannot see. <strong>Connect my agent</strong> in that menu leaves it
+running and shows its approvals; to end it, go <strong>Back to the
+conversation</strong> and click <strong>Stop</strong>. <strong>Turn
+Off</strong>, on that page while agents are let in, also ends it, and
+disconnects every other agent. To return to the built-in conversation,
+choose the provider you set up (such as <strong>ChatGPT</strong>) under
+<strong>AI</strong> if it isn't already selected. Then choose its
+provider route under <strong>Using</strong>, where offered, such as
+<strong>Your API key</strong> or <strong>Your ChatGPT account</strong>.
+For example, when <strong>AI</strong> already says
+<strong>Gemini</strong>, choose <strong>Your API key</strong> under
+<strong>Using</strong> to return from Antigravity. goose and OpenCode
+have no <strong>Using</strong> row: choose your provider under
+<strong>AI</strong>. Choosing an agent starts that agent instead.</p>
+<h2 id="connect-my-agent">Connect my agent</h2>
+<p>If you already use Claude Code, Codex, Cursor or another agent that
+speaks MCP, you can keep using it in its own terminal or app, with its
+own sign-in, and have it work on the map you have open. On the desktop,
+choose <strong>Connect my agent</strong> on the Assistant's first page
+or in the <strong>AI</strong> menu at the top of the conversation. If a
+page to set up an AI opened, click <strong>Back to choices</strong>
+first. The view has the button that lets agents in (off until you click
+it), a setup prompt and the commands to copy, a connection test, and who
+is connected. <strong>Connected agent access</strong> uses the same Ask,
+Project folder and Full access levels as the built-in assistant. It
+starts at Project folder when no choice is saved. To go back, choose
+<strong>Ask</strong> under <strong>Connected agent access</strong>. Full
+access lasts until RustGIS closes or you turn agents off. The app shows
+approvals for connected agents and file bridge scripts in a separate
+window. See <a href="https://rustgis.app/mcp/#managing-the-open-desktop-app">Managing
+the open desktop app</a>.</p>
+<p>When one of these agents is installed on your computer, an empty
+conversation offers to show you how to connect it. Nothing is turned on
+for you, and <strong>Not now</strong> keeps the offer from coming
+back.</p>
+<p>The entry isn't in the web app or the phone's touch interface: a web
+page can't be reached by an agent on your computer, and the agents don't
+run on a phone.</p>
+<h2 id="on-a-phone">On a phone</h2>
+<p>In the <a href="field-work.html#the-touch-interface">touch
+interface</a> nothing of the assistant shows until a provider is set up:
+<strong>Set Up the Assistant</strong>, in the More sheet, chooses the
+provider, its model and its key. Then the bar has an
+<strong>Assistant</strong> button, which opens the conversation in a
+sheet. Tap the message box to type in the phone's own text field (with
+its paste, suggestions and dictation). Tap <strong>Done</strong> to pick
+a layer if the draft ends in an <code>@</code> mention, then tap
+<strong>Send</strong>. The sheet stands half up, to see the map with the
+conversation, or full for reading and typing. The arrow beside its
+<strong>×</strong> switches, and a swipe up or down on its heading moves
+it a step. Lowered while the assistant works, a strip over the bar says
+what it is doing and has <strong>Stop</strong>. Tap its words to raise
+the sheet again. Approvals are a card with <strong>Allow</strong> and
+<strong>Decline</strong>. The <a href="#access">Access</a> buttons are
+above the message box. With Full access, the sheet shows a warning and
+<strong>Back to Ask</strong>. The gear in the heading opens settings.
+Set up ChatGPT sign-in in the desktop interface.</p>
 <h2 id="turning-the-assistant-off">Turning the assistant off</h2>
 <p>The AI Assistant is an <a href="index.html#extensions">extension</a>,
 on until you turn it off in <strong>Plugins › Extensions</strong> (on a
@@ -234,12 +488,16 @@ when the assistant needs to see it once more.</p>
 To place a scanned map, use georeferencing with control points rather
 than asking the model where things are.</p>
 <h2 id="choosing-a-model">Choosing a model</h2>
-<p>Click the model name or the gear to open the settings. The assistant
-works with:</p>
+<p>On the desktop, click the gear, then <strong>Change</strong> beside
+<strong>AI</strong> or <strong>Model</strong> (<strong>Model and
+key</strong> for an AI with a key); the providers that take a key are
+under <strong>Use an API key</strong>. In the browser and on a phone,
+click the model name or the gear. The assistant works with:</p>
 <table>
 <thead>
 <tr>
 <th>Provider</th>
+<th>Description</th>
 <th>Default model</th>
 <th>Key</th>
 </tr>
@@ -247,6 +505,9 @@ works with:</p>
 <tbody>
 <tr>
 <td>Anthropic</td>
+<td>Anthropic's own API, from the makers of Claude. API requests aren't
+used for training; content may be kept for safety checks, with
+exceptions to the standard 30-day deletion period.</td>
 <td><code>claude-opus-5-5</code></td>
 <td><a
 href="https://console.anthropic.com/settings/keys">console.anthropic.com</a>,
@@ -254,6 +515,9 @@ or <code>ANTHROPIC_API_KEY</code></td>
 </tr>
 <tr>
 <td>OpenAI</td>
+<td>OpenAI's own API, from the makers of GPT. API requests aren't used
+for training by default; abuse monitoring logs may be kept up to 30
+days, with legal and safety exceptions.</td>
 <td><code>gpt-5.5</code></td>
 <td><a
 href="https://platform.openai.com/api-keys">platform.openai.com</a>, or
@@ -261,12 +525,20 @@ href="https://platform.openai.com/api-keys">platform.openai.com</a>, or
 </tr>
 <tr>
 <td>ChatGPT (sign in)</td>
+<td>OpenAI's models, billed to your ChatGPT plan. On a personal plan,
+ChatGPT's "Improve the model" setting decides whether requests are used
+for training; Business, Enterprise and Edu plans aren't trained on by
+default.</td>
 <td>the first model in your account’s current catalog</td>
 <td>none: <strong>Continue with ChatGPT</strong> to use your ChatGPT
 plan (desktop app and command line)</td>
 </tr>
 <tr>
 <td>Google Gemini</td>
+<td>Google's own API. With a free key, Google may use requests to
+improve its products and people may read them; a Cloud project with
+billing turns that off. In the EEA, Switzerland and the UK, paid-service
+data terms also cover free use.</td>
 <td><code>gemini-3.8-flash</code></td>
 <td><a
 href="https://aistudio.google.com/apikey">aistudio.google.com</a>, or
@@ -274,18 +546,28 @@ href="https://aistudio.google.com/apikey">aistudio.google.com</a>, or
 </tr>
 <tr>
 <td>OpenRouter</td>
+<td>A US gateway to hundreds of models. OpenRouter doesn't keep request
+content by default. With Private routing on (the default), RustGIS asks
+it to skip endpoints that may train on requests.</td>
 <td><code>openrouter/auto</code></td>
 <td><a href="https://openrouter.ai/keys">openrouter.ai</a>, or
 <code>OPENROUTER_API_KEY</code></td>
 </tr>
 <tr>
 <td>Ollama (local)</td>
+<td>Models you run with Ollama on this computer or a server of your own.
+Requests go to the server at the chosen address; its models and
+configuration determine any onward use.</td>
 <td><code>qwen3</code></td>
 <td>none; the server from <code>OLLAMA_BASE_URL</code> (default
-<code>http://localhost:11434</code>)</td>
+<code>http://localhost:11434</code>). Signed in with
+<code>ollama signin</code>, it also runs the <code>:cloud</code> models
+it lists</td>
 </tr>
 <tr>
 <td>OpenAI-compatible</td>
+<td>Any service or local server that speaks OpenAI's API. What happens
+to requests is up to the service at the chosen address.</td>
 <td>—</td>
 <td>LM Studio, vLLM, llama.cpp…: <code>OPENAI_COMPATIBLE_BASE_URL</code>
 (default <code>http://localhost:1234/v1</code>), with an optional
@@ -293,6 +575,10 @@ href="https://aistudio.google.com/apikey">aistudio.google.com</a>, or
 </tr>
 <tr>
 <td>Requesty</td>
+<td>A UK gateway to hundreds of models, which can move to another
+service when one fails. It logs requests up to 30 days by default; you
+can turn that off for each key. Some upstreams train on requests on paid
+plans too; Requesty may also train on free-plan requests.</td>
 <td><code>anthropic/claude-sonnet-5-5</code></td>
 <td><a href="https://app.requesty.ai/api-keys">app.requesty.ai</a>, or
 <code>REQUESTY_API_KEY</code>; for the EU, set the
@@ -301,51 +587,301 @@ href="https://aistudio.google.com/apikey">aistudio.google.com</a>, or
 </tr>
 <tr>
 <td>TrustedRouter</td>
+<td>A US gateway to models from many services, run on servers whose
+software can be checked independently. The gateway doesn't keep request
+content; each service behind it follows its own policy and may keep or
+train on requests.</td>
 <td><code>trustedrouter/auto</code></td>
 <td><a href="https://trustedrouter.com">trustedrouter.com</a>, or
 <code>TRUSTEDROUTER_API_KEY</code></td>
 </tr>
 <tr>
 <td>Opper</td>
+<td>A Swedish gateway to hundreds of models, built for keeping data in
+the EU. It doesn't store request content by default, but a model name
+without a route prefix may run outside the EU.</td>
 <td><code>claude-sonnet-5-5</code></td>
 <td><a href="https://platform.opper.ai">platform.opper.ai</a>, or
 <code>OPPER_API_KEY</code></td>
 </tr>
+<tr>
+<td>Mistral</td>
+<td>Mistral AI's own API, from France. Paid API requests aren't used for
+training by default; on a free account, turn training off under Privacy
+in the admin panel. Labs and Preview models may train regardless of that
+setting.</td>
+<td><code>mistral-small-2603</code></td>
+<td><a
+href="https://console.mistral.ai/api-keys">console.mistral.ai</a>, or
+<code>MISTRAL_API_KEY</code>; for <a
+href="https://docs.mistral.ai/inference/regional-inference">EU
+inference</a>, set <strong>Address</strong> to
+<code>https://api.eu.mistral.ai/v1</code> (supported models only; 10%
+surcharge)</td>
+</tr>
+<tr>
+<td>Ollama Cloud</td>
+<td>Open models that Ollama runs in its cloud, mainly in the United
+States and at times in Europe. Ollama says it doesn't store or log
+prompts and responses and doesn't train on them; it keeps usage
+metadata.</td>
+<td><code>gpt-oss:120b</code></td>
+<td><a href="https://ollama.com/settings/keys">ollama.com</a>, or
+<code>OLLAMA_API_KEY</code>; model names are the cloud catalog's,
+without <code>-cloud</code></td>
+</tr>
+<tr>
+<td>Amazon Bedrock Runtime</td>
+<td>Amazon Web Services (US) runs the models. Prompts and replies aren't
+used to train them. AWS may retain them for abuse checks depending on
+model and account settings.</td>
+<td><code>us.amazon.nova-lite-v1:0</code></td>
+<td><a href="https://console.aws.amazon.com/bedrock/home#/api-keys">AWS
+console</a>, <code>AWS_BEARER_TOKEN_BEDROCK</code> or <a
+href="#amazon-bedrock">AWS credentials</a></td>
+</tr>
+<tr>
+<td>Amazon Bedrock Mantle</td>
+<td>Amazon Web Services (US) runs the models. Prompts and replies aren't
+used to train them. AWS may retain them for abuse checks depending on
+model and account settings.</td>
+<td><code>openai.gpt-oss-20b</code></td>
+<td><a href="https://console.aws.amazon.com/bedrock/home#/api-keys">AWS
+console</a>, <code>AWS_BEARER_TOKEN_BEDROCK</code> or <a
+href="#amazon-bedrock">AWS credentials</a></td>
+</tr>
 </tbody>
 </table>
+<p>Last checked: November 2026. These descriptions apply to the presets'
+default addresses. If <strong>Address</strong> is changed, the chosen
+service's policy applies. These summaries aren't guarantees against
+retention required by law or safety investigations. Your account
+settings and upstream services can change them. Requests billed to a
+ChatGPT plan are assumed to follow ChatGPT's data controls, as OpenAI
+documents for Codex. See the providers' own policies: <a
+href="https://privacy.claude.com/en/articles/7996866-how-long-do-you-store-my-organization-s-data">Anthropic</a>,
+<a href="https://developers.openai.com/api/docs/guides/your-data">OpenAI
+API</a>, <a
+href="https://help.openai.com/en/articles/7730893-data-controls-in-chatgpt">ChatGPT/Codex</a>,
+<a href="https://ai.google.dev/gemini-api/terms">Gemini</a>, <a
+href="https://openrouter.ai/privacy">OpenRouter</a>, <a
+href="https://www.requesty.ai/privacy">Requesty privacy</a> and <a
+href="https://www.requesty.ai/terms">training terms</a>, <a
+href="https://trustedrouter.com/privacy">TrustedRouter</a>, <a
+href="https://opper.ai/security-overview">Opper</a>, <a
+href="https://legal.mistral.ai/terms/commercial-terms-of-service/">Mistral</a>,
+and <a href="https://ollama.com/privacy">Ollama privacy</a> and <a
+href="https://ollama.com/pricing">hosting</a>.</p>
 <p>The ↻ button lists the provider's models. The provider and model you
 last chose in the settings are used at start. Until you choose one,
 <code>RUSTGIS_ASSISTANT_PROVIDER</code> and
-<code>RUSTGIS_ASSISTANT_MODEL</code> pick them, and otherwise the
-desktop uses the first provider with a key in the environment, falling
-back to Anthropic when none has a key. ChatGPT sign-in is used only when
-you choose that provider. Saved settings win over the environment. The
-<strong>Address</strong> field changes the endpoint for providers other
-than ChatGPT; use the OpenAI-compatible API path (usually
-<code>/v1</code>) for local servers. Models that call tools well give
-the best results; small local models may stop early or skip steps.</p>
+<code>RUSTGIS_ASSISTANT_MODEL</code> pick them, and otherwise the first
+provider with a key in the environment is used
+(<code>OLLAMA_API_KEY</code> alone never selects Ollama Cloud). When
+none has a key, the desktop shows the ways to use an AI. ChatGPT sign-in
+is used only when you choose that provider. Saved settings win over the
+environment. The <strong>Address</strong> field changes the endpoint for
+providers other than ChatGPT; use the OpenAI-compatible API path
+(usually <code>/v1</code>) for local servers. Models that call tools
+well give the best results; small local models may stop early or skip
+steps.</p>
+<h3 id="amazon-bedrock">Amazon Bedrock</h3>
+<p>Select <strong>Amazon Bedrock Runtime</strong> for Converse or
+<strong>Amazon Bedrock Mantle</strong> for OpenAI Chat Completions.
+These presets are available on desktop, mobile and the command line. A
+Bedrock key alone never selects either provider.</p>
+<p>Enter the model ID as AWS gives it. Runtime also accepts an inference
+profile ID or ARN. On Runtime, Refresh lists active text models
+available on demand and active <a
+href="https://docs.aws.amazon.com/bedrock/latest/userguide/inference-profiles.html">inference
+profiles</a> for those and other active text models. For a model that
+requires a profile, choose the full ID, such as
+<code>us.openai.gpt-5.4</code>. Check the routing scope before choosing
+a geographic or global profile. Refresh needs
+<code>bedrock:ListFoundationModels</code> and uses
+<code>bedrock:ListInferenceProfiles</code> to include profiles. If
+profile listing fails or reaches the limit of 100 pages or 2,000 model
+choices, RustGIS keeps the available choices and reports the cause,
+including the HTTP status and AWS request ID when available. Refresh
+again or enter a known profile ID or ARN manually. Mantle uses its own
+model list. A listing doesn't guarantee access or support for tools and
+pictures. For example, Mantle's <code>openai.gpt-oss-20b</code> takes
+text only. For pictures, try <code>openai.gpt-5.4</code> on Mantle or
+<code>us.amazon.nova-lite-v1:0</code> on Runtime.</p>
+<p>On Runtime, <code>view_map</code> needs a model that accepts pictures
+in tool results. RustGIS offers it for recognized Nova and Claude 3/4
+IDs. Other IDs, including opaque application profile IDs, use text tool
+results. If you switch to one of these models, the Assistant tells you
+when it sends captions for earlier map pictures. You can still attach a
+picture to a model that accepts user images, such as <a
+href="https://docs.aws.amazon.com/bedrock/latest/userguide/model-card-openai-gpt-54.html">GPT-5.4</a>.
+On Mantle, RustGIS sends the map picture in a separate user message
+after the tool's text result, linked by the call ID.</p>
+<p>Runtime hides leading thinking and reasoning sections from the answer
+and preview. Models that return signed reasoning need their previous
+messages unchanged. RustGIS keeps those blocks for the same model and
+address. Use <strong>Compact</strong> or start a new conversation before
+switching away from a signed conversation. If a long tool run exceeds
+the model's context and shortening the unsigned results isn't enough,
+the run stops. Use <strong>Compact</strong> while idle to replace the
+conversation, including signed turns, with a summary of the visible
+text.</p>
+<p>RustGIS rejects malformed JSON, non-object tool arguments, missing
+required fields and duplicate call IDs before running the batch;
+individual argument types are still checked when each call runs. A
+Runtime stream can retry a temporary capacity or throttling error before
+content starts. After content starts, a failed stream stops without
+running its calls. Keep the AWS request ID if shown when reporting an
+error.</p>
+<p>Set the region with <code>AWS_REGION</code> or
+<code>AWS_DEFAULT_REGION</code> before starting RustGIS. The default is
+<code>us-east-1</code>. <strong>Address</strong> overrides the region.
+Use the corresponding regional AWS address for each service.</p>
+<table>
+<thead>
+<tr>
+<th>Provider</th>
+<th>Default address</th>
+<th>Environment override</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Runtime</td>
+<td><code>https://bedrock-runtime.us-east-1.amazonaws.com</code></td>
+<td><code>RUSTGIS_BEDROCK_URL</code></td>
+</tr>
+<tr>
+<td>Mantle</td>
+<td><code>https://bedrock-mantle.us-east-1.api.aws/v1</code></td>
+<td><code>RUSTGIS_BEDROCK_MANTLE_URL</code></td>
+</tr>
+</tbody>
+</table>
+<p>Mantle uses <code>/openai/v1</code> for hosted GPT-5 and GPT-6
+models. Replies stream by default. Set
+<code>RUSTGIS_BEDROCK_STREAM=0</code> for a single reply.</p>
+<p>A Bedrock API key in settings or
+<code>AWS_BEARER_TOKEN_BEDROCK</code> takes precedence. To use an AWS
+identity, leave the key empty and unset that variable. Select the
+profile with <code>AWS_PROFILE</code> (default <code>default</code>) and
+choose one of these modes.</p>
+<ul>
+<li><code>RUSTGIS_BEDROCK_USE_AWS_CREDENTIALS=1</code> signs with
+<code>AWS_ACCESS_KEY_ID</code> and <code>AWS_SECRET_ACCESS_KEY</code>
+first. Include <code>AWS_SESSION_TOKEN</code> for temporary credentials.
+Without environment keys, RustGIS reads static keys from
+<code>~/.aws/credentials</code> and <code>~/.aws/config</code>. The
+profile's endpoint is ignored.</li>
+<li><code>RUSTGIS_BEDROCK_USE_AWS_CREDENTIALS=cli</code> runs
+<code>aws configure export-credentials --format process</code> for the
+selected profile on each request. Install AWS CLI v2 and sign in first
+for SSO or configure a role profile for AssumeRole. Use this mode only
+with a trusted CLI and profile.</li>
+</ul>
+<p>Requests can incur charges and send layer names, rows, tool results
+and pictures to AWS. Inference profiles can route across regions. Review
+<a
+href="https://docs.aws.amazon.com/bedrock/latest/userguide/data-protection.html">data
+protection</a> and <a
+href="https://docs.aws.amazon.com/bedrock/latest/userguide/data-retention.html">retention
+settings</a> for each service and region.</p>
+<h3 id="steps">Steps</h3>
+<p>When the assistant takes several actions in a row, the conversation
+shows one line for them, such as <strong>Worked through 16 actions · 2
+failed</strong>, with declined ones counted too. While it works, the
+line says how many so far and what the latest was. Select the line to
+see each action, and one of those to see the call and what came back.
+Messages, requests for approval, pauses, errors and notes are never
+inside it, so a retry or a pause partway through starts a new line.
+<strong>Show every step</strong> in the settings (under
+<strong>Advanced</strong> on the desktop) gives each action a line of
+its own.</p>
+<h3 id="long-runs">Long runs</h3>
+<p>A step is one reply of the model's that uses tools. Where the
+provider bills each request, a run pauses after 50 steps, with
+<strong>Continue</strong> and <strong>Continue and don't pause
+again</strong>. On a ChatGPT plan, or with a model on this computer or
+its network, it goes on until it finishes or you press
+<strong>Stop</strong>. <strong>Pause long runs</strong> in the settings
+(on the desktop, under <strong>Advanced</strong> on the provider's page)
+changes this for each provider, and <strong>Default</strong> goes back
+to pausing by billing. A subagent's steps count as the assistant's. Any
+run also pauses when the same call, with the same arguments, fails three
+times without working in between. Declining one isn't a failure.</p>
+<p>On the command line, a run that pauses ends there.
+<code>RUSTGIS_ASSISTANT_PAUSE_AFTER</code> sets the number of steps (1
+to 10,000), <code>off</code> or <code>default</code>, for every
+provider; in the app, a choice in the settings wins. A value that isn't
+one of these is said, and the default is used.</p>
+<h3 id="tokens-and-effort">Tokens and effort</h3>
+<p>After each message, the pane shows the tokens its requests took,
+subagents' included (agent threads on this computer bill their own and
+aren't counted), as the provider counts them. Tokens in are counted for
+every request, so a long run counts the conversation many times, though
+providers usually charge less for what they had cached. Nothing is shown
+for a server that doesn't report them, and "at least" when some of a
+message's requests didn't. <strong>Show the tokens each message
+uses</strong> in the settings (under <strong>Advanced</strong> on the
+desktop) turns the line off. A message sent while an earlier one was
+never answered, or after Compact, goes with it and is counted with
+it.</p>
+<p>With a ChatGPT sign-in, <strong>Effort</strong> sets how much the
+model thinks before it answers, where the model offers a choice:
+<code>medium</code> unless you choose, or the model's first level when
+it has no <code>medium</code> (and <code>medium</code> when the catalog
+lists none). <code>RUSTGIS_ASSISTANT_EFFORT</code> sets it for the app
+and the command line until one is chosen in the settings; a level the
+model doesn't list isn't sent, and the command line says so.</p>
+<h3 id="openrouter-private-routing">OpenRouter private routing</h3>
+<p><strong>Private routing</strong> is on by default for OpenRouter.
+Every chat request, including summaries and subagent requests, sends
+<code>provider: {"data_collection": "deny"}</code> to exclude endpoints
+that collect request data. This uses <a
+href="https://openrouter.ai/docs/guides/routing/provider-selection">OpenRouter's
+routing policy</a>; it isn't a guarantee of upstream compliance or the
+separate zero data retention option. If no endpoint satisfies the
+policy, the refusal points to this checkbox. On the desktop it is under
+<strong>Advanced</strong> on the OpenRouter page: click the gear, then
+<strong>Change</strong> beside <strong>Model and key</strong>. Turning
+it off allows more endpoints under your OpenRouter account settings;
+some may keep or train on requests. The model list is unchanged, so a
+listed model may have no eligible endpoint.</p>
+<p>Changing this setting stops the current run, including a delegated
+subagent, so subsequent requests use the new policy. A request already
+sent may still finish at the provider. The setting is saved for
+OpenRouter alone. On the command line, set
+<code>RUSTGIS_OPENROUTER_DATA_COLLECTION=allow</code> to turn the filter
+off; other values keep it on. Other providers' requests are unaffected.
+The filter goes with the OpenRouter preset, also when its
+<strong>Address</strong> is changed: a server other than OpenRouter that
+refuses unknown fields may reject requests; turn Private routing off for
+it.</p>
 <h3 id="signing-in-with-chatgpt">Signing in with ChatGPT</h3>
 <p>With a ChatGPT plan you can use the assistant without an API key,
 through OpenAI's <a
 href="https://developers.openai.com/siwc/token-sharing-open-source">Sign
-in with ChatGPT for open-source apps</a>. Choose <strong>ChatGPT (sign
-in)</strong> and click <strong>Continue with ChatGPT</strong>: your
-browser opens OpenAI's sign-in page, where you approve RustGIS using
-your plan (the first time, OpenAI registers RustGIS as an app of your
-account; you can rename it there). Afterwards the settings show the
+in with ChatGPT for open-source apps</a>. Choose <strong>Sign in with
+ChatGPT</strong> (on a phone, <strong>ChatGPT (sign in)</strong>) and
+click <strong>Continue with ChatGPT</strong>: your browser opens
+OpenAI's sign-in page, where you approve RustGIS using your plan (the
+first time, OpenAI registers RustGIS as an app of your account; you can
+rename it there). Afterwards the Assistant's ChatGPT page shows the
 account's email, <strong>Using ChatGPT plan</strong>, and a
 <strong>Weekly usage</strong> link to <a
 href="https://chatgpt.com/settings/usage?tab=overview">your ChatGPT
 usage settings</a>, where you can see and limit what RustGIS uses or
-disconnect it. <strong>Sign out</strong> clears local tokens and
-attempts to revoke the remote session. If OpenAI does not confirm
-revocation, RustGIS says so; disconnect RustGIS in ChatGPT settings to
-ensure that remote access ends. The registration remains for signing in
-again. The account picker retains separate registrations, even when
-their emails match. <strong>Use another account</strong> adds a
-registration; choose an existing one to reuse its issued client ID.
-<strong>Remove account</strong> signs the selected one out and forgets
-it. From the command line:</p>
+disconnect it. <strong>Sign out</strong>, there and on the desktop in
+<strong>Assistant settings</strong>, clears local tokens and attempts to
+revoke the remote session. If OpenAI does not confirm revocation,
+RustGIS says so; disconnect RustGIS in ChatGPT settings to ensure that
+remote access ends. The registration remains for signing in again. The
+account picker (on the desktop, under <strong>Advanced</strong> on the
+ChatGPT page) retains separate registrations, even when their emails
+match. <strong>Use another account</strong> adds a registration; choose
+an existing one to reuse its issued client ID. <strong>Remove
+account</strong> signs the selected one out and forgets it. From the
+command line:</p>
 <div class="sourceCode" id="cb1"><pre class="sourceCode sh"><code class="sourceCode bash"><span id="cb1-1"><a href="#cb1-1" aria-hidden="true" tabindex="-1"></a><span class="ex">rustgis-cli</span> ask <span class="at">--login</span>                 <span class="co"># continue with ChatGPT in the browser</span></span>
 <span id="cb1-2"><a href="#cb1-2" aria-hidden="true" tabindex="-1"></a><span class="ex">rustgis-cli</span> ask <span class="at">--login</span> <span class="at">--another-account</span>  <span class="co"># or register RustGIS for another account</span></span>
 <span id="cb1-3"><a href="#cb1-3" aria-hidden="true" tabindex="-1"></a><span class="ex">rustgis-cli</span> ask <span class="at">--sample</span> <span class="at">--provider</span> chatgpt <span class="st">&quot;Zoom to Tokyo&quot;</span></span>
@@ -459,14 +995,25 @@ filters and summary statistics</td>
 bar, exported to PDF or PNG</td>
 </tr>
 <tr>
+<td><code>poster-map</code></td>
+<td>A striking map for a post, slide or wall: an infographic that states
+a finding with figures and a chart, or a minimal art print</td>
+</tr>
+<tr>
 <td><code>geoprocessing</code></td>
 <td>Running and chaining tools: buffer, clip, erase, dissolve, select by
 location, summarize within</td>
 </tr>
 <tr>
+<td><code>raster-analysis</code></td>
+<td>Spectral indices (NDVI, NDWI, NBR), change between two dates, slope
+and hillshade, and statistics per polygon, on rasters from files or
+STAC</td>
+</tr>
+<tr>
 <td><code>add-data</code></td>
-<td>Adding files, web addresses, DuckDB SQL queries, STAC catalogs and
-Overture Maps</td>
+<td>Adding files, web addresses, DuckDB SQL queries, databases, STAC
+catalogs and Overture Maps</td>
 </tr>
 <tr>
 <td><code>share-web-map</code></td>
@@ -475,14 +1022,14 @@ web map, a web layer, a style, an image</td>
 </tr>
 </tbody>
 </table>
-<p>On the desktop, the settings' <strong>Skills</strong> list shows
-every skill and where it comes from, with a switch to turn each one on
-or off:</p>
+<p>On the desktop, the settings' <strong>Skills</strong> list (under
+<strong>Advanced</strong>) shows every skill and where it comes from,
+with a switch to turn each one on or off:</p>
 <ul>
 <li><strong>Built in</strong>: the skills above.</li>
 <li><strong>Plugins</strong>: skills a plugin carries, named
 <code>&lt;plugin&gt;:&lt;skill&gt;</code>, while the plugin is enabled
-(see <a href="https://rustgis.app/plugins/">Plugins</a>).</li>
+(see <a href="https://rustgis.app/plugins/#skills">Plugins</a>).</li>
 <li><strong>Yours</strong>: on the desktop, <strong>Add skill…</strong>
 adds a <code>SKILL.md</code>, a skill's folder, a folder of skills or a
 <code>.zip</code> of them. They are kept in the <code>skills</code>
@@ -558,10 +1105,11 @@ earlier skills installed; the error names those completed installs.</p>
 <code>delegate</code> to start a fresh conversation with the same
 provider and model, acting on the same project. The subagent receives
 the task, not the whole conversation, and returns a short report. Its
-tool calls appear in the main transcript, and file, network and other
-gated actions still need approval. It inherits the conversation's
-exact-command approvals. This works without installing a local coding
-agent; it is distinct from the background threads below.</p>
+tool calls appear in the main transcript, and what the <a
+href="#access">access level</a> asks about still needs approval. It
+inherits the level and the conversation's exact-command approvals. The
+assistant can delegate this way without a local coding agent. Background
+threads use the agents described below.</p>
 <h2 id="agents-on-this-computer">Agents on this computer</h2>
 <p>On the desktop, the assistant can hand a task to a coding agent you
 already have, such as Claude Code, Codex, Gemini CLI, GitHub Copilot
@@ -571,10 +1119,12 @@ as code editors do. The agent works on the map open here through
 RustGIS's tools, and with its own: calling a web API RustGIS doesn't
 have, running a script, writing files. It suits tasks RustGIS's own
 tools can't do.</p>
-<p>It is off until you turn it on: in the settings, tick <strong>Let the
-assistant hand tasks to agents on this computer</strong>. The settings
-list the agents found. Starting a task or sending a follow-up waits for
-your approval in the assistant, unless automatic approval is enabled.
+<p>It is off until you turn it on: in the settings, under
+<strong>Advanced</strong>, open <strong>Agents on this computer</strong>
+and tick <strong>Let the assistant hand tasks to agents on this
+computer</strong>. The settings list the agents found. Starting a task
+or sending a follow-up waits for your approval in the assistant, unless
+<strong>Agent access</strong> is set to <strong>Full access</strong>.
 Then ask, for example: "Have Claude Code fetch the USGS stream gauges in
 Texas and add them to the map."</p>
 <ul>
@@ -597,27 +1147,24 @@ asks to take (a command, a web request, a file it writes) waits for
 offers it) or <strong>Decline</strong> in its window.
 <strong>Allow</strong> never becomes a persistent approval: if no
 once-only option exists, use the explicitly labelled <strong>Always
-allow</strong> or decline. <strong>Approve agents' actions without
-asking</strong> lets them through instead. Turn it on only if you trust
-the agent with your computer. With it off, RustGIS sends a task only
-after confirming an asking or read-only mode; an agent with unknown or
-missing modes must first report a compatible mode. Turning the setting
-off during a turn that bypasses approval cancels that turn and requests
-an asking mode where available. Cancellation cannot recall actions the
-agent already performed.</li>
-<li><strong>RustGIS checks its own tools.</strong> File, network,
-plugin-command and project-replacement requests from a local agent wait
-for a separate <strong>Allow</strong> or <strong>Decline</strong> in its
-window. Approval applies only to that exact MCP message and that agent's
-run; a batch is approved or declined as a whole. The agent's
-<code>--yes</code> and the general relay checkbox cannot bypass this
-queue. Requests that expire, or whose agent ends, never run. Plugin
-management, scripts and other user-only commands remain unavailable
-through MCP. <strong>Approve agents' actions without asking</strong>
-explicitly bypasses this queue for these local agents and allows
-subsequent delegations without confirmation; turn it on only if you
-trust the agent and its inputs. It also selects the agent's own
-full-access mode where available.</li>
+allow</strong> or decline. <strong>Agent access</strong> at <strong>Full
+access</strong> automatically accepts requests that offer one-time
+approval and selects the agent's full-access mode where available.
+Choose it only for an agent you trust. At <strong>Ask</strong> or
+<strong>Project folder</strong>, RustGIS confirms an asking or read-only
+mode before starting a task. Changing away from Full access during a
+turn that bypasses approvals cancels the turn and requests an asking
+mode where available. Cancellation cannot recall actions the agent
+already performed. An agent's own shell, files and web access follow
+that agent's permissions.</li>
+<li><strong>RustGIS checks its own tools.</strong> Agent windows use the
+same <a href="#access">access levels</a> for RustGIS actions as the
+built-in assistant, start at Project folder when no choice is saved, and
+remember their own choice. To go back, choose <strong>Ask</strong> under
+<strong>Agent window access</strong> in Assistant settings. An action
+that needs approval appears in its agent window. Approval applies to the
+exact MCP message and the agent's run. Requests that expire or whose
+agent ends never run.</li>
 <li><strong>Its work is kept.</strong> Each task gets a folder in
 <code>Documents/RustGIS/Agent work</code>, and what the agent adds to
 the map comes from there. The assistant's reply names the folder.</li>
@@ -698,9 +1245,12 @@ token can be used only once), and the keychain is read under the same
 lock. Plain HTTP is only used for servers on your computer or local
 network.</p>
 <p>In the web app, the browser calls the provider directly. Anthropic,
-OpenAI, Gemini, OpenRouter, Requesty, TrustedRouter and Opper accept
-that; a local Ollama server must allow the page's origin
-(<code>OLLAMA_ORIGINS=https://web.rustgis.app ollama serve</code>).</p>
+OpenAI, Gemini, OpenRouter, Requesty, TrustedRouter, Opper and Mistral
+accept that; a local Ollama server must allow the page's origin
+(<code>OLLAMA_ORIGINS=https://web.rustgis.app ollama serve</code>).
+Ollama Cloud refuses requests from web pages, so the web app doesn't
+list it: use its models there through a local Ollama server signed in
+with <code>ollama signin</code>.</p>
 <h2 id="retries-and-long-conversations">Retries and long
 conversations</h2>
 <p>The assistant stops after 16 rounds of tool use per message, shared
@@ -758,5 +1308,6 @@ removal or rename cannot yet be frozen without running the change, so an
 exact approval refuses that combined request. Split it into requests, or
 perform the map change yourself first. Ordinary native commands and
 already allowed execution keep their existing behavior.</p>
+<footer>RustGIS user guide, built from <code>docs/user-guide</code> for offline reading. Pictures load from the website, so without a connection they show their captions. The newest version is on the site. <a href="index.html">All chapters</a>.</footer>
 </body>
 </html>

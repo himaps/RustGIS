@@ -1,0 +1,156 @@
+<!DOCTYPE html>
+<html xmlns="http://www.w3.org/1999/xhtml">
+<head>
+  <meta charset="utf-8" />
+  <meta name="generator" content="pandoc 3.13" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=yes" />
+  <title>Known Limitations</title>
+  <style>
+    /* Default styles provided by pandoc.
+    ** See https://pandoc.org/MANUAL.html#variables-for-html for config info.
+    */
+    span.smallcaps{font-variant: small-caps;}
+    div.columns{display: flex; gap: 1.5em;}
+    div.column{flex: auto;}
+    @media screen {
+    div.columns{gap: min(4vw, 1.5em);}
+    div.column{overflow-x: auto;}
+    }
+    div.hanging-indent{margin-left: 1.5em; text-indent: -1.5em;}
+    /* The extra [class] is a hack that increases specificity enough to
+       override a similar rule in reveal.js */
+    ul.task-list[class]{list-style: none;}
+    ul.task-list li input[type="checkbox"] {
+      font-size: inherit;
+      width: 0.8em;
+      margin: 0 0.8em 0.2em -1.6em;
+      vertical-align: middle;
+    }
+  </style>
+  <link rel="stylesheet" href="style.css" />
+</head>
+<body>
+<nav id="TOC" role="doc-toc">
+<h2 id="toc-title">Contents</h2>
+<ul>
+<li><a href="#known-limitations" id="toc-known-limitations">Known
+Limitations</a>
+<ul>
+<li><a href="#memory-and-size" id="toc-memory-and-size">Memory and
+size</a></li>
+<li><a href="#feature-counts-and-drawing-samples"
+id="toc-feature-counts-and-drawing-samples">Feature counts and drawing
+samples</a></li>
+<li><a href="#what-the-web-app-and-the-browser-refuse"
+id="toc-what-the-web-app-and-the-browser-refuse">What the web app and
+the browser refuse</a></li>
+<li><a href="#coordinate-systems-and-datum-grids"
+id="toc-coordinate-systems-and-datum-grids">Coordinate systems and datum
+grids</a></li>
+<li><a href="#where-the-limits-are-listed"
+id="toc-where-the-limits-are-listed">Where the limits are
+listed</a></li>
+</ul></li>
+</ul>
+</nav>
+<h1 id="known-limitations">Known Limitations</h1>
+<p>RustGIS tells you when a limit changes what you get: a file refused
+for its size, a view drawn from a sample, a transformation that isn't
+the most accurate one. This page gathers those limits in one place and
+links to the section that explains each. The sections it links to give
+the full rules and the numbers for every case.</p>
+<p>A limit that cuts data short is said as a notice, and most carry a <a
+href="loss-codes.html">loss code</a> that a script can match on. See <a
+href="loss-codes.html#dropped.over-limit"><code>dropped.over-limit</code></a>
+for data left out because it is past a size limit.</p>
+<h2 id="memory-and-size">Memory and size</h2>
+<p>On the desktop, RustGIS plans its limits from the computer's memory
+(a quarter of it for most), and from what is free at the time, so the
+same job can pass now and be refused a minute later when another program
+has taken memory. The web app and the phone apps have fixed, lower
+floors.</p>
+<ul>
+<li>A raster read is planned from 120 million samples (cells times
+bands) on a small computer, up to 1 billion on a large desktop, and 32
+million in the web app. A tool's output raster, a Kernel Density grid,
+Buffer's output, Undo history, the project file and a file read into
+memory whole each have a limit of their own. The table in <a
+href="analysis.html#analysis-workflows">Analysis workflows</a> lists every
+limit with its floor and ceiling, and <code>gp.env</code> returns the
+ones in force on this computer.</li>
+<li>RustGIS keeps up to 200 Undo and Redo steps combined, within the
+<code>undoBytes</code> memory budget, dropping the oldest Undo steps
+first and then the farthest Redo steps (keeping the newest Undo step
+even if that step alone exceeds the budget). A message says so the first
+time each limit drops steps in a project. For edits whose memory RustGIS
+checks before copying (not in the web app, on systems that do not report
+memory, or in scripts, models, tasks and plugins; see <a
+href="analysis.html#analysis-workflows">Analysis workflows</a> for the
+full list of exceptions), an edit that would not fit even with no Undo
+history is refused before anything changes.</li>
+<li>A phone plans from what its system allows, so a raster that opens
+whole on a computer can open at a lower resolution there. See <a
+href="field-work.html#memory">Field Work</a>.</li>
+</ul>
+<h2 id="feature-counts-and-drawing-samples">Feature counts and drawing
+samples</h2>
+<ul>
+<li>A vector layer read from a local file a view at a time draws an
+evenly spread sample when the view holds more than 250,000 features
+(100,000 in the web app). Its tooltip in Layers says so; zoom in to see
+them all. See <a href="data.html#large-files">Large files</a>.</li>
+<li>A PostGIS table of more than 100,000 rows is read a view at a time,
+and a view that matches more rows than it draws is an evenly spread
+sample. A large MariaDB table is read the same way. See <a
+href="data.html#postgresql-and-postgis">PostgreSQL and PostGIS</a>.</li>
+<li>LiDAR (LAS, LAZ and COPC) keeps at most 2 million points on the
+desktop, or 500,000 in the browser, as a display sample. A LAZ file
+reads only its first 400 million points on the desktop, or 40 million in
+the browser. The layer keeps the file's original point count, and
+zooming does not bring back points the sample left out. See <a
+href="data.html#large-files">Large files</a>.</li>
+<li>A service read page by page stops at the <code>pagedFeatures</code>
+limit, from 100,000 features up to 1 million.</li>
+</ul>
+<h2 id="what-the-web-app-and-the-browser-refuse">What the web app and
+the browser refuse</h2>
+<ul>
+<li>Web layers and Web Data panes work in the web app only when the
+server allows browser requests (CORS). Many network commands cannot
+fetch synchronously in the browser, so the panes fetch in the background
+instead. See <a href="web-data.html">Web Data</a>.</li>
+<li>In the web app, a gzip-compressed delimited file is read until 256
+MiB of expanded text, and an ASCII-grid upload is limited to 256 MiB (a
+local one on the desktop can be up to 1 GiB). See <a
+href="data.html#formats">Formats</a> and <a
+href="data.html#rasters">Rasters</a>.</li>
+<li>The web app runs on one thread. Where its floor is lower than the
+desktop's, a phone takes it too.</li>
+<li>Which formats open in the web app, and how, is listed in the <a
+href="data.html#formats">formats table</a> and in <a
+href="data-formats.html">Data formats</a>.</li>
+</ul>
+<h2 id="coordinate-systems-and-datum-grids">Coordinate systems and datum
+grids</h2>
+<ul>
+<li>The most accurate transformation between two datums often needs a
+grid file (NTv2, NADCON or PROJ's GeoTIFF grids). RustGIS uses one when
+it is installed, and <strong>Settings › Datum Grids</strong> downloads
+the grids PROJ publishes (off by default). Without the grid it uses the
+next transformation PROJ lists and says so once as <a
+href="loss-codes.html#approximated.transformation"><code>approximated.transformation</code></a>:
+for NAD27 without its grid, positions can be off by up to about 10
+m.</li>
+<li>A grid named in a file's own definition (a WKT
+<code>BOUNDCRS</code>, or GDAL's <code>PROJ4_GRIDS</code> or
+<code>+nadgrids</code>) isn't applied today. See <a
+href="coordinates.html#datum-grids">Datum grids</a>.</li>
+</ul>
+<h2 id="where-the-limits-are-listed">Where the limits are listed</h2>
+<p>Limits that belong to one format or one tool are on the page of that
+format or tool, so look there for the exact number. Every notice a limit
+raises is in <a href="loss-codes.html">Data Loss Codes</a>, and an error
+that refuses a job is in <a href="error-codes.html">Error Codes</a>.</p>
+<footer>RustGIS user guide, built from <code>docs/user-guide</code> for offline reading. Pictures load from the website, so without a connection they show their captions. The newest version is on the site. <a href="index.html">All chapters</a>.</footer>
+</body>
+</html>

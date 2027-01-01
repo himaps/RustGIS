@@ -95,9 +95,6 @@
   <link rel="stylesheet" href="style.css" />
 </head>
 <body>
-<header id="title-block-header">
-<h1 class="title">Web Data</h1>
-</header>
 <nav id="TOC" role="doc-toc">
 <h2 id="toc-title">Contents</h2>
 <ul>
@@ -105,6 +102,17 @@
 <ul>
 <li><a href="#stac-catalogs" id="toc-stac-catalogs">STAC catalogs</a>
 <ul>
+<li><a href="#downloading-several-items"
+id="toc-downloading-several-items">Downloading several items</a></li>
+<li><a href="#exporting-a-search-as-a-script"
+id="toc-exporting-a-search-as-a-script">Exporting a search as a
+script</a></li>
+<li><a href="#adding-downloaded-tiles-as-one-mosaic"
+id="toc-adding-downloaded-tiles-as-one-mosaic">Adding downloaded tiles
+as one mosaic</a></li>
+<li><a href="#adding-downloaded-point-clouds-as-one-layer"
+id="toc-adding-downloaded-point-clouds-as-one-layer">Adding downloaded
+point clouds as one layer</a></li>
 <li><a href="#searching-by-shape" id="toc-searching-by-shape">Searching
 by shape</a></li>
 <li><a href="#data-cubes-on-the-time-slider"
@@ -348,8 +356,24 @@ work. <strong>Collections</strong> lists what the API offers, and
 footprints as a layer. Each card has the item's preview picture when it
 has one, its id, a collection · date · cloud cover line, and
 <strong>Zoom</strong> (to the item), the asset to add,
-<strong>Add</strong> and <strong>Details</strong> (the item's
-properties). The asset chosen at first is <code>visual</code> (true
+<strong>Add</strong> and <strong>Details</strong>. Details reads the
+item's own document from its address and shows it in two tabs:
+<strong>Formatted</strong> (what it is, its properties, its assets and
+its links, up to 200 rows a section with the rest counted; each asset
+has <strong>Add to map</strong>, <strong>Download</strong> (a link to
+its web address, offered only for an http or https address the item may
+read from and that needs no signing; Planetary Computer's assets need
+signing, so they get no link, but an asset can still be added or copied
+without one) and <strong>Copy link</strong>, and <strong>JSON</strong>
+(the document, pretty-printed with its keys sorted, a repeated key
+keeping its last value, with <strong>Copy JSON</strong>; the first
+200,000 bytes are drawn and Copy takes all of it). When the document
+can't be shown (the item has no address of its own, the network reach it
+was found with doesn't allow reading, the read fails, the answer isn't
+JSON or isn't this item, or it is over 4 MB, or over 16 MB once laid
+out), the pane shows what RustGIS read of the item instead (the first
+100 plain properties, long text cut), with a line above the text giving
+the reason. The asset chosen at first is <code>visual</code> (true
 colour) when there is one, else the first GeoTIFF, else the first point
 cloud, else the first data asset, preferring HTTP(S) assets.
 Cloud-optimised GeoTIFF, GeoParquet and FlatGeobuf assets are read in
@@ -360,25 +384,41 @@ menus (desktop) for what several files make. <strong>Bands</strong>
 offers the colour combinations the item's bands allow (true colour,
 colour infrared, shortwave infrared, false colour urban, agriculture,
 geology and bathymetric), and <strong>Index</strong> the spectral
-indices (NDVI, NDWI, SAVI, NBR, NDBI and EVI, the formulas of the
-Indices section). Each reads the part of each band's file that is in
-view, on a thread of its own with progress and Cancel in the Workflows
-pane, with the catalog's scale and offset applied, and adds one layer:
-three bands drawn as red, green and blue, or one band of index values. A
-band is found by its common name (<code>red</code>, <code>nir</code>,
-<code>swir16</code>…), from a file of its own before a colour image such
-as <code>visual</code> or <code>preview</code> whose bands carry the
-same names; bands read on a coarser grid are put on the finest one by
-nearest cell, and a cell with no value in one band is no data in all,
-which is said. Where no cell has a value in every band (the item's data
-doesn't reach this part of the map), it is an error and no layer is
-added. <code>stac.addBands</code> (<code>"item"</code>,
+indices (NDVI, NDWI, SAVI, NBR, NDBI, EVI, CIgreen and GEMI, the
+formulas of the Indices section). Each reads the part of each band's
+file that is in view, on a thread of its own with progress and Cancel in
+the Workflows pane, with the catalog's scale and offset applied, and
+adds one layer: three bands drawn as red, green and blue, or one band of
+index values. A band is found by its common name (<code>red</code>,
+<code>nir</code>, <code>swir16</code>…), from a file of its own before a
+colour image such as <code>visual</code> or <code>preview</code> whose
+bands carry the same names; bands read on a coarser grid are put on the
+finest one by nearest cell, and a cell with no value in one band is no
+data in all, which is said. Where no cell has a value in every band (the
+item's data doesn't reach this part of the map), it is an error and no
+layer is added. CIgreen (near infrared and green) and GEMI (near
+infrared and red) leave a cell with green 0 or below, or red 1 or above
+(or near infrared plus red at -0.5), without a value and say how many;
+GEMI needs the reflectance from 0 to 1 that the scale and offset
+give.</p>
+<p><strong>Index › Custom formula…</strong> takes a name and your own
+formula over band names, such as <code>(nir - red) / (nir + red)</code>:
+numbers (<code>1e-4</code> too), the band names the dialog lists (a
+common name or an asset's key, such as <code>B8A</code>),
+<code>+ - * /</code> and brackets, up to 16 bands. It says what is wrong
+as you type (a character it can't use, a bracket left open, a band the
+item lacks) and adds the index as the built-in ones are, drawn red to
+blue over -1 to 1. A formula added is remembered and offered in the
+Index menu of every item that has its bands; the dialog's
+<strong>Saved</strong> list loads one, and <strong>Delete</strong>
+forgets it.</p>
+<p><code>stac.addBands</code> (<code>"item"</code>,
 <code>"combination"</code> or <code>"red"</code>, <code>"green"</code>
 and <code>"blue"</code>, <code>"bbox"</code>, <code>"cellSize"</code>,
 <code>"name"</code>) and <code>stac.addIndex</code>
-(<code>"item"</code>, <code>"index"</code>, <code>"bbox"</code>,
-<code>"cellSize"</code>, <code>"name"</code>) do the same; the web app
-makes neither yet.</p>
+(<code>"item"</code>, <code>"index"</code> or <code>"formula"</code>,
+<code>"bbox"</code>, <code>"cellSize"</code>, <code>"name"</code>) do
+the same; the web app makes neither yet.</p>
 <p>The commands do the same: <code>stac.collections</code>
 (<code>"url"</code>), <code>stac.search</code>
 (<code>"collections"</code>, <code>"bbox"</code> as
@@ -394,6 +434,214 @@ href="#searching-by-shape">Searching by shape</a> for
 (<code>"url"</code>) and <code>"asset"</code>. API searches return one
 page and a <code>"next"</code> address when there is another:</p>
 <div class="sourceCode" id="cb1"><pre class="sourceCode sh"><code class="sourceCode bash"><span id="cb1-1"><a href="#cb1-1" aria-hidden="true" tabindex="-1"></a><span class="ex">rustgis-cli</span> run <span class="at">--cmd</span> <span class="st">&#39;stac.search={&quot;collections&quot;:&quot;sentinel-2-c1-l2a&quot;,&quot;bbox&quot;:[7.4,46.9,7.5,47],&quot;datetime&quot;:&quot;2024-07-01/2024-07-31&quot;,&quot;maxCloud&quot;:20}&#39;</span> <span class="at">--cmd</span> <span class="st">&#39;stac.addAsset={&quot;url&quot;:&quot;https://earth-search.aws.element84.com/v1/collections/sentinel-2-c1-l2a/items/S2B_T32TLS_20240727T103439_L2A&quot;,&quot;asset&quot;:&quot;scl&quot;}&#39;</span></span></code></pre></div>
+<h3 id="downloading-several-items">Downloading several items</h3>
+<p>On the desktop, tick the box beside each result you want
+(<strong>Select all</strong> ticks them all), then choose
+<strong>Download selected</strong> and a folder. Each ticked item saves
+the asset chosen on its card, with progress by file and Cancel.
+Cancelling removes what that run had saved. Each file's name ends in a
+short code made from its address, so files from different places don't
+overwrite each other; a file already downloaded from the same address is
+kept and not fetched again, and a notice says how many. A very long name
+is cut short, and a notice says so. Up to four files arrive at once
+(fewer with a lower thread setting), and a server that asks to be left
+alone for up to 30 seconds (a 429 or 503 that says how long) is waited
+for once; the files, the list and the answer are those of one at a time.
+Items that fail are named in a notice and the others are saved. A file
+over 16 GiB is not downloaded. Each file is written to disk as it
+arrives, so a large one doesn't fill memory, and Cancel is looked at
+between its chunks. A file may take 30 minutes at most, so a very large
+one needs a fast link (16 GiB in that time is about 9 MB a second). On
+macOS and Linux, each file is created readable by you alone (on Windows
+it inherits the folder's access rules). If the app is closed in the
+middle of one, its unfinished file stays in the folder under a name that
+starts with a dot and ends in <code>.tmp</code> or <code>.part</code>:
+delete it. An item on a private network that has no address of its own
+can't be ticked. The files are saved, not added to the map: add them
+with <strong>Add Data</strong>. When a saved connection is picked for
+the API, its login is sent for the items and files at the connection's
+own address, and for no other address.</p>
+<p>From the command line or Python it is <code>stac.download</code>,
+with <code>items</code> (as <code>stac.search</code> returns them, or
+<code>{"url": …}</code>), an optional <code>asset</code> key and a
+<code>folder</code>. An <code>id</code> or <code>collection</code> given
+beside a <code>url</code> is checked: the item fails when the one read
+at that address has another. Add <code>"list": "mosaic.json"</code> and
+it also saves a STAC ItemCollection beside the files, one item for each
+file it saved, which the next section reads;
+<code>"list": "points.vpc"</code> saves it as a virtual point cloud
+instead (see <a
+href="#adding-downloaded-point-clouds-as-one-layer">Adding downloaded
+point clouds as one layer</a>). A file of that name that isn't a list is
+never replaced. <code>connection</code> is a saved connection's id: its
+login is sent to the items and files at that connection's address and to
+no other, and none is sent when it is left out. It can't be given with
+<code>anonymous</code>, and a connection whose login isn't open and
+can't be read is refused before anything is fetched.</p>
+<h3 id="exporting-a-search-as-a-script">Exporting a search as a
+script</h3>
+<p><strong>Export script</strong>, beside <strong>Find Items</strong>,
+saves the search the pane describes (the collection, the dates, the
+cloud limit, the sort and the search area, whether a drawn shape, a
+selection, a file or the map's view) as a script that makes the same
+request without RustGIS. Pick the kind:</p>
+<table>
+<thead>
+<tr>
+<th>Kind</th>
+<th>Needs</th>
+<th>Asks with</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Python (<code>.py</code>)</td>
+<td><code>pip install pystac-client</code></td>
+<td>pystac-client, which follows the pages up to the limit</td>
+</tr>
+<tr>
+<td>Jupyter notebook (<code>.ipynb</code>)</td>
+<td>the same, in a cell of its own</td>
+<td>the same</td>
+</tr>
+<tr>
+<td>Bash (<code>.sh</code>)</td>
+<td>curl</td>
+<td>one POST</td>
+</tr>
+<tr>
+<td>Windows cmd (<code>.cmd</code>)</td>
+<td>curl, in Windows 10 and later</td>
+<td>one POST</td>
+</tr>
+<tr>
+<td>R (<code>.R</code>)</td>
+<td>R 4.1 or later, httr2</td>
+<td>one POST</td>
+</tr>
+<tr>
+<td>Rust (<code>.rs</code>)</td>
+<td><code>cargo add ureq serde_json</code></td>
+<td>one POST</td>
+</tr>
+</tbody>
+</table>
+<p>pystac-client first checks that the API's landing page advertises
+Item Search. On an API that answers <code>/search</code> without
+advertising it, the search works in the pane, but the Python script and
+the notebook stop with <code>DoesNotConformTo</code> before they search.
+Export the bash, cmd, R or Rust script there instead.</p>
+<p>The script holds the search the pane describes: its body is the one
+the app posts to the API's <code>/search</code>. A script always asks
+with a POST, which a STAC API takes; the pane itself asks with a GET for
+a search with no drawn area, so a server that only answers a GET won't
+answer the script. The bash, cmd, R and Rust scripts ask for the first
+page of the answer (the bash and Rust ones say that its
+<code>next</code> link is the next). A script holds no login: with a
+saved connection picked, a login saved for the address (unless
+<code>anonymous</code> is set), or an address with a password or a token
+in it, nothing is written and the pane says so. A static catalog has no
+search to ask (RustGIS walks its files itself), so it has no script.
+What is not part of the search (the footprints layer, the item
+properties, the phase of a preset) is left out, and a notice says
+so.</p>
+<p>From the command line or Python it is <code>stac.exportScript</code>,
+with <code>as</code> (<code>python</code>, <code>notebook</code>,
+<code>bash</code>, <code>cmd</code>, <code>r</code> or
+<code>rust</code>), the search as <code>stac.search</code> takes it, and
+<code>path</code> to write the file (its extension must be the kind's:
+<code>.py</code>, <code>.ipynb</code>, <code>.sh</code>,
+<code>.cmd</code> or <code>.bat</code>, <code>.R</code>,
+<code>.rs</code>); without <code>path</code> the answer holds the script
+as <code>text</code>:</p>
+<pre><code>rustgis-cli run --cmd &#39;stac.exportScript={&quot;as&quot;:&quot;bash&quot;,&quot;bbox&quot;:[10,45,11,46],&quot;collections&quot;:&quot;sentinel-2-l2a&quot;,&quot;maxCloud&quot;:20,&quot;path&quot;:&quot;search.sh&quot;}&#39;</code></pre>
+<h3 id="adding-downloaded-tiles-as-one-mosaic">Adding downloaded tiles
+as one mosaic</h3>
+<p>In the STAC Search pane, <strong>Download as mosaic</strong> next to
+<strong>Download selected</strong> does the same download, saves a
+<code>mosaic.json</code> list in the folder (<code>mosaic-2.json</code>
+and so on if that name is taken, so an earlier mosaic keeps its list)
+and, when the files have landed, adds them to the map as one raster
+layer named after the list. A download that fails or is cancelled adds
+nothing.</p>
+<p><code>stac.addMosaic</code> (Command Search: <strong>Add Raster
+Mosaic</strong>) adds the GeoTIFF tiles of a STAC ItemCollection, such
+as the list above, as <strong>one raster layer</strong>. The list is
+small and the tiles aren't copied: the layer is made from each tile's
+own file, at the detail one screen of the whole needs, and the first
+tile listed wins where two overlap.</p>
+<pre><code>rustgis-cli run --cmd &#39;stac.download={&quot;items&quot;:[…],&quot;folder&quot;:&quot;tiles&quot;,&quot;list&quot;:&quot;mosaic.json&quot;}&#39; --cmd &#39;stac.addMosaic={&quot;path&quot;:&quot;tiles/mosaic.json&quot;}&#39;</code></pre>
+<ul>
+<li>The tiles must be files on this computer, in one coordinate system,
+with the same bands, colours, no-data value, cell type, bit depth,
+scales and band descriptions; each item gives its <code>data</code>
+asset (or, with no <code>data</code> asset, its one GeoTIFF), or the
+asset named by <code>asset</code>, matched exactly. An item with several
+GeoTIFFs and no <code>data</code> asset is left out: name the one to
+read with <code>asset</code>. A tile that can't be read, an item with no
+usable file, and a tile much smaller than the mosaic's cells, which no
+cell shows, are named in a notice and the rest are shown. A tile with a
+world file beside it is placed by its own coordinates, and a notice says
+when its world file places it elsewhere; a tile placed only by a world
+file is left out. Where tiles overlap with different values, a notice
+says how many. The whole, gaps between tiles included, holds at most 120
+million values. A <code>crs</code> given for the list is ignored, as the
+tiles give their own, and a notice says so.</li>
+<li><code>stac.download</code> saves the list only where it looked:
+never through a link, over a file made there while the files were
+fetched, or over a downloaded file whose name differs in case only; and
+only as large as <code>stac.addMosaic</code> reads back (64 MB). A file
+one download reused is left in place when another run that made it is
+cancelled.</li>
+<li>When the tiles hold more cells than a screen needs, the layer is an
+<strong>overview</strong>: a notice says its size and the full size, and
+zooming in doesn't read the tiles again at full detail. Statistics and
+built-in tools see the overview. GeoLibre suite tools refuse the mosaic
+because its source path is the tile list rather than a raster file. For
+full detail, join the downloaded tile GeoTIFFs in <strong>Analyze ›
+Workflows › Mosaic Rasters</strong> (<code>raster.mosaic</code>) and use
+the joined layer, or run the tool on one tile. To write every band of a
+joined non-colour layer, run <code>share.exportRaster</code> on it with
+<code>"band": "all"</code>; the Mosaic Rasters <code>path</code> writes
+only its first band. <strong>Data › Export Raster</strong> writes the
+overview when the original mosaic is held as one.</li>
+<li>A saved project keeps the list's path and reads the tiles again when
+it is opened, so the list and the tiles have to stay where they
+are.</li>
+<li>It runs off the window, with progress by tile and Cancel. It isn't
+in the web app, which can't read files on this computer. Undo removes
+the layer.</li>
+</ul>
+<h3 id="adding-downloaded-point-clouds-as-one-layer">Adding downloaded
+point clouds as one layer</h3>
+<p>For LiDAR collections (LAS, LAZ or COPC files), <strong>Download as
+point cloud</strong> next to <strong>Download as mosaic</strong> does
+the same download, saves a <code>points.vpc</code> list in the folder
+(<code>points-2.vpc</code> and so on if that name is taken) and, when
+the files have landed, adds them to the map as <strong>one point cloud
+layer</strong> named after the list, as Add Data adds a <a
+href="data-formats.html">virtual point cloud</a>. A download that fails or
+is cancelled adds nothing.</p>
+<p>The list is a virtual point cloud as PDAL writes it: each item names
+its file as its <code>data</code> asset, with the item's point count
+(<code>pc:count</code>) when the catalog gives one, so other programs
+that read <code>.vpc</code> files open it too.</p>
+<pre><code>rustgis-cli run --cmd &#39;stac.download={&quot;items&quot;:[…],&quot;folder&quot;:&quot;lidar&quot;,&quot;list&quot;:&quot;points.vpc&quot;}&#39; --cmd &#39;layer.addData={&quot;path&quot;:&quot;lidar/points.vpc&quot;}&#39;</code></pre>
+<ul>
+<li>The tiles share the 2 million point sample of a single LAS file, by
+their point counts; a LAZ or COPC tile is decompressed up to its last
+sampled point, so many large tiles take a while to add.</li>
+<li>All tiles must be in one coordinate system; <code>crs</code> on
+<code>layer.addData</code> gives one to all of them. An item whose file
+isn't a LAS, LAZ or COPC file is named in a notice and the rest are
+shown.</li>
+<li>A saved project keeps the list's path and reads the tiles again when
+it is opened, so the list and the tiles have to stay where they
+are.</li>
+<li>The download and the reading run off the window, with progress and
+Cancel. It isn't in the web app, which can't read files on this
+computer. Undo removes the layer.</li>
+</ul>
 <h3 id="searching-by-shape">Searching by shape</h3>
 <p>A bounding box isn't always the area you mean. In STAC Search
 (desktop) build a <strong>Search area</strong> from any of these, and
@@ -449,8 +697,8 @@ layer's selected features, with the same rules and
 then copy the <code>intersects</code> geometry it returns into the
 search (already widened, so the search needs no
 <code>"buffer"</code>):</p>
-<div class="sourceCode" id="cb2"><pre class="sourceCode sh"><code class="sourceCode bash"><span id="cb2-1"><a href="#cb2-1" aria-hidden="true" tabindex="-1"></a><span class="ex">rustgis-cli</span> run <span class="at">--cmd</span> <span class="st">&#39;stac.area={&quot;path&quot;:&quot;parcel.shp&quot;,&quot;buffer&quot;:500}&#39;</span></span>
-<span id="cb2-2"><a href="#cb2-2" aria-hidden="true" tabindex="-1"></a><span class="ex">rustgis-cli</span> run <span class="at">--cmd</span> <span class="st">&#39;stac.search={&quot;collections&quot;:&quot;sentinel-2-c1-l2a&quot;,&quot;intersects&quot;:&lt;the geometry returned above&gt;,&quot;datetime&quot;:&quot;2024-07-01/2024-07-31&quot;}&#39;</span></span></code></pre></div>
+<div class="sourceCode" id="cb5"><pre class="sourceCode sh"><code class="sourceCode bash"><span id="cb5-1"><a href="#cb5-1" aria-hidden="true" tabindex="-1"></a><span class="ex">rustgis-cli</span> run <span class="at">--cmd</span> <span class="st">&#39;stac.area={&quot;path&quot;:&quot;parcel.shp&quot;,&quot;buffer&quot;:500}&#39;</span></span>
+<span id="cb5-2"><a href="#cb5-2" aria-hidden="true" tabindex="-1"></a><span class="ex">rustgis-cli</span> run <span class="at">--cmd</span> <span class="st">&#39;stac.search={&quot;collections&quot;:&quot;sentinel-2-c1-l2a&quot;,&quot;intersects&quot;:&lt;the geometry returned above&gt;,&quot;datetime&quot;:&quot;2024-07-01/2024-07-31&quot;}&#39;</span></span></code></pre></div>
 <p>A shape is sent in the body of a <code>POST /search</code>; if the
 server refuses that, the search is asked again in the query when the
 shape is short enough for one (the pane and <code>stac.search</code>
@@ -463,15 +711,21 @@ with no more.</p>
 the saved connection serving their bucket, or anonymous AWS access when
 none matches; see <a href="data.html#s3-buckets">S3 buckets</a>. An item
 on the web can't point into the local network. A Planetary Computer
-asset (in Azure Blob Storage) is signed first: RustGIS asks the
-Planetary Computer's token service for its storage container's token and
-reuses it for half an hour. The token is part of the layer's address, so
-a project saved with one reads it again only while the token lasts
-(about an hour): add the asset again after that. A <code>?stac=</code>
-link opens the web app on an item or a collection (<a
-href="https://rustgis.app/installation/">web app links</a>). Searches reach the
-network, so the <a href="assistant.html">AI Assistant</a> asks before it
-runs them, and plugins need the network permission.</p>
+asset (an item read from its STAC API, with its files in Azure Blob
+Storage) is signed first: RustGIS asks the Planetary Computer's token
+service for its storage container's token and reuses it for half an
+hour. The token is part of the layer's address, so a project saved with
+one reads it again only while the token lasts (about an hour): add the
+asset again after that. RustGIS asks the token service for no token for
+the Azure Blob Storage assets of any other STAC API or catalog: they are
+read as they are, and an address that already carries a token keeps it.
+An item given whole, with no address it was read from, is judged by its
+<code>self</code> or <code>root</code> link, so one that names the
+Planetary Computer's API there is signed for it whatever catalog it came
+from. A <code>?stac=</code> link opens the web app on an item or a
+collection (<a href="https://rustgis.app/installation/">web app links</a>). Searches
+reach the network, so the <a href="assistant.html">AI Assistant</a> asks
+before it runs them, and plugins need the network permission.</p>
 <h3 id="data-cubes-on-the-time-slider">Data cubes on the time
 slider</h3>
 <p>When the items found span several dates, <strong>Add as Time
@@ -484,7 +738,9 @@ Earth Search.</p>
 <li><strong>Search:</strong> the collection is searched over the area
 (the map's, or <code>"bbox"</code>) and the period
 (<code>"start"</code>, <code>"end"</code>), page after page, up to 2,000
-items.</li>
+items. In the desktop app the search, the range's sample and the files'
+first headers are read on a thread of their own, with
+<strong>Cancel</strong>; the cube is added once they are in.</li>
 <li><strong>Grouping:</strong> items go by the grid tile they cover
 (<code>grid:code</code>, <code>s2:mgrs_tile</code>, Landsat's WRS path
 and row, the Brazil Data Cube's <code>bdc:tiles</code>, else their
@@ -507,7 +763,13 @@ a grey means one value throughout. It is in the band's own units: its
 turn it into the files' stored values. Without one, each file is
 stretched on its own, between its 2nd and 98th percentiles.</li>
 <li><strong>Saved with the project:</strong> each tile's dates and
-addresses.</li>
+addresses, and which dates are public where a tile mixes them. A project
+with such a tile needs this release or a later one to open.</li>
+<li><strong>Public and private files together:</strong> a tile whose
+dates are partly public <code>s3://</code> files and partly other web
+addresses reads the public ones without a login, and the others with
+yours. A file that two dates name, one of them not as public, is read
+with your login at both.</li>
 <li><strong>Files in public buckets:</strong> a collection whose items
 give their files as <code>s3://</code> addresses (Digital Earth
 Australia, Digital Earth Africa, the Copernicus DEM on Earth Search) is
@@ -556,9 +818,15 @@ web app when their servers allow browser requests (CORS).</li>
 <code>asset</code>, <code>bbox</code>, <code>start</code> and
 <code>end</code>), reads the values over the area and works out each
 cell's trend: see <a href="analysis.html#trend-analysis">Trend
-analysis</a>.</li>
+analysis</a>. A summary over time (<code>cube.reduce</code>) takes it
+too. Both run in the web app: the dates are read in the browser, with
+progress and Cancel in the status bar, and the layers are added once
+read. There, items whose files need signed addresses are refused, as on
+the desktop, and a public bucket's region isn't probed (an
+<code>s3://</code> file is read at the region its address names, else at
+AWS's global endpoint).</li>
 </ul>
-<div class="sourceCode" id="cb3"><pre class="sourceCode sh"><code class="sourceCode bash"><span id="cb3-1"><a href="#cb3-1" aria-hidden="true" tabindex="-1"></a><span class="ex">rustgis-cli</span> run <span class="at">--cmd</span> <span class="st">&#39;stac.addCube={&quot;url&quot;:&quot;https://data.inpe.br/bdc/stac/v1&quot;,&quot;collection&quot;:&quot;S2-16D-2&quot;,&quot;asset&quot;:&quot;NDVI&quot;,&quot;bbox&quot;:[-55.9,-12.6,-55.5,-12.35],&quot;start&quot;:&quot;2024-08-01&quot;,&quot;end&quot;:&quot;2025-06-30&quot;,&quot;range&quot;:[0,0.9]}&#39;</span> <span class="at">--cmd</span> <span class="st">&#39;time.export={&quot;path&quot;:&quot;ndvi.gif&quot;}&#39;</span></span></code></pre></div>
+<div class="sourceCode" id="cb6"><pre class="sourceCode sh"><code class="sourceCode bash"><span id="cb6-1"><a href="#cb6-1" aria-hidden="true" tabindex="-1"></a><span class="ex">rustgis-cli</span> run <span class="at">--cmd</span> <span class="st">&#39;stac.addCube={&quot;url&quot;:&quot;https://data.inpe.br/bdc/stac/v1&quot;,&quot;collection&quot;:&quot;S2-16D-2&quot;,&quot;asset&quot;:&quot;NDVI&quot;,&quot;bbox&quot;:[-55.9,-12.6,-55.5,-12.35],&quot;start&quot;:&quot;2024-08-01&quot;,&quot;end&quot;:&quot;2025-06-30&quot;,&quot;range&quot;:[0,0.9]}&#39;</span> <span class="at">--cmd</span> <span class="st">&#39;time.export={&quot;path&quot;:&quot;ndvi.gif&quot;}&#39;</span></span></code></pre></div>
 <h3 id="a-catalog-of-data-cubes">A catalog of data cubes</h3>
 <p>A data cube needs more than an API's address: the right collection
 and band, and often a range to show it with and a cell size to read it
@@ -576,10 +844,11 @@ two buttons:</p>
 Zarr cube whole. It is added over the period typed in
 <strong>From</strong> and <strong>To</strong>, or its last full calendar
 year when both are empty.</li>
-<li><strong>Trend Analysis…</strong> (desktop) opens Trend Analysis on
-it, with the period typed: a STAC cube is read where the map is, a Zarr
-cube whole, and <strong>Use layers instead</strong> goes back to the
-map's layers. A trend over a cube needs its period.</li>
+<li><strong>Trend Analysis…</strong> opens Trend Analysis on it, with
+the period typed: a STAC cube is read where the map is, a Zarr cube
+whole (on the desktop; the web app works out a STAC cube's), and
+<strong>Use layers instead</strong> goes back to the map's layers. A
+trend over a cube needs its period.</li>
 </ul>
 <p>The list is kept up to date between releases with the app's other
 assets, so a cube can be added, or an address fixed, without a new
@@ -723,13 +992,13 @@ list's own, and the pane and <code>cube.catalog</code>
 <p>An entry, as the list holds it (built in from
 <code>crates/tiles/src/cubes.json</code>, and kept with the app's
 assets); a cube is proposed by adding one:</p>
-<div class="sourceCode" id="cb4"><pre
-class="sourceCode json"><code class="sourceCode json"><span id="cb4-1"><a href="#cb4-1" aria-hidden="true" tabindex="-1"></a><span class="fu">{</span><span class="dt">&quot;id&quot;</span><span class="fu">:</span> <span class="st">&quot;bdc-mod13q1-ndvi&quot;</span><span class="fu">,</span> <span class="dt">&quot;name&quot;</span><span class="fu">:</span> <span class="st">&quot;MODIS NDVI, 16-day composites (MOD13Q1 v6.1)&quot;</span><span class="fu">,</span></span>
-<span id="cb4-2"><a href="#cb4-2" aria-hidden="true" tabindex="-1"></a> <span class="dt">&quot;provider&quot;</span><span class="fu">:</span> <span class="st">&quot;Brazil Data Cube (INPE)&quot;</span><span class="fu">,</span> <span class="dt">&quot;theme&quot;</span><span class="fu">:</span> <span class="ot">[</span><span class="st">&quot;vegetation&quot;</span><span class="ot">]</span><span class="fu">,</span> <span class="dt">&quot;bbox&quot;</span><span class="fu">:</span> <span class="ot">[</span><span class="dv">-100</span><span class="ot">,</span> <span class="dv">-60</span><span class="ot">,</span> <span class="fl">-21.3</span><span class="ot">,</span> <span class="dv">20</span><span class="ot">]</span><span class="fu">,</span></span>
-<span id="cb4-3"><a href="#cb4-3" aria-hidden="true" tabindex="-1"></a> <span class="dt">&quot;start&quot;</span><span class="fu">:</span> <span class="st">&quot;2000-02-18&quot;</span><span class="fu">,</span> <span class="dt">&quot;end&quot;</span><span class="fu">:</span> <span class="kw">null</span><span class="fu">,</span> <span class="dt">&quot;step&quot;</span><span class="fu">:</span> <span class="st">&quot;16 days&quot;</span><span class="fu">,</span> <span class="dt">&quot;resolution&quot;</span><span class="fu">:</span> <span class="st">&quot;232 m&quot;</span><span class="fu">,</span></span>
-<span id="cb4-4"><a href="#cb4-4" aria-hidden="true" tabindex="-1"></a> <span class="dt">&quot;format&quot;</span><span class="fu">:</span> <span class="st">&quot;stac&quot;</span><span class="fu">,</span> <span class="dt">&quot;url&quot;</span><span class="fu">:</span> <span class="st">&quot;https://data.inpe.br/bdc/stac/v1/&quot;</span><span class="fu">,</span> <span class="dt">&quot;collection&quot;</span><span class="fu">:</span> <span class="st">&quot;mod13q1-6.1&quot;</span><span class="fu">,</span></span>
-<span id="cb4-5"><a href="#cb4-5" aria-hidden="true" tabindex="-1"></a> <span class="dt">&quot;asset&quot;</span><span class="fu">:</span> <span class="st">&quot;NDVI&quot;</span><span class="fu">,</span> <span class="dt">&quot;range&quot;</span><span class="fu">:</span> <span class="ot">[</span><span class="dv">0</span><span class="ot">,</span> <span class="fl">0.9</span><span class="ot">]</span><span class="fu">,</span> <span class="dt">&quot;cellSize&quot;</span><span class="fu">:</span> <span class="dv">232</span><span class="fu">,</span></span>
-<span id="cb4-6"><a href="#cb4-6" aria-hidden="true" tabindex="-1"></a> <span class="dt">&quot;license&quot;</span><span class="fu">:</span> <span class="st">&quot;NASA LP DAAC: no restrictions on use&quot;</span><span class="fu">,</span> <span class="dt">&quot;about&quot;</span><span class="fu">:</span> <span class="st">&quot;https://data.inpe.br/bdc/&quot;</span><span class="fu">}</span></span></code></pre></div>
+<div class="sourceCode" id="cb7"><pre
+class="sourceCode json"><code class="sourceCode json"><span id="cb7-1"><a href="#cb7-1" aria-hidden="true" tabindex="-1"></a><span class="fu">{</span><span class="dt">&quot;id&quot;</span><span class="fu">:</span> <span class="st">&quot;bdc-mod13q1-ndvi&quot;</span><span class="fu">,</span> <span class="dt">&quot;name&quot;</span><span class="fu">:</span> <span class="st">&quot;MODIS NDVI, 16-day composites (MOD13Q1 v6.1)&quot;</span><span class="fu">,</span></span>
+<span id="cb7-2"><a href="#cb7-2" aria-hidden="true" tabindex="-1"></a> <span class="dt">&quot;provider&quot;</span><span class="fu">:</span> <span class="st">&quot;Brazil Data Cube (INPE)&quot;</span><span class="fu">,</span> <span class="dt">&quot;theme&quot;</span><span class="fu">:</span> <span class="ot">[</span><span class="st">&quot;vegetation&quot;</span><span class="ot">]</span><span class="fu">,</span> <span class="dt">&quot;bbox&quot;</span><span class="fu">:</span> <span class="ot">[</span><span class="dv">-100</span><span class="ot">,</span> <span class="dv">-60</span><span class="ot">,</span> <span class="fl">-21.3</span><span class="ot">,</span> <span class="dv">20</span><span class="ot">]</span><span class="fu">,</span></span>
+<span id="cb7-3"><a href="#cb7-3" aria-hidden="true" tabindex="-1"></a> <span class="dt">&quot;start&quot;</span><span class="fu">:</span> <span class="st">&quot;2000-02-18&quot;</span><span class="fu">,</span> <span class="dt">&quot;end&quot;</span><span class="fu">:</span> <span class="kw">null</span><span class="fu">,</span> <span class="dt">&quot;step&quot;</span><span class="fu">:</span> <span class="st">&quot;16 days&quot;</span><span class="fu">,</span> <span class="dt">&quot;resolution&quot;</span><span class="fu">:</span> <span class="st">&quot;232 m&quot;</span><span class="fu">,</span></span>
+<span id="cb7-4"><a href="#cb7-4" aria-hidden="true" tabindex="-1"></a> <span class="dt">&quot;format&quot;</span><span class="fu">:</span> <span class="st">&quot;stac&quot;</span><span class="fu">,</span> <span class="dt">&quot;url&quot;</span><span class="fu">:</span> <span class="st">&quot;https://data.inpe.br/bdc/stac/v1/&quot;</span><span class="fu">,</span> <span class="dt">&quot;collection&quot;</span><span class="fu">:</span> <span class="st">&quot;mod13q1-6.1&quot;</span><span class="fu">,</span></span>
+<span id="cb7-5"><a href="#cb7-5" aria-hidden="true" tabindex="-1"></a> <span class="dt">&quot;asset&quot;</span><span class="fu">:</span> <span class="st">&quot;NDVI&quot;</span><span class="fu">,</span> <span class="dt">&quot;range&quot;</span><span class="fu">:</span> <span class="ot">[</span><span class="dv">0</span><span class="ot">,</span> <span class="fl">0.9</span><span class="ot">]</span><span class="fu">,</span> <span class="dt">&quot;cellSize&quot;</span><span class="fu">:</span> <span class="dv">232</span><span class="fu">,</span></span>
+<span id="cb7-6"><a href="#cb7-6" aria-hidden="true" tabindex="-1"></a> <span class="dt">&quot;license&quot;</span><span class="fu">:</span> <span class="st">&quot;NASA LP DAAC: no restrictions on use&quot;</span><span class="fu">,</span> <span class="dt">&quot;about&quot;</span><span class="fu">:</span> <span class="st">&quot;https://data.inpe.br/bdc/&quot;</span><span class="fu">}</span></span></code></pre></div>
 <p>A Zarr entry has <code>"format": "zarr"</code> and
 <code>"variable"</code> in place of <code>"collection"</code> and
 <code>"asset"</code>, and no <code>"range"</code>,
@@ -737,7 +1006,7 @@ class="sourceCode json"><code class="sourceCode json"><span id="cb4-1"><a href="
 is <code>null</code> while a cube is kept up to date. Every address is a
 web address (https or http), the dates are <code>YYYY-MM-DD</code>, and
 each id is in the list once; the list is checked when it is read.</p>
-<div class="sourceCode" id="cb5"><pre class="sourceCode sh"><code class="sourceCode bash"><span id="cb5-1"><a href="#cb5-1" aria-hidden="true" tabindex="-1"></a><span class="ex">rustgis-cli</span> run <span class="at">--cmd</span> <span class="st">&#39;cube.catalog={&quot;theme&quot;:&quot;vegetation&quot;,&quot;bbox&quot;:[-43,-6,-42.5,-5.5]}&#39;</span> <span class="at">--cmd</span> <span class="st">&#39;cube.open={&quot;id&quot;:&quot;bdc-mod13q1-ndvi&quot;,&quot;bbox&quot;:[-43,-6,-42.5,-5.5]}&#39;</span></span></code></pre></div>
+<div class="sourceCode" id="cb8"><pre class="sourceCode sh"><code class="sourceCode bash"><span id="cb8-1"><a href="#cb8-1" aria-hidden="true" tabindex="-1"></a><span class="ex">rustgis-cli</span> run <span class="at">--cmd</span> <span class="st">&#39;cube.catalog={&quot;theme&quot;:&quot;vegetation&quot;,&quot;bbox&quot;:[-43,-6,-42.5,-5.5]}&#39;</span> <span class="at">--cmd</span> <span class="st">&#39;cube.open={&quot;id&quot;:&quot;bdc-mod13q1-ndvi&quot;,&quot;bbox&quot;:[-43,-6,-42.5,-5.5]}&#39;</span></span></code></pre></div>
 <h3 id="saved-connections">Saved connections</h3>
 <p>Once you have a STAC connection (Data Sources › Connections), its
 name appears in the API list at the top of STAC Search below the
@@ -776,7 +1045,7 @@ FlatGeobuf by range, PMTiles a tile at a time.</p>
 address), and <code>stac.search</code> walks one, with
 <code>"phase"</code> (<code>"pre"</code> or <code>"post"</code>) for
 catalogs of events:</p>
-<div class="sourceCode" id="cb6"><pre class="sourceCode sh"><code class="sourceCode bash"><span id="cb6-1"><a href="#cb6-1" aria-hidden="true" tabindex="-1"></a><span class="ex">rustgis-cli</span> run <span class="at">--cmd</span> <span class="st">&#39;stac.search={&quot;url&quot;:&quot;https://vantor-opendata.s3.amazonaws.com/events/catalog.json&quot;,&quot;phase&quot;:&quot;post&quot;}&#39;</span></span></code></pre></div>
+<div class="sourceCode" id="cb9"><pre class="sourceCode sh"><code class="sourceCode bash"><span id="cb9-1"><a href="#cb9-1" aria-hidden="true" tabindex="-1"></a><span class="ex">rustgis-cli</span> run <span class="at">--cmd</span> <span class="st">&#39;stac.search={&quot;url&quot;:&quot;https://vantor-opendata.s3.amazonaws.com/events/catalog.json&quot;,&quot;phase&quot;:&quot;post&quot;}&#39;</span></span></code></pre></div>
 <p>The services below are STAC Search opened on one API or catalog, with
 the dialog titled after the service. Their commands
 (<code>ui.stac.planet</code>, <code>ui.stac.portolan</code>,
@@ -803,11 +1072,12 @@ Items</strong>: each collection's files (GeoParquet, PMTiles and others)
 are listed, and <strong>Add</strong> adds the one chosen
 (<code>visual</code> first, often a PMTiles archive).</p>
 <h3 id="sentinel-2-explorer">Sentinel-2 Explorer</h3>
-<figure markdown="span">
-  ![The Sentinel-2 Explorer in the Web Data pane over Bern: the clearest recent scenes as cards with previews, and their footprints drawn on the map](https://assets.rustgis.app/images/web-data.webp)
-  <figcaption>The Sentinel-2 Explorer: the clearest recent scenes where the map is, with their footprints.</figcaption>
+<figure>
+<img src="https://assets.rustgis.app/images/web-data.webp"
+alt="The Sentinel-2 Explorer: the clearest recent scenes where the map is, with their footprints." />
+<figcaption aria-hidden="true">The Sentinel-2 Explorer: the clearest
+recent scenes where the map is, with their footprints.</figcaption>
 </figure>
-
 <p><strong>Home › Add › Web Data › Sentinel-2 Explorer…</strong>
 searches Earth Search's Sentinel-2 Collection 1 Level-2A scenes
 (<code>sentinel-2-c1-l2a</code>) where the map is, over the last 90 days
@@ -857,8 +1127,14 @@ features only when zoomed in (places from zoom 14).</li>
 </ul>
 <p><code>overture.add</code> does the same (<code>"theme"</code>,
 <code>"type"</code>, <code>"bbox"</code> or the view,
-<code>"tiles": true</code> for the tiles):</p>
-<div class="sourceCode" id="cb7"><pre class="sourceCode sh"><code class="sourceCode bash"><span id="cb7-1"><a href="#cb7-1" aria-hidden="true" tabindex="-1"></a><span class="ex">rustgis-cli</span> run <span class="at">--cmd</span> <span class="st">&#39;map.zoomToExtent={&quot;extent&quot;:[7.40,46.93,7.47,46.97]}&#39;</span> <span class="at">--cmd</span> <span class="st">&#39;overture.add={&quot;theme&quot;:&quot;buildings&quot;}&#39;</span> <span class="at">--cmd</span> <span class="st">&#39;overture.add={&quot;theme&quot;:&quot;transportation&quot;}&#39;</span> <span class="at">--cmd</span> <span class="st">&#39;share.exportMap={&quot;path&quot;:&quot;bern.png&quot;}&#39;</span></span></code></pre></div>
+<code>"tiles": true</code> for the tiles). Read in place, an address's
+<code>address_levels</code> (its region and town, as JSON text), a road
+segment's and a place's <code>names.primary</code> are fields too;
+<code>"columns"</code> names other nested columns to read instead (as <a
+href="data-formats.html"><code>layer.addData</code></a> takes them),
+<code>[]</code> none:</p>
+<div class="sourceCode" id="cb10"><pre
+class="sourceCode sh"><code class="sourceCode bash"><span id="cb10-1"><a href="#cb10-1" aria-hidden="true" tabindex="-1"></a><span class="ex">rustgis-cli</span> run <span class="at">--cmd</span> <span class="st">&#39;map.zoomToExtent={&quot;extent&quot;:[7.40,46.93,7.47,46.97]}&#39;</span> <span class="at">--cmd</span> <span class="st">&#39;overture.add={&quot;theme&quot;:&quot;buildings&quot;}&#39;</span> <span class="at">--cmd</span> <span class="st">&#39;overture.add={&quot;theme&quot;:&quot;transportation&quot;}&#39;</span> <span class="at">--cmd</span> <span class="st">&#39;share.exportMap={&quot;path&quot;:&quot;bern.png&quot;}&#39;</span></span></code></pre></div>
 <p>The data's licences differ by theme (OpenStreetMap's ODbL for most,
 CDLA Permissive 2.0 for places); the layer says which.</p>
 <h2 id="source-cooperative">Source Cooperative</h2>
@@ -905,7 +1181,8 @@ fields scoring below it. <code>fieldsOfTheWorld.add</code> does the same
 (<code>"year"</code>, <code>"draw"</code>: <code>both</code>,
 <code>fields</code> or <code>density</code>,
 <code>"minScore"</code>):</p>
-<div class="sourceCode" id="cb8"><pre class="sourceCode sh"><code class="sourceCode bash"><span id="cb8-1"><a href="#cb8-1" aria-hidden="true" tabindex="-1"></a><span class="ex">rustgis-cli</span> run <span class="at">--cmd</span> <span class="st">&#39;map.goToXY={&quot;lon&quot;:-93.6,&quot;lat&quot;:42.03,&quot;scale&quot;:40000}&#39;</span> <span class="at">--cmd</span> <span class="st">&#39;fieldsOfTheWorld.add={&quot;year&quot;:2024,&quot;minScore&quot;:40}&#39;</span> <span class="at">--cmd</span> <span class="st">&#39;share.exportMap={&quot;path&quot;:&quot;fields.png&quot;}&#39;</span></span></code></pre></div>
+<div class="sourceCode" id="cb11"><pre
+class="sourceCode sh"><code class="sourceCode bash"><span id="cb11-1"><a href="#cb11-1" aria-hidden="true" tabindex="-1"></a><span class="ex">rustgis-cli</span> run <span class="at">--cmd</span> <span class="st">&#39;map.goToXY={&quot;lon&quot;:-93.6,&quot;lat&quot;:42.03,&quot;scale&quot;:40000}&#39;</span> <span class="at">--cmd</span> <span class="st">&#39;fieldsOfTheWorld.add={&quot;year&quot;:2024,&quot;minScore&quot;:40}&#39;</span> <span class="at">--cmd</span> <span class="st">&#39;share.exportMap={&quot;path&quot;:&quot;fields.png&quot;}&#39;</span></span></code></pre></div>
 <p>The look is the tile layer's own style layers
 (<code>map.addTiles</code> takes MapLibre style layers as
 <code>"styleLayers"</code>, drawing vector tiles in place of their
@@ -934,11 +1211,16 @@ Overpass server when the public one is busy.</p>
 <p><strong>Home › Add › Web Data › Boundaries…</strong>
 (<code>boundaries.add</code>) adds a country's administrative boundaries
 from <a href="https://www.geoboundaries.org">geoBoundaries</a> (CC BY
-4.0): the country itself (<code>ADM0</code>), its states or provinces
+4.0): the country itself (<code>ADM0</code>), its first-level divisions
 (<code>ADM1</code>) and finer divisions down to <code>ADM5</code> where
-they exist, simplified for the map. <code>boundaries.countries</code>
-lists the countries.</p>
-<div class="sourceCode" id="cb9"><pre class="sourceCode sh"><code class="sourceCode bash"><span id="cb9-1"><a href="#cb9-1" aria-hidden="true" tabindex="-1"></a><span class="ex">rustgis-cli</span> run <span class="at">--cmd</span> <span class="st">&#39;osm.download={&quot;bbox&quot;:[7.44,46.944,7.456,46.952],&quot;preset&quot;:&quot;buildings&quot;}&#39;</span> <span class="at">--cmd</span> <span class="st">&#39;boundaries.add={&quot;country&quot;:&quot;KEN&quot;,&quot;level&quot;:&quot;ADM1&quot;}&#39;</span></span></code></pre></div>
+they exist, simplified for the map. Filter the country list by name or
+ISO code. Once a level's catalogue arrives, its unit count is shown and
+levels unavailable for the country are disabled with a reason. If a
+catalogue cannot be read, its levels remain offered and the selected
+level shows why its availability is unknown.
+<code>boundaries.countries</code> lists the countries.</p>
+<div class="sourceCode" id="cb12"><pre
+class="sourceCode sh"><code class="sourceCode bash"><span id="cb12-1"><a href="#cb12-1" aria-hidden="true" tabindex="-1"></a><span class="ex">rustgis-cli</span> run <span class="at">--cmd</span> <span class="st">&#39;osm.download={&quot;bbox&quot;:[7.44,46.944,7.456,46.952],&quot;preset&quot;:&quot;buildings&quot;}&#39;</span> <span class="at">--cmd</span> <span class="st">&#39;boundaries.add={&quot;country&quot;:&quot;KEN&quot;,&quot;level&quot;:&quot;ADM1&quot;}&#39;</span></span></code></pre></div>
 <p>Both reach the network: the <a href="assistant.html">AI Assistant</a>
 asks before it runs them, and plugins need the network permission.
 OpenStreetMap data is © OpenStreetMap contributors (ODbL).</p>
@@ -1001,8 +1283,10 @@ desktop app then keeps it in the system's credential store (macOS
 Keychain, Windows Credential Manager, or the Secret Service on Linux)
 and reads it back the next time it is needed: when the pane opens or a
 file is read from a data server. A token saved without the box ticked
-deletes the one remembered before. An expired token is forgotten, here
-and in the credential store, and the pane asks for a new one.
+deletes the one remembered before. A token other than the one kept, or
+given when none is kept, empties the download cache, so what was read
+before is read again when next needed. An expired token is forgotten,
+here and in the credential store, and the pane asks for a new one.
 <code>earthdata.status</code> reports whether a token is kept, its
 expiry, whether it is remembered and whether an expired one was
 forgotten; <code>earthdata.logout</code> (<strong>Remove token</strong>)
@@ -1011,16 +1295,28 @@ so files and documents read with the token are read again when next
 needed. The command line (<code>--use-saved-secrets</code>) and Python
 (<code>use_saved_secrets=True</code>) use the remembered token too;
 without them, and in the web app, a token lasts for the session.</p>
-<p>In the web app, searching and footprints work, but NASA's data
-servers don't let web pages read their files (they send no CORS
-headers), so GeoTIFFs are added in the desktop app;
-<strong>Download</strong> still opens a file in a new tab, where
-Earthdata Login asks you to sign in.</p>
-<div class="sourceCode" id="cb10"><pre
-class="sourceCode sh"><code class="sourceCode bash"><span id="cb10-1"><a href="#cb10-1" aria-hidden="true" tabindex="-1"></a><span class="ex">rustgis-cli</span> run <span class="at">--cmd</span> <span class="st">&#39;earthdata.collections={&quot;keyword&quot;:&quot;GEDI biomass&quot;,&quot;cloudHosted&quot;:true}&#39;</span></span>
-<span id="cb10-2"><a href="#cb10-2" aria-hidden="true" tabindex="-1"></a><span class="ex">rustgis-cli</span> run <span class="at">--sample</span> <span class="at">--cmd</span> <span class="st">&#39;earthdata.granules={&quot;shortName&quot;:&quot;HLSL30&quot;,&quot;bbox&quot;:[-90,42.5,-89,43.5],&quot;start&quot;:&quot;2024-06-01&quot;,&quot;end&quot;:&quot;2024-06-30&quot;}&#39;</span> <span class="at">--cmd</span> <span class="st">&#39;share.exportMap={&quot;path&quot;:&quot;hls.png&quot;}&#39;</span></span>
-<span id="cb10-3"><a href="#cb10-3" aria-hidden="true" tabindex="-1"></a><span class="ex">rustgis-cli</span> run <span class="at">--sample</span> <span class="at">--cmd</span> <span class="st">&#39;earthdata.login={&quot;token&quot;:&quot;…&quot;}&#39;</span> <span class="at">--cmd</span> <span class="st">&#39;layer.addUrl={&quot;url&quot;:&quot;https://data.lpdaac.earthdatacloud.nasa.gov/lp-prod-protected/HLSL30.020/…/….B04.tif&quot;}&#39;</span></span>
-<span id="cb10-4"><a href="#cb10-4" aria-hidden="true" tabindex="-1"></a><span class="ex">rustgis-cli</span> run <span class="at">--sample</span> <span class="at">--use-saved-secrets</span> <span class="at">--cmd</span> <span class="st">&#39;layer.addUrl={&quot;url&quot;:&quot;https://data.lpdaac.earthdatacloud.nasa.gov/lp-prod-protected/HLSL30.020/…/….B04.tif&quot;}&#39;</span></span></code></pre></div>
+<p>In the web app, searching and footprints work, and the pane takes a
+token too (there is no <strong>Remember</strong> box: it is kept until
+the page closes, never in the page's storage). The browser sends it to
+the same servers as the desktop (but, unlike the desktop, not again on a
+redirect to another server, and never with a connection's login), and
+only <a href="https://harmony.earthdata.nasa.gov/docs">Harmony</a>
+accepts it from web pages: its subsets, such as a NISAR GeoTIFF of an
+area, are read there. Harmony answers such a request with a redirect to
+the file it made, which the browser follows without the token (it drops
+<code>Authorization</code> on a hop to another server); the address it
+lands on is checked like any other before the file is used. The DAACs'
+file servers (LP DAAC, ASF, ORNL and the others) don't let web pages
+read their files, with the token or without it (they refuse the
+browser's preflight and send no CORS headers), so a file there says to
+read it in the desktop app or the command line;
+<strong>Download</strong> still opens it in a new tab, where Earthdata
+Login asks you to sign in.</p>
+<div class="sourceCode" id="cb13"><pre
+class="sourceCode sh"><code class="sourceCode bash"><span id="cb13-1"><a href="#cb13-1" aria-hidden="true" tabindex="-1"></a><span class="ex">rustgis-cli</span> run <span class="at">--cmd</span> <span class="st">&#39;earthdata.collections={&quot;keyword&quot;:&quot;GEDI biomass&quot;,&quot;cloudHosted&quot;:true}&#39;</span></span>
+<span id="cb13-2"><a href="#cb13-2" aria-hidden="true" tabindex="-1"></a><span class="ex">rustgis-cli</span> run <span class="at">--sample</span> <span class="at">--cmd</span> <span class="st">&#39;earthdata.granules={&quot;shortName&quot;:&quot;HLSL30&quot;,&quot;bbox&quot;:[-90,42.5,-89,43.5],&quot;start&quot;:&quot;2024-06-01&quot;,&quot;end&quot;:&quot;2024-06-30&quot;}&#39;</span> <span class="at">--cmd</span> <span class="st">&#39;share.exportMap={&quot;path&quot;:&quot;hls.png&quot;}&#39;</span></span>
+<span id="cb13-3"><a href="#cb13-3" aria-hidden="true" tabindex="-1"></a><span class="ex">rustgis-cli</span> run <span class="at">--sample</span> <span class="at">--cmd</span> <span class="st">&#39;earthdata.login={&quot;token&quot;:&quot;…&quot;}&#39;</span> <span class="at">--cmd</span> <span class="st">&#39;layer.addUrl={&quot;url&quot;:&quot;https://data.lpdaac.earthdatacloud.nasa.gov/lp-prod-protected/HLSL30.020/…/….B04.tif&quot;}&#39;</span></span>
+<span id="cb13-4"><a href="#cb13-4" aria-hidden="true" tabindex="-1"></a><span class="ex">rustgis-cli</span> run <span class="at">--sample</span> <span class="at">--use-saved-secrets</span> <span class="at">--cmd</span> <span class="st">&#39;layer.addUrl={&quot;url&quot;:&quot;https://data.lpdaac.earthdatacloud.nasa.gov/lp-prod-protected/HLSL30.020/…/….B04.tif&quot;}&#39;</span></span></code></pre></div>
 <h3 id="copernicus-data-space">Copernicus Data Space</h3>
 <p>The <a href="https://dataspace.copernicus.eu">Copernicus Data Space
 Ecosystem</a> (CDSE) publishes the Copernicus Land Monitoring Service's
@@ -1076,8 +1372,8 @@ change), it is deleted and <code>copernicus.status</code> says the
 sign-in expired. An account with two-factor authentication isn't
 remembered, since each sign-in needs its one-time code.
 <code>copernicus.status</code> says whether a sign-in is remembered.</p>
-<div class="sourceCode" id="cb11"><pre
-class="sourceCode sh"><code class="sourceCode bash"><span id="cb11-1"><a href="#cb11-1" aria-hidden="true" tabindex="-1"></a><span class="ex">rustgis-cli</span> run <span class="at">--cmd</span> <span class="st">&#39;copernicus.login={&quot;username&quot;:&quot;you@example.org&quot;,&quot;password&quot;:&quot;…&quot;}&#39;</span> <span class="at">--cmd</span> <span class="st">&#39;layer.addUrl={&quot;url&quot;:&quot;https://download.dataspace.copernicus.eu/odata/v1/Products(…)/Nodes(…)/Nodes(….tif)/$value&quot;,&quot;cog&quot;:true,&quot;bbox&quot;:[-43.0,-20.84,-42.75,-20.65]}&#39;</span></span></code></pre></div>
+<div class="sourceCode" id="cb14"><pre
+class="sourceCode sh"><code class="sourceCode bash"><span id="cb14-1"><a href="#cb14-1" aria-hidden="true" tabindex="-1"></a><span class="ex">rustgis-cli</span> run <span class="at">--cmd</span> <span class="st">&#39;copernicus.login={&quot;username&quot;:&quot;you@example.org&quot;,&quot;password&quot;:&quot;…&quot;}&#39;</span> <span class="at">--cmd</span> <span class="st">&#39;layer.addUrl={&quot;url&quot;:&quot;https://download.dataspace.copernicus.eu/odata/v1/Products(…)/Nodes(…)/Nodes(….tif)/$value&quot;,&quot;cog&quot;:true,&quot;bbox&quot;:[-43.0,-20.84,-42.75,-20.65]}&#39;</span></span></code></pre></div>
 <h2 id="open-data-portals">Open-data portals</h2>
 <p><strong>Home › Add › Web Data › Search Open Data…</strong>
 (<code>portal.search</code>) finds datasets by text in an open-data
@@ -1107,9 +1403,9 @@ does); a service opens <strong>Add From Service…</strong> connected to
 it, to pick its layer (<code>portal.add</code> takes the first layer
 with features unless <code>"layer"</code> names one, or an ArcGIS map or
 image service's whole map). A search lists up to 50 datasets.</p>
-<div class="sourceCode" id="cb12"><pre
-class="sourceCode sh"><code class="sourceCode bash"><span id="cb12-1"><a href="#cb12-1" aria-hidden="true" tabindex="-1"></a><span class="ex">rustgis-cli</span> run <span class="at">--cmd</span> <span class="st">&#39;portal.search={&quot;portal&quot;:&quot;socrata&quot;,&quot;url&quot;:&quot;data.cityofnewyork.us&quot;,&quot;query&quot;:&quot;parks&quot;}&#39;</span></span>
-<span id="cb12-2"><a href="#cb12-2" aria-hidden="true" tabindex="-1"></a><span class="ex">rustgis-cli</span> run <span class="at">--sample</span> <span class="at">--cmd</span> <span class="st">&#39;portal.add={&quot;url&quot;:&quot;https://data.cityofnewyork.us/resource/enfh-gkve.geojson?$limit=50000&quot;,&quot;name&quot;:&quot;Parks&quot;,&quot;portal&quot;:&quot;https://api.us.socrata.com&quot;}&#39;</span></span></code></pre></div>
+<div class="sourceCode" id="cb15"><pre
+class="sourceCode sh"><code class="sourceCode bash"><span id="cb15-1"><a href="#cb15-1" aria-hidden="true" tabindex="-1"></a><span class="ex">rustgis-cli</span> run <span class="at">--cmd</span> <span class="st">&#39;portal.search={&quot;portal&quot;:&quot;socrata&quot;,&quot;url&quot;:&quot;data.cityofnewyork.us&quot;,&quot;query&quot;:&quot;parks&quot;}&#39;</span></span>
+<span id="cb15-2"><a href="#cb15-2" aria-hidden="true" tabindex="-1"></a><span class="ex">rustgis-cli</span> run <span class="at">--sample</span> <span class="at">--cmd</span> <span class="st">&#39;portal.add={&quot;url&quot;:&quot;https://data.cityofnewyork.us/resource/enfh-gkve.geojson?$limit=50000&quot;,&quot;name&quot;:&quot;Parks&quot;,&quot;portal&quot;:&quot;https://api.us.socrata.com&quot;}&#39;</span></span></code></pre></div>
 <p>An address a portal lists is judged as one found in a document on the
 web: it may not point into the local network. Both commands reach the
 network, so the AI Assistant asks before it runs them, and plugins need
@@ -1233,10 +1529,10 @@ datasets) and searched in RustGIS. In the web app, the Ocean Data
 Platform's features are read through GeoLibre's relay
 (<code>tiles.geolibre.app</code>), the platform answering only its own
 site, so those requests pass through it.</p>
-<div class="sourceCode" id="cb13"><pre
-class="sourceCode sh"><code class="sourceCode bash"><span id="cb13-1"><a href="#cb13-1" aria-hidden="true" tabindex="-1"></a><span class="ex">rustgis-cli</span> run <span class="at">--cmd</span> <span class="st">&#39;portal.search={&quot;portal&quot;:&quot;usgs-dem&quot;,&quot;bbox&quot;:[-122.25,46.15,-122.15,46.25]}&#39;</span></span>
-<span id="cb13-2"><a href="#cb13-2" aria-hidden="true" tabindex="-1"></a><span class="ex">rustgis-cli</span> run <span class="at">--cmd</span> <span class="st">&#39;portal.files={&quot;dataset&quot;:&quot;giswqs/geospatial&quot;}&#39;</span></span>
-<span id="cb13-3"><a href="#cb13-3" aria-hidden="true" tabindex="-1"></a><span class="ex">rustgis-cli</span> run <span class="at">--sample</span> <span class="at">--cmd</span> <span class="st">&#39;portal.add={&quot;url&quot;:&quot;https://data.geopf.fr/telechargement/download/LiDARHD-NUALID/NUALHD_1-0__LAZ_LAMB93_KE_2025-06-06/LHD_FXX_0652_6864_PTS_LAMB93_IGN69.copc.laz&quot;,&quot;name&quot;:&quot;LiDAR HD 0652-6864&quot;}&#39;</span></span></code></pre></div>
+<div class="sourceCode" id="cb16"><pre
+class="sourceCode sh"><code class="sourceCode bash"><span id="cb16-1"><a href="#cb16-1" aria-hidden="true" tabindex="-1"></a><span class="ex">rustgis-cli</span> run <span class="at">--cmd</span> <span class="st">&#39;portal.search={&quot;portal&quot;:&quot;usgs-dem&quot;,&quot;bbox&quot;:[-122.25,46.15,-122.15,46.25]}&#39;</span></span>
+<span id="cb16-2"><a href="#cb16-2" aria-hidden="true" tabindex="-1"></a><span class="ex">rustgis-cli</span> run <span class="at">--cmd</span> <span class="st">&#39;portal.files={&quot;dataset&quot;:&quot;giswqs/geospatial&quot;}&#39;</span></span>
+<span id="cb16-3"><a href="#cb16-3" aria-hidden="true" tabindex="-1"></a><span class="ex">rustgis-cli</span> run <span class="at">--sample</span> <span class="at">--cmd</span> <span class="st">&#39;portal.add={&quot;url&quot;:&quot;https://data.geopf.fr/telechargement/download/LiDARHD-NUALID/NUALHD_1-0__LAZ_LAMB93_KE_2025-06-06/LHD_FXX_0652_6864_PTS_LAMB93_IGN69.copc.laz&quot;,&quot;name&quot;:&quot;LiDAR HD 0652-6864&quot;}&#39;</span></span></code></pre></div>
 <p>When forwarding query options to addresses supplied by a service,
 RustGIS copies only <code>collections</code>, <code>datetime</code>,
 <code>subset</code>, <code>subset-crs</code>, <code>crs</code>,
@@ -1298,11 +1594,11 @@ stepped through: it is added at its default.</li>
 For example, a daily layer at one day, a yearly map on the slider
 exported as an animation, and a layer whose only time is
 <code>current</code>:</p>
-<div class="sourceCode" id="cb14"><pre
-class="sourceCode sh"><code class="sourceCode bash"><span id="cb14-1"><a href="#cb14-1" aria-hidden="true" tabindex="-1"></a><span class="ex">rustgis-cli</span> run <span class="at">--cmd</span> <span class="st">&#39;service.add={&quot;url&quot;:&quot;https://gibs.earthdata.nasa.gov/wmts/epsg3857/best/1.0.0/WMTSCapabilities.xml&quot;,&quot;layer&quot;:&quot;MODIS_Terra_CorrectedReflectance_TrueColor&quot;,&quot;time&quot;:&quot;2024-06-01&quot;}&#39;</span> <span class="at">--cmd</span> <span class="st">&#39;share.exportMap={&quot;path&quot;:&quot;gibs.png&quot;}&#39;</span></span>
-<span id="cb14-2"><a href="#cb14-2" aria-hidden="true" tabindex="-1"></a><span class="ex">rustgis-cli</span> run <span class="at">--cmd</span> <span class="st">&#39;service.add={&quot;url&quot;:&quot;https://wms.geo.admin.ch/?SERVICE=WMS&amp;REQUEST=GetCapabilities&amp;VERSION=1.3.0&quot;,&quot;layer&quot;:&quot;ch.swisstopo.pixelkarte-farbe-pk25.noscale&quot;}&#39;</span> <span class="at">--cmd</span> <span class="st">&#39;map.goToXY={&quot;lon&quot;:7.4474,&quot;lat&quot;:46.948,&quot;scale&quot;:25000}&#39;</span> <span class="at">--cmd</span> <span class="st">&#39;time.set={&quot;interval&quot;:15}&#39;</span> <span class="at">--cmd</span> <span class="st">&#39;time.export={&quot;path&quot;:&quot;bern.gif&quot;}&#39;</span></span>
-<span id="cb14-3"><a href="#cb14-3" aria-hidden="true" tabindex="-1"></a><span class="ex">rustgis-cli</span> run <span class="at">--cmd</span> <span class="st">&#39;service.add={&quot;url&quot;:&quot;https://wmts.geo.admin.ch/EPSG/3857/1.0.0/WMTSCapabilities.xml&quot;,&quot;layer&quot;:&quot;ch.swisstopo.pixelkarte-farbe&quot;}&#39;</span> <span class="at">--cmd</span> <span class="st">&#39;share.exportMap={&quot;path&quot;:&quot;map.png&quot;}&#39;</span></span>
-<span id="cb14-4"><a href="#cb14-4" aria-hidden="true" tabindex="-1"></a><span class="ex">rustgis-cli</span> run <span class="at">--cmd</span> <span class="st">&#39;service.add={&quot;url&quot;:&quot;https://wmts.geo.admin.ch/EPSG/2056/1.0.0/WMTSCapabilities.xml&quot;,&quot;layer&quot;:&quot;ch.swisstopo.pixelkarte-farbe&quot;}&#39;</span> <span class="at">--cmd</span> <span class="st">&#39;map.projection={&quot;type&quot;:&quot;EPSG:2056&quot;}&#39;</span> <span class="at">--cmd</span> <span class="st">&#39;map.goToXY={&quot;lon&quot;:7.4474,&quot;lat&quot;:46.948,&quot;scale&quot;:20000}&#39;</span> <span class="at">--cmd</span> <span class="st">&#39;share.exportMap={&quot;path&quot;:&quot;bern-lv95.tif&quot;}&#39;</span></span></code></pre></div>
+<div class="sourceCode" id="cb17"><pre
+class="sourceCode sh"><code class="sourceCode bash"><span id="cb17-1"><a href="#cb17-1" aria-hidden="true" tabindex="-1"></a><span class="ex">rustgis-cli</span> run <span class="at">--cmd</span> <span class="st">&#39;service.add={&quot;url&quot;:&quot;https://gibs.earthdata.nasa.gov/wmts/epsg3857/best/1.0.0/WMTSCapabilities.xml&quot;,&quot;layer&quot;:&quot;MODIS_Terra_CorrectedReflectance_TrueColor&quot;,&quot;time&quot;:&quot;2024-06-01&quot;}&#39;</span> <span class="at">--cmd</span> <span class="st">&#39;share.exportMap={&quot;path&quot;:&quot;gibs.png&quot;}&#39;</span></span>
+<span id="cb17-2"><a href="#cb17-2" aria-hidden="true" tabindex="-1"></a><span class="ex">rustgis-cli</span> run <span class="at">--cmd</span> <span class="st">&#39;service.add={&quot;url&quot;:&quot;https://wms.geo.admin.ch/?SERVICE=WMS&amp;REQUEST=GetCapabilities&amp;VERSION=1.3.0&quot;,&quot;layer&quot;:&quot;ch.swisstopo.pixelkarte-farbe-pk25.noscale&quot;}&#39;</span> <span class="at">--cmd</span> <span class="st">&#39;map.goToXY={&quot;lon&quot;:7.4474,&quot;lat&quot;:46.948,&quot;scale&quot;:25000}&#39;</span> <span class="at">--cmd</span> <span class="st">&#39;time.set={&quot;interval&quot;:15}&#39;</span> <span class="at">--cmd</span> <span class="st">&#39;time.export={&quot;path&quot;:&quot;bern.gif&quot;}&#39;</span></span>
+<span id="cb17-3"><a href="#cb17-3" aria-hidden="true" tabindex="-1"></a><span class="ex">rustgis-cli</span> run <span class="at">--cmd</span> <span class="st">&#39;service.add={&quot;url&quot;:&quot;https://wmts.geo.admin.ch/EPSG/3857/1.0.0/WMTSCapabilities.xml&quot;,&quot;layer&quot;:&quot;ch.swisstopo.pixelkarte-farbe&quot;}&#39;</span> <span class="at">--cmd</span> <span class="st">&#39;share.exportMap={&quot;path&quot;:&quot;map.png&quot;}&#39;</span></span>
+<span id="cb17-4"><a href="#cb17-4" aria-hidden="true" tabindex="-1"></a><span class="ex">rustgis-cli</span> run <span class="at">--cmd</span> <span class="st">&#39;service.add={&quot;url&quot;:&quot;https://wmts.geo.admin.ch/EPSG/2056/1.0.0/WMTSCapabilities.xml&quot;,&quot;layer&quot;:&quot;ch.swisstopo.pixelkarte-farbe&quot;}&#39;</span> <span class="at">--cmd</span> <span class="st">&#39;map.projection={&quot;type&quot;:&quot;EPSG:2056&quot;}&#39;</span> <span class="at">--cmd</span> <span class="st">&#39;map.goToXY={&quot;lon&quot;:7.4474,&quot;lat&quot;:46.948,&quot;scale&quot;:20000}&#39;</span> <span class="at">--cmd</span> <span class="st">&#39;share.exportMap={&quot;path&quot;:&quot;bern-lv95.tif&quot;}&#39;</span></span></code></pre></div>
 <p>The last writes the view as a GeoTIFF in Swiss LV95 (EPSG:2056),
 placed on the ground, with the service's credits in its Copyright tag
 (see <a href="sharing.html#exporting">Exporting</a>).</p>
@@ -1338,7 +1634,7 @@ such as Flood Hazard Zones alone, and <strong>Features</strong>
 downloads a layer's features in the view (up to the server's limit). Its
 flood layers are drawn only from zoom 15 (closer than about 1:36,000),
 and FEMA's server can be slow to answer.</p>
-<p><strong>The National Map…</strong> lists 31 map services of the USGS
+<p><strong>The National Map…</strong> lists 30 map services of the USGS
 <a
 href="https://www.usgs.gov/programs/national-geospatial-program/national-map">The
 National Map</a> and partners by category (basemaps, hydrography,
@@ -1348,8 +1644,8 @@ from their tile caches, the others as images the server draws).
 <code>nationalMap.services</code> lists them and
 <code>nationalMap.add</code> (<code>"service"</code>: an id or title)
 adds one:</p>
-<div class="sourceCode" id="cb15"><pre
-class="sourceCode sh"><code class="sourceCode bash"><span id="cb15-1"><a href="#cb15-1" aria-hidden="true" tabindex="-1"></a><span class="ex">rustgis-cli</span> run <span class="at">--cmd</span> <span class="st">&#39;nationalMap.add={&quot;service&quot;:&quot;basemap/USGSTopo&quot;}&#39;</span> <span class="at">--cmd</span> <span class="st">&#39;nationalMap.add={&quot;service&quot;:&quot;hydro/wbd&quot;}&#39;</span> <span class="at">--cmd</span> <span class="st">&#39;map.goToXY={&quot;lon&quot;:-105.27,&quot;lat&quot;:40.0,&quot;scale&quot;:300000}&#39;</span> <span class="at">--cmd</span> <span class="st">&#39;share.exportMap={&quot;path&quot;:&quot;topo.png&quot;}&#39;</span></span></code></pre></div>
+<div class="sourceCode" id="cb18"><pre
+class="sourceCode sh"><code class="sourceCode bash"><span id="cb18-1"><a href="#cb18-1" aria-hidden="true" tabindex="-1"></a><span class="ex">rustgis-cli</span> run <span class="at">--cmd</span> <span class="st">&#39;nationalMap.add={&quot;service&quot;:&quot;basemap/USGSTopo&quot;}&#39;</span> <span class="at">--cmd</span> <span class="st">&#39;nationalMap.add={&quot;service&quot;:&quot;hydro/wbd&quot;}&#39;</span> <span class="at">--cmd</span> <span class="st">&#39;map.goToXY={&quot;lon&quot;:-105.27,&quot;lat&quot;:40.0,&quot;scale&quot;:300000}&#39;</span> <span class="at">--cmd</span> <span class="st">&#39;share.exportMap={&quot;path&quot;:&quot;topo.png&quot;}&#39;</span></span></code></pre></div>
 <h3 id="usgs-nldi">USGS NLDI</h3>
 <p><strong>Home › Add › Web Data › United States › USGS NLDI…</strong>
 uses the USGS <a href="https://api.water.usgs.gov/nldi">Network-Linked
@@ -1377,8 +1673,8 @@ added.</li>
 </ul>
 <p>The NLDI's server is sometimes slow or fails for a point it hasn't
 seen before: try again a little later, or another point.</p>
-<div class="sourceCode" id="cb16"><pre
-class="sourceCode sh"><code class="sourceCode bash"><span id="cb16-1"><a href="#cb16-1" aria-hidden="true" tabindex="-1"></a><span class="ex">rustgis-cli</span> run <span class="at">--sample</span> <span class="at">--cmd</span> <span class="st">&#39;nldi.flowline={&quot;lon&quot;:-89.36083,&quot;lat&quot;:43.08944}&#39;</span> <span class="at">--cmd</span> <span class="st">&#39;nldi.basin={&quot;comid&quot;:13293750}&#39;</span> <span class="at">--cmd</span> <span class="st">&#39;nldi.navigate={&quot;comid&quot;:13293750,&quot;mode&quot;:&quot;UM&quot;,&quot;distance&quot;:100}&#39;</span> <span class="at">--cmd</span> <span class="st">&#39;nldi.navigate={&quot;comid&quot;:13293750,&quot;mode&quot;:&quot;DM&quot;,&quot;distance&quot;:50,&quot;source&quot;:&quot;nwissite&quot;}&#39;</span> <span class="at">--cmd</span> <span class="st">&#39;share.exportMap={&quot;path&quot;:&quot;nldi.png&quot;}&#39;</span></span></code></pre></div>
+<div class="sourceCode" id="cb19"><pre
+class="sourceCode sh"><code class="sourceCode bash"><span id="cb19-1"><a href="#cb19-1" aria-hidden="true" tabindex="-1"></a><span class="ex">rustgis-cli</span> run <span class="at">--sample</span> <span class="at">--cmd</span> <span class="st">&#39;nldi.flowline={&quot;lon&quot;:-89.36083,&quot;lat&quot;:43.08944}&#39;</span> <span class="at">--cmd</span> <span class="st">&#39;nldi.basin={&quot;comid&quot;:13293750}&#39;</span> <span class="at">--cmd</span> <span class="st">&#39;nldi.navigate={&quot;comid&quot;:13293750,&quot;mode&quot;:&quot;UM&quot;,&quot;distance&quot;:100}&#39;</span> <span class="at">--cmd</span> <span class="st">&#39;nldi.navigate={&quot;comid&quot;:13293750,&quot;mode&quot;:&quot;DM&quot;,&quot;distance&quot;:50,&quot;source&quot;:&quot;nwissite&quot;}&#39;</span> <span class="at">--cmd</span> <span class="st">&#39;share.exportMap={&quot;path&quot;:&quot;nldi.png&quot;}&#39;</span></span></code></pre></div>
 <h2 id="satellite-embeddings">Satellite embeddings</h2>
 <p><strong>Home › Add › Web Data › Satellite Embeddings…</strong> shows
 pre-computed satellite embeddings: vectors a geospatial foundation model
@@ -1478,11 +1774,11 @@ tiles where the map is over the years <code>"start"</code> to
 <code>"end"</code>, with <code>"bbox"</code>, <code>"bands"</code>,
 <code>"stretch"</code>, <code>"name"</code>; at most 32 tile layers on a
 map):</p>
-<div class="sourceCode" id="cb17"><pre
-class="sourceCode sh"><code class="sourceCode bash"><span id="cb17-1"><a href="#cb17-1" aria-hidden="true" tabindex="-1"></a><span class="ex">rustgis-cli</span> run <span class="at">--cmd</span> <span class="st">&#39;map.zoomToExtent={&quot;extent&quot;:[-122.55,37.7,-122.3,37.85]}&#39;</span> <span class="at">--cmd</span> <span class="st">&#39;embeddings.search={&quot;dataset&quot;:&quot;alphaearth&quot;,&quot;year&quot;:2024}&#39;</span> <span class="at">--cmd</span> <span class="st">&#39;embeddings.add={&quot;dataset&quot;:&quot;alphaearth&quot;,&quot;url&quot;:&quot;https://data.source.coop/tge-labs/aef/v1/annual/2024/10N/xcyo46pot2fg6a61t-0000008192-0000000000.tiff&quot;}&#39;</span> <span class="at">--cmd</span> <span class="st">&#39;share.exportMap={&quot;path&quot;:&quot;aef.png&quot;}&#39;</span></span>
-<span id="cb17-2"><a href="#cb17-2" aria-hidden="true" tabindex="-1"></a><span class="ex">rustgis-cli</span> run <span class="at">--cmd</span> <span class="st">&#39;map.zoomToExtent={&quot;extent&quot;:[-42.91,-20.78,-42.85,-20.735]}&#39;</span> <span class="at">--cmd</span> <span class="st">&#39;embeddings.addCube={&quot;dataset&quot;:&quot;alphaearth&quot;}&#39;</span> <span class="at">--cmd</span> <span class="st">&#39;time.goTo={&quot;date&quot;:&quot;2017&quot;}&#39;</span> <span class="at">--cmd</span> <span class="st">&#39;share.exportMap={&quot;path&quot;:&quot;aef_2017.png&quot;}&#39;</span> <span class="at">--cmd</span> <span class="st">&#39;time.goTo={&quot;date&quot;:&quot;2025&quot;}&#39;</span> <span class="at">--cmd</span> <span class="st">&#39;share.exportMap={&quot;path&quot;:&quot;aef_2025.png&quot;}&#39;</span></span>
-<span id="cb17-3"><a href="#cb17-3" aria-hidden="true" tabindex="-1"></a><span class="ex">rustgis-cli</span> run <span class="at">--cmd</span> <span class="st">&#39;map.zoomToExtent={&quot;extent&quot;:[-83.96,35.94,-83.9,35.98]}&#39;</span> <span class="at">--cmd</span> <span class="st">&#39;embeddings.add={&quot;dataset&quot;:&quot;tessera&quot;,&quot;year&quot;:2024}&#39;</span> <span class="at">--cmd</span> <span class="st">&#39;share.exportMap={&quot;path&quot;:&quot;tessera.png&quot;}&#39;</span></span>
-<span id="cb17-4"><a href="#cb17-4" aria-hidden="true" tabindex="-1"></a><span class="ex">rustgis-cli</span> run <span class="at">--cmd</span> <span class="st">&#39;map.zoomToExtent={&quot;extent&quot;:[-42.91,-20.78,-42.85,-20.735]}&#39;</span> <span class="at">--cmd</span> <span class="st">&#39;embeddings.add={&quot;dataset&quot;:&quot;olmoearth&quot;,&quot;year&quot;:2025}&#39;</span> <span class="at">--cmd</span> <span class="st">&#39;share.exportMap={&quot;path&quot;:&quot;olmoearth.png&quot;}&#39;</span></span></code></pre></div>
+<div class="sourceCode" id="cb20"><pre
+class="sourceCode sh"><code class="sourceCode bash"><span id="cb20-1"><a href="#cb20-1" aria-hidden="true" tabindex="-1"></a><span class="ex">rustgis-cli</span> run <span class="at">--cmd</span> <span class="st">&#39;map.zoomToExtent={&quot;extent&quot;:[-122.55,37.7,-122.3,37.85]}&#39;</span> <span class="at">--cmd</span> <span class="st">&#39;embeddings.search={&quot;dataset&quot;:&quot;alphaearth&quot;,&quot;year&quot;:2024}&#39;</span> <span class="at">--cmd</span> <span class="st">&#39;embeddings.add={&quot;dataset&quot;:&quot;alphaearth&quot;,&quot;url&quot;:&quot;https://data.source.coop/tge-labs/aef/v1/annual/2024/10N/xcyo46pot2fg6a61t-0000008192-0000000000.tiff&quot;}&#39;</span> <span class="at">--cmd</span> <span class="st">&#39;share.exportMap={&quot;path&quot;:&quot;aef.png&quot;}&#39;</span></span>
+<span id="cb20-2"><a href="#cb20-2" aria-hidden="true" tabindex="-1"></a><span class="ex">rustgis-cli</span> run <span class="at">--cmd</span> <span class="st">&#39;map.zoomToExtent={&quot;extent&quot;:[-42.91,-20.78,-42.85,-20.735]}&#39;</span> <span class="at">--cmd</span> <span class="st">&#39;embeddings.addCube={&quot;dataset&quot;:&quot;alphaearth&quot;}&#39;</span> <span class="at">--cmd</span> <span class="st">&#39;time.goTo={&quot;date&quot;:&quot;2017&quot;}&#39;</span> <span class="at">--cmd</span> <span class="st">&#39;share.exportMap={&quot;path&quot;:&quot;aef_2017.png&quot;}&#39;</span> <span class="at">--cmd</span> <span class="st">&#39;time.goTo={&quot;date&quot;:&quot;2025&quot;}&#39;</span> <span class="at">--cmd</span> <span class="st">&#39;share.exportMap={&quot;path&quot;:&quot;aef_2025.png&quot;}&#39;</span></span>
+<span id="cb20-3"><a href="#cb20-3" aria-hidden="true" tabindex="-1"></a><span class="ex">rustgis-cli</span> run <span class="at">--cmd</span> <span class="st">&#39;map.zoomToExtent={&quot;extent&quot;:[-83.96,35.94,-83.9,35.98]}&#39;</span> <span class="at">--cmd</span> <span class="st">&#39;embeddings.add={&quot;dataset&quot;:&quot;tessera&quot;,&quot;year&quot;:2024}&#39;</span> <span class="at">--cmd</span> <span class="st">&#39;share.exportMap={&quot;path&quot;:&quot;tessera.png&quot;}&#39;</span></span>
+<span id="cb20-4"><a href="#cb20-4" aria-hidden="true" tabindex="-1"></a><span class="ex">rustgis-cli</span> run <span class="at">--cmd</span> <span class="st">&#39;map.zoomToExtent={&quot;extent&quot;:[-42.91,-20.78,-42.85,-20.735]}&#39;</span> <span class="at">--cmd</span> <span class="st">&#39;embeddings.add={&quot;dataset&quot;:&quot;olmoearth&quot;,&quot;year&quot;:2025}&#39;</span> <span class="at">--cmd</span> <span class="st">&#39;share.exportMap={&quot;path&quot;:&quot;olmoearth.png&quot;}&#39;</span></span></code></pre></div>
 <p>AlphaEarth's 64 values have no meaning one by one, so a picture of
 three of them only shows where places differ. What they are for is
 comparing places and years, which two commands do over the map's extent
@@ -1523,11 +1819,12 @@ command line (in the web app, not yet), and there is no button for them
 yet. Each adds its raster as a layer: <code>share.exportRaster</code>
 saves its values as a GeoTIFF, and <code>share.exportMap</code> a PNG
 preview of the map:</p>
-<div class="sourceCode" id="cb18"><pre
-class="sourceCode sh"><code class="sourceCode bash"><span id="cb18-1"><a href="#cb18-1" aria-hidden="true" tabindex="-1"></a><span class="ex">rustgis-cli</span> run <span class="at">--cmd</span> <span class="st">&#39;embeddings.similarity={&quot;dataset&quot;:&quot;alphaearth&quot;,&quot;year&quot;:2024,&quot;point&quot;:[-42.88,-20.75],&quot;bbox&quot;:[-42.91,-20.78,-42.85,-20.735]}&#39;</span> <span class="at">--cmd</span> <span class="st">&#39;share.exportRaster={&quot;layer&quot;:&quot;AlphaEarth 2024 similarity&quot;,&quot;path&quot;:&quot;aef_similarity.tif&quot;}&#39;</span> <span class="at">--cmd</span> <span class="st">&#39;share.exportMap={&quot;path&quot;:&quot;aef_similarity.png&quot;}&#39;</span></span>
-<span id="cb18-2"><a href="#cb18-2" aria-hidden="true" tabindex="-1"></a><span class="ex">rustgis-cli</span> run <span class="at">--cmd</span> <span class="st">&#39;layer.addData={&quot;path&quot;:&quot;samples.geojson&quot;}&#39;</span> <span class="at">--cmd</span> <span class="st">&#39;embeddings.similarity={&quot;dataset&quot;:&quot;alphaearth&quot;,&quot;year&quot;:2024,&quot;points&quot;:&quot;samples&quot;,&quot;bbox&quot;:[-42.91,-20.78,-42.85,-20.735]}&#39;</span> <span class="at">--cmd</span> <span class="st">&#39;share.exportRaster={&quot;layer&quot;:&quot;AlphaEarth 2024 similarity&quot;,&quot;path&quot;:&quot;aef_like_samples.tif&quot;}&#39;</span></span>
-<span id="cb18-3"><a href="#cb18-3" aria-hidden="true" tabindex="-1"></a><span class="ex">rustgis-cli</span> run <span class="at">--cmd</span> <span class="st">&#39;embeddings.change={&quot;dataset&quot;:&quot;alphaearth&quot;,&quot;from&quot;:2017,&quot;to&quot;:2025,&quot;bbox&quot;:[-42.91,-20.78,-42.85,-20.735]}&#39;</span> <span class="at">--cmd</span> <span class="st">&#39;share.exportRaster={&quot;layer&quot;:&quot;AlphaEarth change 2017–2025&quot;,&quot;path&quot;:&quot;aef_change.tif&quot;}&#39;</span> <span class="at">--cmd</span> <span class="st">&#39;share.exportMap={&quot;path&quot;:&quot;aef_change.png&quot;}&#39;</span></span></code></pre></div>
+<div class="sourceCode" id="cb21"><pre
+class="sourceCode sh"><code class="sourceCode bash"><span id="cb21-1"><a href="#cb21-1" aria-hidden="true" tabindex="-1"></a><span class="ex">rustgis-cli</span> run <span class="at">--cmd</span> <span class="st">&#39;embeddings.similarity={&quot;dataset&quot;:&quot;alphaearth&quot;,&quot;year&quot;:2024,&quot;point&quot;:[-42.88,-20.75],&quot;bbox&quot;:[-42.91,-20.78,-42.85,-20.735]}&#39;</span> <span class="at">--cmd</span> <span class="st">&#39;share.exportRaster={&quot;layer&quot;:&quot;AlphaEarth 2024 similarity&quot;,&quot;path&quot;:&quot;aef_similarity.tif&quot;}&#39;</span> <span class="at">--cmd</span> <span class="st">&#39;share.exportMap={&quot;path&quot;:&quot;aef_similarity.png&quot;}&#39;</span></span>
+<span id="cb21-2"><a href="#cb21-2" aria-hidden="true" tabindex="-1"></a><span class="ex">rustgis-cli</span> run <span class="at">--cmd</span> <span class="st">&#39;layer.addData={&quot;path&quot;:&quot;samples.geojson&quot;}&#39;</span> <span class="at">--cmd</span> <span class="st">&#39;embeddings.similarity={&quot;dataset&quot;:&quot;alphaearth&quot;,&quot;year&quot;:2024,&quot;points&quot;:&quot;samples&quot;,&quot;bbox&quot;:[-42.91,-20.78,-42.85,-20.735]}&#39;</span> <span class="at">--cmd</span> <span class="st">&#39;share.exportRaster={&quot;layer&quot;:&quot;AlphaEarth 2024 similarity&quot;,&quot;path&quot;:&quot;aef_like_samples.tif&quot;}&#39;</span></span>
+<span id="cb21-3"><a href="#cb21-3" aria-hidden="true" tabindex="-1"></a><span class="ex">rustgis-cli</span> run <span class="at">--cmd</span> <span class="st">&#39;embeddings.change={&quot;dataset&quot;:&quot;alphaearth&quot;,&quot;from&quot;:2017,&quot;to&quot;:2025,&quot;bbox&quot;:[-42.91,-20.78,-42.85,-20.735]}&#39;</span> <span class="at">--cmd</span> <span class="st">&#39;share.exportRaster={&quot;layer&quot;:&quot;AlphaEarth change 2017–2025&quot;,&quot;path&quot;:&quot;aef_change.tif&quot;}&#39;</span> <span class="at">--cmd</span> <span class="st">&#39;share.exportMap={&quot;path&quot;:&quot;aef_change.png&quot;}&#39;</span></span></code></pre></div>
 <p>These reach the network: the AI Assistant asks first and plugins need
 the network permission.</p>
+<footer>RustGIS user guide, built from <code>docs/user-guide</code> for offline reading. Pictures load from the website, so without a connection they show their captions. The newest version is on the site. <a href="index.html">All chapters</a>.</footer>
 </body>
 </html>

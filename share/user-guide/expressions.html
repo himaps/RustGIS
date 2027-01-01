@@ -95,9 +95,6 @@
   <link rel="stylesheet" href="style.css" />
 </head>
 <body>
-<header id="title-block-header">
-<h1 class="title">Expressions</h1>
-</header>
 <nav id="TOC" role="doc-toc">
 <h2 id="toc-title">Contents</h2>
 <ul>
@@ -205,7 +202,15 @@ not <code>a &lt; b &lt; c</code>.</p>
 <tr>
 <td><code>42</code>, <code>3.5</code>, <code>1e6</code>,
 <code>.5</code></td>
-<td>Numbers; whole numbers are integers</td>
+<td>Numbers. Written in digits only (<code>9007199254740993</code>), a
+whole number is an exact integer up to 9223372036854775807, and past
+that a decimal when one holds it exactly. Written with a point or an
+exponent (<code>9007199254740993.0</code>, <code>1e6</code>), a number
+is a decimal. Either way, one whose whole-number digits would change
+(<code>99999999999999999999</code>, <code>9007199254740993.0</code>,
+<code>1.2345678901234567891e19</code>, <code>1000000000000000.99</code>)
+is refused, not rounded; digits after the point read as the nearest
+decimal, as in <code>0.1</code></td>
 </tr>
 <tr>
 <td><code>'text'</code>, <code>'it''s'</code></td>
@@ -262,6 +267,12 @@ its rings in metres</td>
 </tr>
 </tbody>
 </table>
+<p>A definition query using <code>@row_number</code> needs whole-layer
+positions. When a view of a layer read in place is sampled or can't
+determine those positions, use <strong>Load All Features</strong>. In
+label, symbol and display-filter expressions, <code>@row_number</code>
+is empty in such a view, so a display filter or label class using it may
+leave features out, and the layer says so.</p>
 <p>The three page variables are available to symbols, labels, definition
 queries and display filters in every map frame on a series page. They
 are null outside a series page, including in the map view, tools and
@@ -339,12 +350,15 @@ with text that is a full ISO 8601 date
 <code>seen &lt; '2026-03-05T08:00Z'</code>) as a date. A date is its
 midnight, so <code>seen = '2026-03-05'</code> matches midnight only: use
 a range for the whole day. Date-times with different offsets compare by
-instant, and one without a zone as if it were UTC; a date is its UTC
-midnight, so <code>2026-03-05T01:00+02:00</code> (2026-03-04 at 23:00
-UTC) falls before <code>'2026-03-05'</code>. Converting that date-time
-into a date field keeps the day it shows, 2026-03-05. Text that isn't a
-full date (<code>'2026'</code>) compares as text, against the date's ISO
-text. A date compares only with text or another date: against a number
+instant, and one without a zone as if it were in its field's <a
+href="analysis.html#time-zones">time zone</a>, or UTC when none is set.
+Two values without a zone in the same time zone compare as they read.
+Without a time zone, a date is its UTC midnight, so
+<code>2026-03-05T01:00+02:00</code> (2026-03-04 at 23:00 UTC) falls
+before <code>'2026-03-05'</code>. Converting that date-time into a date
+field keeps the day it shows, 2026-03-05. Text that isn't a full date
+(<code>'2026'</code>) compares as text, against the date's ISO text. A
+date compares only with text or another date: against a number
 (<code>issued &gt;= 20260101</code>, <code>issued &gt; year</code>,
 arithmetic) it's an error, so put the date in quotes, as
 <code>YYYY-MM-DD</code>. A date written without dashes in quotes
@@ -462,7 +476,8 @@ number; null if it isn't a number</td>
 </tr>
 <tr>
 <td><code>length(s)</code></td>
-<td>Number of characters</td>
+<td>Number of characters in a text; for a line's length, use
+<code>line_length</code></td>
 </tr>
 <tr>
 <td><code>upper(s)</code>, <code>lower(s)</code>,
@@ -513,21 +528,22 @@ each channel 0–255</td>
 </table>
 <p>Areas and lengths are measured on the WGS 84 ellipsoid, as <a
 href="editing.html">Calculate Geometry</a> in the attribute table measures
-them, whatever the layer's coordinate system (with the same <a
-href="analysis.html#geoprocessing-tools">exception</a> for a ring winding
-around a pole; a ring with a full-turn edge, such as a globe-wide band,
-counts its whole parallels there too). On a feature with no geometry, or
-coordinates that aren't longitudes and latitudes, they are null.
-Measuring another kind of layer (<code>$area</code> on lines), or a unit
-that isn't one of those, is an error. An area expression is also refused
-if the layer contains a ring through both poles whose winding exceeds
-one whole surface. The error counts the affected rings and features; it
-does not store an impossible area or silently replace it with null.
-Perimeter expressions, ordinary polar caps and whole-world rectangles
-still work. Attribute rules check only the edited rows, so an unrelated
-ambiguous feature does not block a clean-row edit. Geometry edits that
-would invalidate a saved area filter, symbol or label expression are
-refused and rolled back.</p>
+them, whatever the layer's coordinate system (a ring looping around a
+pole is its smaller side, or the side on its left where the source says
+so, as in <a href="analysis.html#geoprocessing-tools">Geoprocessing</a>; a
+ring with a full-turn edge, such as a globe-wide band, counts its whole
+parallels there too). On a feature with no geometry, or coordinates that
+aren't longitudes and latitudes, they are null. Measuring another kind
+of layer (<code>$area</code> on lines), or a unit that isn't one of
+those, is an error. An area expression is also refused if the layer
+contains a ring through both poles whose winding exceeds one whole
+surface. The error counts the affected rings and features; it does not
+store an impossible area or silently replace it with null. Perimeter
+expressions, ordinary polar caps and whole-world rectangles still work.
+Attribute rules check only the edited rows, so an unrelated ambiguous
+feature does not block a clean-row edit. Geometry edits that would
+invalidate a saved area filter, symbol or label expression are refused
+and rolled back.</p>
 <p>Saved display expressions are checked against the layer’s fields
 separately from current area values. When an opened project or refreshed
 layer contains an ambiguous area, the affected features’ area values are
@@ -725,5 +741,6 @@ such forms keep reading it as the field (in other expressions, quote it:
 more quotes now reads as an expression: <code>'it''s'</code> is
 <em>it's</em> and <code>'a' || 'b'</code> is <em>ab</em>, where both
 were taken as the text between the outer quotes.</p>
+<footer>RustGIS user guide, built from <code>docs/user-guide</code> for offline reading. Pictures load from the website, so without a connection they show their captions. The newest version is on the site. <a href="index.html">All chapters</a>.</footer>
 </body>
 </html>

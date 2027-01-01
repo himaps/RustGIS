@@ -95,9 +95,6 @@
   <link rel="stylesheet" href="style.css" />
 </head>
 <body>
-<header id="title-block-header">
-<h1 class="title">Field Work</h1>
-</header>
 <nav id="TOC" role="doc-toc">
 <h2 id="toc-title">Contents</h2>
 <ul>
@@ -140,7 +137,9 @@ for collecting and editing data away from a desk. A map is prepared on
 the computer, carried to the phone as a field package with its basemap
 for working offline, edited there with the device's position and camera,
 and brought back into the project it came from.</p>
-<p>!!! note "Getting the app" Get RustGIS from <a
+<blockquote>
+<p><strong>Note: Getting the app</strong></p>
+<p>Get RustGIS from <a
 href="https://play.google.com/store/apps/details?id=org.rustgis.mobile">Google
 Play</a> on Android phones and tablets, or from the <a
 href="https://apps.apple.com/app/rustgis/id6834987896">App Store</a> on
@@ -150,8 +149,10 @@ from v0.7.0 on also carries signed Android APKs
 (<code>RustGIS-&lt;version&gt;-android-arm64.apk</code> for phones and
 tablets). To build it yourself, see <a
 href="https://github.com/opengeos/RustGIS/tree/main/apps/rustgis-mobile"><code>apps/rustgis-mobile</code></a>.</p>
+</blockquote>
 <h2 id="the-touch-interface">The touch interface</h2>
-<p>A phone opens in the touch interface: the map, with a bar of four
+<p>A phone opens in the touch interface: the map, with a
+<strong>Layers</strong> button at its top-right corner and a bar of
 large buttons under it.</p>
 <table>
 <thead>
@@ -162,7 +163,7 @@ large buttons under it.</p>
 </thead>
 <tbody>
 <tr>
-<td><strong>Layers</strong></td>
+<td><strong>Layers</strong> (on the map)</td>
 <td>Shows and hides layers, zooms to one, makes one the active layer,
 and switches between the project's maps and layouts</td>
 </tr>
@@ -174,6 +175,11 @@ document picker)</td>
 <tr>
 <td><strong>Capture</strong></td>
 <td>Adds and edits features at the cross in the middle of the map</td>
+</tr>
+<tr>
+<td><strong>Assistant</strong></td>
+<td>The <a href="assistant.html#on-a-phone">AI Assistant</a>, once it is
+set up</td>
 </tr>
 <tr>
 <td><strong>More</strong></td>
@@ -217,10 +223,13 @@ original. If that write fails partway, the original may be damaged; the
 message says so and names the copy, and the next <strong>Save</strong>
 asks where to save. If the app is ended while it writes, the next start
 says so in the same way.</p>
-<p>!!! warning Remove Unused Copies looks only at the project in the
-window. A copy that another project saved on the phone uses counts as
-unused, and removing it breaks that project. Open the project whose data
-you want to keep before removing copies, or keep the copies.</p>
+<blockquote>
+<p><strong>Warning</strong></p>
+<p>Remove Unused Copies looks only at the project in the window. A copy
+that another project saved on the phone uses counts as unused, and
+removing it breaks that project. Open the project whose data you want to
+keep before removing copies, or keep the copies.</p>
+</blockquote>
 <p>Formats read through GDAL, DuckDB databases and the GeoLibre tools
 need programs a phone can't run: the app says so where they would
 appear. Convert such data on a computer first. Database connections
@@ -244,6 +253,10 @@ a network.</p>
 <p><strong>Capture</strong> adds features to one of the map's point,
 line or polygon layers. A cross marks the middle of the map: move the
 map under it, then fill in the sheet's fields.</p>
+<p>With an in-place elevation surface, <strong>Saving feature…</strong>
+keeps the fields, photos and drawn vertices while heights are read. The
+draft is frozen until the edit finishes: success clears it, and Cancel
+or a failed save keeps it for another try.</p>
 <ul>
 <li>For a point layer, <strong>Add Point Here</strong> puts the point at
 the cross.</li>
@@ -273,15 +286,26 @@ fill in.</li>
 <li>A field in a contingent value set offers only the values that fit
 the set's other fields.</li>
 <li>A date field has a calendar button, with <strong>Today</strong> and,
-for a date and time, <strong>Now</strong>. Both are in UTC.</li>
+for a date and time, <strong>Now</strong>. On a date field,
+<strong>Today</strong> sets the phone's date, in its own time zone, and
+the calendar rings that day. On a date and time it keeps the time: a
+time without a zone stays as written, and a time with a zone
+(<code>Z</code>, or an offset such as <code>+09:00</code>) is written in
+the phone's offset today, at the time it shows there. On a phone at
+UTC−03:00 on 10 December, <code>2026-12-11T01:00:00Z</code> becomes
+<code>2026-12-10T22:00:00-03:00</code>, the same moment.
+<strong>Now</strong> fills in the moment in UTC, ending in
+<code>Z</code>.</li>
 </ul>
 <p>While you type in a field, the sheet stays above the soft keyboard.
-On Android, tapping a text or number field opens Android's own text box
-above the keyboard, so paste, suggestions, glide typing and dictation
-work there. The form shows the value as you type. <strong>Done</strong>,
-the keyboard's Done key, Back or a tap outside the box closes it. Text
-copied in RustGIS goes on Android's clipboard too, where other apps can
-paste it.</p>
+Tapping a text or number field opens the phone's own text box above the
+keyboard (Android's, or iOS's on an iPhone or iPad), so paste,
+suggestions, glide typing and dictation work there. The form shows the
+value as you type. <strong>Done</strong>, the keyboard's Done key
+(Return on an iPhone, where the box has one line), Android's Back or a
+tap outside the box closes it, as turning an iPhone does: what you typed
+is kept, and a tap opens the box again. Text copied in RustGIS goes on
+Android's clipboard too, where other apps can paste it.</p>
 <h3 id="photos">Photos</h3>
 <p><strong>Take Photo</strong>, over the form, opens the camera. Each
 photo taken shows as a chip (tap it to take it off), and the next
@@ -293,8 +317,10 @@ already on the map, pick it in <strong>Edit</strong> mode and tap
 <h3 id="snapping">Snapping</h3>
 <p><strong>Snap</strong> turns the map's snapping on and off (its
 settings are the computer's: <strong>Edit › Snapping</strong>). With it
-on, the cross snaps to a vertex, a line's end or an edge within reach,
-marked with a green ring, when adding and editing alike.</p>
+on, the cross snaps to a vertex, a line's end, an edge, a midpoint, a
+crossing of two edges, or a circle's center or quadrant point (a
+polygon's centroid too, when you turn it on) within reach, marked with a
+green ring, when adding and editing alike.</p>
 <h2 id="editing-features">Editing features</h2>
 <p><strong>Edit</strong>, beside <strong>Add</strong> at the top of the
 Capture sheet, changes shapes already on the map, again at the
@@ -336,10 +362,15 @@ one line to the map's <strong>Tracks</strong> layer (made if the map has
 none), named for when it started, with its count of positions and its
 length in minutes. Positions less exact than 50 m are left out, and the
 notice says how many.</p>
+<p>When an in-place elevation surface is selected, <strong>Saving
+track…</strong> keeps the recorded positions while heights are read.
+Recording pauses while saving. The track is cleared only when the edit
+succeeds; Cancel or a failed save keeps it for another
+<strong>Stop</strong> attempt.</p>
 <p>Recording goes on while the app is out of sight or the screen is off.
 Android shows a notice, "RustGIS is recording a track"; iOS shows its
 indicator that an app is using the location. The track is kept in memory
-until it is stopped: if the app is closed or the system ends it, the
+until saving succeeds: if the app is closed or the system ends it, the
 track is lost.</p>
 <h2 id="offline-basemaps">Offline basemaps</h2>
 <p>A phone in the field often has no network. Basemaps from MBTiles and
@@ -400,21 +431,27 @@ lost after <strong>Send Field Package</strong>, sending again goes back
 as a whole map, which the computer may refuse once another package of
 the area has come back, so keep the return file until the computer has
 it. The copy of a package opened but never sent stays in that folder
-until it is removed by hand. <strong>Send Field Package</strong>
-compares the map with that copy and sends the list of changes with the
-map. A package opened on a device that doesn't keep its rows (the
-browser, or a field project copied to another device) goes back as a
-whole map, and the phone says so: Bring Back then compares the map with
-the area as it was last synced, and refuses it if the area has been
-brought back or synced since the package was made. A package made before
-packages carried that return check has none: it comes back with a
-notice, and can undo or repeat what came home since.</p>
+until it is removed by hand.</p>
+<p><strong>Send Field Package</strong> compares the map with that copy
+and sends the list of changes with the map. A package opened on a device
+that doesn't keep its rows (the browser, or a field project copied to
+another device) goes back as a whole map, and the phone says so: Bring
+Back then compares the map with the area as it was last synced, and
+refuses it if the area has been brought back or synced since the package
+was made. A package made before packages carried that return check has
+none: it comes back with a notice, and can undo or repeat what came home
+since.</p>
 <p>Where a change meets one made on the computer since the package was
 made:</p>
 <ul>
 <li>An attribute or shape changed in both places takes the phone's
 value. The summary names the features; <strong>Undo</strong> brings the
 computer's versions back.</li>
+<li>A shape comes back with the heights and measures (Z and M) of its
+vertices, and one changed only in height is changed. A feature whose
+shape the phone left alone keeps the computer's. One redrawn on the
+phone in x and y takes the place of the heights it had, and the summary
+counts them.</li>
 <li>A feature deleted on the phone but changed on the computer is kept,
 and named. So is one given a value on the computer in a field added
 there since the package was made.</li>
@@ -433,15 +470,27 @@ with a place that can't be given in longitude/latitude (one far past
 where that system reaches) stays as stored when it lies outside the area
 when the area is synced (<strong>Sync</strong>, or a package that goes
 back as a whole map); one the area holds can't be compared with the
-phone's, and the sync is refused, naming it. Send Field Package can't
-list the changes of a layer holding such a feature the package gave: the
-package goes back as a whole map, and the phone says why, naming it.
-Bring Back of a list of changes refuses only for such a feature that the
-list changes, naming it: one of the computer's features that the list
-edits or deletes, or one of the package's features that it adds or
+phone's, and the sync is refused, naming it. Send Field Package lists
+the changes of a layer held in its own system in that system, so such a
+feature comes back exactly as the phone holds it, while the computer's
+layer is still held in the same system. A layer the computer has put in
+another system since (Define Projection) is brought back through
+longitude/latitude: Bring Back then refuses only for such a feature that
+the list changes, naming it: one of the computer's features that the
+list edits or deletes, or one of the package's features that it adds or
 edits. The others stay as stored. A change that would keep among the
 conflicts a version with such a place refuses it too, naming the
 feature, as conflicts are kept in longitude/latitude.</li>
+<li>A list of changes that gives heights or measures is version 3, which
+a computer that can't open a project with heights refuses as made by a
+newer RustGIS.</li>
+<li>A list of changes with a layer in its own system is version 2, which
+RustGIS reads from v0.9.0 on. A computer on an older release refuses it
+as made by a newer RustGIS: update it, then Bring Back again. A package
+of layers all in longitude/latitude sends version 1, which every release
+reads. A package opened on a phone with v0.9.0 or older keeps its copy
+in longitude/latitude, so a feature with no place there makes it go back
+as a whole map, as before, naming it.</li>
 </ul>
 <p>Each of these keeps the version that lost on the offline area: the
 computer's values and shape the phone's replaced, the phone's edits to a
@@ -561,5 +610,6 @@ on a phone yet.</li>
 of trusted roots rather than the device's own, and the app says so once.
 An iPhone or iPad uses the device's own.</li>
 </ul>
+<footer>RustGIS user guide, built from <code>docs/user-guide</code> for offline reading. Pictures load from the website, so without a connection they show their captions. The newest version is on the site. <a href="index.html">All chapters</a>.</footer>
 </body>
 </html>

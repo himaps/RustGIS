@@ -1,0 +1,357 @@
+<!DOCTYPE html>
+<html xmlns="http://www.w3.org/1999/xhtml">
+<head>
+  <meta charset="utf-8" />
+  <meta name="generator" content="pandoc 3.13" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=yes" />
+  <title>Error codes</title>
+  <style>
+    /* Default styles provided by pandoc.
+    ** See https://pandoc.org/MANUAL.html#variables-for-html for config info.
+    */
+    span.smallcaps{font-variant: small-caps;}
+    div.columns{display: flex; gap: 1.5em;}
+    div.column{flex: auto;}
+    @media screen {
+    div.columns{gap: min(4vw, 1.5em);}
+    div.column{overflow-x: auto;}
+    }
+    div.hanging-indent{margin-left: 1.5em; text-indent: -1.5em;}
+    /* The extra [class] is a hack that increases specificity enough to
+       override a similar rule in reveal.js */
+    ul.task-list[class]{list-style: none;}
+    ul.task-list li input[type="checkbox"] {
+      font-size: inherit;
+      width: 0.8em;
+      margin: 0 0.8em 0.2em -1.6em;
+      vertical-align: middle;
+    }
+  </style>
+  <link rel="stylesheet" href="style.css" />
+</head>
+<body>
+<nav id="TOC" role="doc-toc">
+<h2 id="toc-title">Contents</h2>
+<ul>
+<li><a href="#error-codes" id="toc-error-codes">Error codes</a>
+<ul>
+<li><a href="#error.unsupported-document-version"
+id="toc-error.unsupported-document-version"><code>error.unsupported-document-version</code></a></li>
+<li><a href="#error.unknown-command"
+id="toc-error.unknown-command"><code>error.unknown-command</code></a></li>
+<li><a href="#error.missing-georeferencing"
+id="toc-error.missing-georeferencing"><code>error.missing-georeferencing</code></a></li>
+<li><a href="#error.incompatible-coordinate-body"
+id="toc-error.incompatible-coordinate-body"><code>error.incompatible-coordinate-body</code></a></li>
+<li><a href="#error.coordinate-conversion-failed"
+id="toc-error.coordinate-conversion-failed"><code>error.coordinate-conversion-failed</code></a></li>
+<li><a href="#error.layer-not-found"
+id="toc-error.layer-not-found"><code>error.layer-not-found</code></a></li>
+<li><a href="#error.wrong-layer-type"
+id="toc-error.wrong-layer-type"><code>error.wrong-layer-type</code></a></li>
+<li><a href="#error.layer-read-in-place"
+id="toc-error.layer-read-in-place"><code>error.layer-read-in-place</code></a></li>
+<li><a href="#error.no-active-layer"
+id="toc-error.no-active-layer"><code>error.no-active-layer</code></a></li>
+<li><a href="#error.file-not-found"
+id="toc-error.file-not-found"><code>error.file-not-found</code></a></li>
+<li><a href="#error.source-access-denied"
+id="toc-error.source-access-denied"><code>error.source-access-denied</code></a></li>
+<li><a href="#error.permission-denied"
+id="toc-error.permission-denied"><code>error.permission-denied</code></a></li>
+<li><a href="#error.project-path-required"
+id="toc-error.project-path-required"><code>error.project-path-required</code></a></li>
+<li><a href="#error.editing-disabled"
+id="toc-error.editing-disabled"><code>error.editing-disabled</code></a></li>
+<li><a href="#error.database-not-connected"
+id="toc-error.database-not-connected"><code>error.database-not-connected</code></a></li>
+<li><a href="#error.storage-full"
+id="toc-error.storage-full"><code>error.storage-full</code></a></li>
+<li><a href="#error.read-only"
+id="toc-error.read-only"><code>error.read-only</code></a></li>
+<li><a href="#error.file-too-large"
+id="toc-error.file-too-large"><code>error.file-too-large</code></a></li>
+<li><a href="#error.memory-budget-exceeded"
+id="toc-error.memory-budget-exceeded"><code>error.memory-budget-exceeded</code></a></li>
+<li><a href="#error.out-of-memory"
+id="toc-error.out-of-memory"><code>error.out-of-memory</code></a></li>
+<li><a href="#error.invalid-expression"
+id="toc-error.invalid-expression"><code>error.invalid-expression</code></a></li>
+<li><a href="#error.missing-parameter"
+id="toc-error.missing-parameter"><code>error.missing-parameter</code></a></li>
+<li><a href="#error.invalid-crs"
+id="toc-error.invalid-crs"><code>error.invalid-crs</code></a></li>
+<li><a href="#error.invalid-parameter"
+id="toc-error.invalid-parameter"><code>error.invalid-parameter</code></a></li>
+<li><a href="#error.unsupported-format"
+id="toc-error.unsupported-format"><code>error.unsupported-format</code></a></li>
+<li><a href="#error.unknown-tool"
+id="toc-error.unknown-tool"><code>error.unknown-tool</code></a></li>
+<li><a href="#error.nothing-selected"
+id="toc-error.nothing-selected"><code>error.nothing-selected</code></a></li>
+<li><a href="#error.network-timeout"
+id="toc-error.network-timeout"><code>error.network-timeout</code></a></li>
+<li><a href="#error.network-unreachable"
+id="toc-error.network-unreachable"><code>error.network-unreachable</code></a></li>
+<li><a href="#error.field-not-found"
+id="toc-error.field-not-found"><code>error.field-not-found</code></a></li>
+<li><a href="#error.row-not-found"
+id="toc-error.row-not-found"><code>error.row-not-found</code></a></li>
+<li><a href="#error.unsupported-package"
+id="toc-error.unsupported-package"><code>error.unsupported-package</code></a></li>
+<li><a href="#error.table-not-found"
+id="toc-error.table-not-found"><code>error.table-not-found</code></a></li>
+<li><a href="#error.layout-not-found"
+id="toc-error.layout-not-found"><code>error.layout-not-found</code></a></li>
+<li><a href="#error.no-active-layout"
+id="toc-error.no-active-layout"><code>error.no-active-layout</code></a></li>
+<li><a href="#error.missing-program"
+id="toc-error.missing-program"><code>error.missing-program</code></a></li>
+<li><a href="#error.program-launch-denied"
+id="toc-error.program-launch-denied"><code>error.program-launch-denied</code></a></li>
+<li><a href="#error.approval-required"
+id="toc-error.approval-required"><code>error.approval-required</code></a></li>
+<li><a href="#error.operation-not-permitted"
+id="toc-error.operation-not-permitted"><code>error.operation-not-permitted</code></a></li>
+<li><a href="#error.operation-cancelled"
+id="toc-error.operation-cancelled"><code>error.operation-cancelled</code></a></li>
+</ul></li>
+</ul>
+</nav>
+<h1 id="error-codes">Error codes</h1>
+<p>Ordinary errors stop an operation. Each coded error keeps its
+diagnostic details and starts with a stable identifier in brackets. The
+identifier is never translated, renamed or reused. Use
+<code>rustgis-cli explain CODE</code> for the same explanation
+offline.</p>
+<p>These are separate from <a href="loss-codes.html">loss codes</a>: they
+do not use <code>--allow</code> or turn into Python data-loss warnings.
+Not every ordinary error has a code yet.</p>
+<h3
+id="error.unsupported-document-version"><code>error.unsupported-document-version</code></h3>
+<p>The saved document uses a format version this RustGIS cannot
+read.</p>
+<p><strong>What to do:</strong> Update RustGIS to open the document.
+Keep the original file unchanged until a compatible version can read
+it.</p>
+<h3 id="error.unknown-command"><code>error.unknown-command</code></h3>
+<p>The command identifier is not registered in this RustGIS session.</p>
+<p><strong>What to do:</strong> Check the command identifier in Command
+Search or in the list returned by rustgis-cli commands.</p>
+<h3
+id="error.missing-georeferencing"><code>error.missing-georeferencing</code></h3>
+<p>This raster has no known position on the map.</p>
+<p><strong>What to do:</strong> Georeference the image first, or choose
+a raster with known coordinates.</p>
+<h3
+id="error.incompatible-coordinate-body"><code>error.incompatible-coordinate-body</code></h3>
+<p>These coordinates and the map refer to different celestial
+bodies.</p>
+<p><strong>What to do:</strong> Use coordinates and a coordinate system
+for the same body as the map.</p>
+<h3
+id="error.coordinate-conversion-failed"><code>error.coordinate-conversion-failed</code></h3>
+<p>This position could not be converted using the selected coordinate
+system.</p>
+<p><strong>What to do:</strong> Check the coordinates and their source
+coordinate system. Make sure the position is within the supported
+area.</p>
+<h3 id="error.layer-not-found"><code>error.layer-not-found</code></h3>
+<p>The requested layer is not in the current map.</p>
+<p><strong>What to do:</strong> Check the layer name or id in the
+current map. Reopen the source or select a layer that still exists.</p>
+<h3 id="error.wrong-layer-type"><code>error.wrong-layer-type</code></h3>
+<p>The target layer is not the feature or raster layer required by the
+command.</p>
+<p><strong>What to do:</strong> Choose a layer of the type named in the
+message. If the command specifies a layer, change or remove that layer
+name or ID before trying again.</p>
+<h3
+id="error.layer-read-in-place"><code>error.layer-read-in-place</code></h3>
+<p>This layer is being read directly from its source and is not ready
+for editing.</p>
+<p><strong>What to do:</strong> Use Load All Features for the named
+layer, then retry the edit. In a task, put the load step before the
+edit.</p>
+<h3 id="error.no-active-layer"><code>error.no-active-layer</code></h3>
+<p>The command needs a layer, but no existing layer is selected.</p>
+<p><strong>What to do:</strong> Select a layer in the Layers pane, or
+give the command a layer name or id.</p>
+<h3 id="error.file-not-found"><code>error.file-not-found</code></h3>
+<p>A requested file, folder or program could not be found.</p>
+<p><strong>What to do:</strong> Check the path and whether the file was
+moved or removed. Restore it or choose an existing path.</p>
+<h3
+id="error.source-access-denied"><code>error.source-access-denied</code></h3>
+<p>A database source requires a login or refused the supplied login.</p>
+<p><strong>What to do:</strong> Check the connection credentials and
+whether the account is authorized to log in to this database. Reconnect
+with an authorized account.</p>
+<h3
+id="error.permission-denied"><code>error.permission-denied</code></h3>
+<p>The operating system refused access to a file or folder.</p>
+<p><strong>What to do:</strong> Check the file and folder permissions,
+or choose a location you can read or write.</p>
+<h3
+id="error.project-path-required"><code>error.project-path-required</code></h3>
+<p>Choose where to save this project.</p>
+<p><strong>What to do:</strong> Use Save As and choose a file location.
+For a command, supply a save path.</p>
+<h3 id="error.editing-disabled"><code>error.editing-disabled</code></h3>
+<p>Editing is turned off for the current map.</p>
+<p><strong>What to do:</strong> Turn on editing in the Edit tab, then
+try again.</p>
+<h3
+id="error.database-not-connected"><code>error.database-not-connected</code></h3>
+<p>No database is connected for this operation.</p>
+<p><strong>What to do:</strong> If you meant to disconnect, no further
+action is needed. To use PostGIS data, use the desktop app: open Home ›
+Add Data › Database and choose Load for editing.</p>
+<h3 id="error.storage-full"><code>error.storage-full</code></h3>
+<p>A write failed because the disk was full or its storage quota was
+used up.</p>
+<p><strong>What to do:</strong> Free space or quota, or save to another
+disk. Check the result before relying on an incomplete output.</p>
+<h3 id="error.read-only"><code>error.read-only</code></h3>
+<p>A write targeted a read-only disk or folder.</p>
+<p><strong>What to do:</strong> Choose a writable location, or make the
+intended disk or folder writable before retrying.</p>
+<h3 id="error.file-too-large"><code>error.file-too-large</code></h3>
+<p>A file exceeded the size the operating system or filesystem
+permits.</p>
+<p><strong>What to do:</strong> Write the output in smaller pieces, or
+choose a filesystem that supports larger files.</p>
+<h3
+id="error.memory-budget-exceeded"><code>error.memory-budget-exceeded</code></h3>
+<p>This operation needs more memory than its safety limit allows.</p>
+<p><strong>What to do:</strong> Reduce the input or output size, or work
+on smaller areas. For a grid, try a larger cell size.</p>
+<h3 id="error.out-of-memory"><code>error.out-of-memory</code></h3>
+<p>The operating system reported that an allocation could not be
+satisfied.</p>
+<p><strong>What to do:</strong> Close other programs or work on a
+smaller part of the data, for example by filtering or clipping
+first.</p>
+<h3
+id="error.invalid-expression"><code>error.invalid-expression</code></h3>
+<p>An expression could not be read because its syntax is invalid.</p>
+<p><strong>What to do:</strong> Check the expression for missing values,
+quotes, parentheses or keywords and unexpected characters, then try
+again.</p>
+<h3
+id="error.missing-parameter"><code>error.missing-parameter</code></h3>
+<p>A required command parameter was not supplied.</p>
+<p><strong>What to do:</strong> Supply the parameter named in the
+diagnostic. Check the command description for its accepted inputs.</p>
+<h3 id="error.invalid-crs"><code>error.invalid-crs</code></h3>
+<p>The supplied coordinate system identifier is malformed or
+ambiguous.</p>
+<p><strong>What to do:</strong> Supply an explicit coordinate system
+identifier, such as EPSG:4326, or a complete WKT or PROJ definition.</p>
+<h3
+id="error.invalid-parameter"><code>error.invalid-parameter</code></h3>
+<p>A supplied command parameter has an unsupported type, value or
+size.</p>
+<p><strong>What to do:</strong> Correct the parameter named in the
+diagnostic using the accepted type, range or choices in the command
+description.</p>
+<h3
+id="error.unsupported-format"><code>error.unsupported-format</code></h3>
+<p>RustGIS has no reader for this kind of file.</p>
+<p><strong>What to do:</strong> Check that the file is in one of the
+formats listed in Data formats and that its extension says which. For a
+companion file (such as .shx, .prj, .cpg or .mid), add it together with
+its primary file; otherwise convert the file to a supported format, such
+as GeoPackage, and add it again.</p>
+<h3 id="error.unknown-tool"><code>error.unknown-tool</code></h3>
+<p>No published geoprocessing tool has this name or identifier.</p>
+<p><strong>What to do:</strong> Check the tool's name in the
+Geoprocessing pane or with rustgis-cli tools. A tool from an external
+suite or a plugin is listed only once its suite is located or its plugin
+loaded.</p>
+<h3 id="error.nothing-selected"><code>error.nothing-selected</code></h3>
+<p>The operation works on the selected features or rows, and none are
+selected.</p>
+<p><strong>What to do:</strong> Select the features or rows to work on,
+for example with Select by Attributes or by clicking them on the map,
+then run it again.</p>
+<h3 id="error.network-timeout"><code>error.network-timeout</code></h3>
+<p>A network request reached its time limit before it finished.</p>
+<p><strong>What to do:</strong> Check the connection and that the
+service is available, then retry. If the request is large, ask for less
+data.</p>
+<h3
+id="error.network-unreachable"><code>error.network-unreachable</code></h3>
+<p>The request could not connect to or communicate with the remote
+service.</p>
+<p><strong>What to do:</strong> Check the address, the connection and
+that the service is available, then retry. If a secure connection was
+refused because of its certificate, retrying won't help: check the
+certificate and the computer's date and time.</p>
+<h3 id="error.field-not-found"><code>error.field-not-found</code></h3>
+<p>The requested field is not in the resolved layer or standalone
+table.</p>
+<p><strong>What to do:</strong> Check the field name in the target data.
+Choose an existing field or add it before retrying.</p>
+<h3 id="error.row-not-found"><code>error.row-not-found</code></h3>
+<p>The requested row number is not present in the resolved layer or
+standalone table.</p>
+<p><strong>What to do:</strong> Open the target's current rows and
+choose an existing row. Command row numbers start at 0 and can change
+after deletion or reload.</p>
+<h3
+id="error.unsupported-package"><code>error.unsupported-package</code></h3>
+<p>RustGIS recognises this project, map or layer package but cannot read
+its package format.</p>
+<p><strong>What to do:</strong> Unpack the archive with a compatible
+archive program, then add the data inside. See the diagnostic for the
+package type and suggested files.</p>
+<h3 id="error.table-not-found"><code>error.table-not-found</code></h3>
+<p>The requested standalone table is not in the current project.</p>
+<p><strong>What to do:</strong> Check the table name or id in the
+current project. Reopen the source or choose an existing table.</p>
+<h3 id="error.layout-not-found"><code>error.layout-not-found</code></h3>
+<p>The requested layout is not in the current project.</p>
+<p><strong>What to do:</strong> Check the layout name or index. Open an
+existing layout or create one before retrying.</p>
+<h3 id="error.no-active-layout"><code>error.no-active-layout</code></h3>
+<p>The command needs a layout, but none is open and there is no single
+layout to use.</p>
+<p><strong>What to do:</strong> Open or create a layout, or supply an
+existing layout name or index.</p>
+<h3 id="error.missing-program"><code>error.missing-program</code></h3>
+<p>A required external program or its launch dependency could not be
+found when starting it.</p>
+<p><strong>What to do:</strong> Check that the external program used by
+this operation and its runtime dependencies are installed. Check its
+configured program folder and PATH, then retry.</p>
+<h3
+id="error.program-launch-denied"><code>error.program-launch-denied</code></h3>
+<p>The operating system refused to start a required external
+program.</p>
+<p><strong>What to do:</strong> Check execution permissions and security
+settings for the program, its folder and runtime dependencies. Check the
+configured program folder and PATH, or reinstall the program, then
+retry.</p>
+<h3
+id="error.approval-required"><code>error.approval-required</code></h3>
+<p>This operation needs your approval, but this call cannot ask for or
+use it.</p>
+<p><strong>What to do:</strong> Follow the diagnostic's guidance for
+this caller. Run the operation yourself in RustGIS, or use a caller that
+can request and consume your approval.</p>
+<h3
+id="error.operation-not-permitted"><code>error.operation-not-permitted</code></h3>
+<p>This caller or imported item is not permitted to perform this
+operation.</p>
+<p><strong>What to do:</strong> Follow the diagnostic's guidance for the
+caller or imported item. Use a permitted caller or recreate the imported
+steps as instructed; approval does not remove every restriction.</p>
+<h3
+id="error.operation-cancelled"><code>error.operation-cancelled</code></h3>
+<p>The operation was stopped at the caller's request.</p>
+<p><strong>What to do:</strong> Run the operation again when you are
+ready.</p>
+<footer>RustGIS user guide, built from <code>docs/user-guide</code> for offline reading. Pictures load from the website, so without a connection they show their captions. The newest version is on the site. <a href="index.html">All chapters</a>.</footer>
+</body>
+</html>

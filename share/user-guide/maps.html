@@ -95,9 +95,6 @@
   <link rel="stylesheet" href="style.css" />
 </head>
 <body>
-<header id="title-block-header">
-<h1 class="title">Maps and Basemaps</h1>
-</header>
 <nav id="TOC" role="doc-toc">
 <h2 id="toc-title">Contents</h2>
 <ul>
@@ -110,8 +107,11 @@ Basemaps</a>
 id="toc-coordinate-readouts">Coordinate readouts</a></li>
 <li><a href="#directions" id="toc-directions">Directions</a></li>
 </ul></li>
+<li><a href="#map-themes" id="toc-map-themes">Map themes</a></li>
 <li><a href="#basemaps" id="toc-basemaps">Basemaps</a>
 <ul>
+<li><a href="#taking-a-region-offline"
+id="toc-taking-a-region-offline">Taking a region offline</a></li>
 <li><a href="#reloading-a-local-tile-archive-desktop"
 id="toc-reloading-a-local-tile-archive-desktop">Reloading a local tile
 archive (desktop)</a></li>
@@ -141,7 +141,7 @@ keeps at least one map. For selecting, grouping, reordering and copying
 layers between maps, see <a href="index.html#the-window">The
 window</a>.</p>
 <h2 id="navigating">Navigating</h2>
-<p>Drag to pan and scroll to zoom; ++home++ (or <strong>Full
+<p>Drag to pan and scroll to zoom; <kbd>Home</kbd> (or <strong>Full
 Extent</strong>) shows all the data. <strong>Home › Navigate</strong>
 has fixed zoom steps, <strong>Previous</strong> and
 <strong>Next</strong> extents, <strong>Bookmarks</strong> (the World
@@ -197,10 +197,12 @@ bookmarks show the same place on a map in another projection; places
 that projection can't show are skipped. Type a scale in the status bar
 to jump to it: the map zooms from the whole world in past 2:1, close
 enough for site plans at 1:20 and finds drawings at 1:1 (type
-<code>2:1</code> for twice life size). Beside it are the zoom level,
-bearing and pitch; click them to face north and look straight down
-again. More navigation tools are under <a href="#view-effects">View
-effects</a> below.</p>
+<code>2:1</code> for twice life size), or pick one from the list beside
+it, whose scales you can set in <a
+href="workspace.html#views-and-tools"><strong>Settings › Zoom › Scale
+List</strong></a>. Beside it are the zoom level, bearing and pitch;
+click them to face north and look straight down again. More navigation
+tools are under <a href="#view-effects">View effects</a> below.</p>
 <p><strong>Measurement units.</strong> In <strong>Home › Inspect ›
 Measure</strong>, choose <strong>Metric</strong> or
 <strong>Imperial</strong>. The choice is remembered and updates existing
@@ -217,27 +219,43 @@ commands. Editing tools, geoprocessing tools, directions and layout
 scale bars have their own explicit unit controls.</p>
 <p><strong>Zoom To Layer</strong> in a layer's right-click menu shows
 that layer's extent instead of the whole map. It works for feature and
-raster data, PMTiles archives, cloud-optimised GeoTIFFs, and service
-tile layers whose capabilities advertise geographic bounds, including
-WMS. WMS 1.3 geographic bounds and WMS 1.1 latitude/longitude bounds are
+raster data, PMTiles archives, cloud-optimised GeoTIFFs, raster tile
+layers added by a TileJSON address (they use the document's
+<code>bounds</code>, unless the layer has its own), and service tile
+layers whose capabilities advertise geographic bounds, including WMS.
+WMS 1.3 geographic bounds and WMS 1.1 latitude/longitude bounds are
 inherited from parent layers when needed and saved with the project.
 Re-add a service layer saved by an older version to retain its bounds.
 Tile layers without known bounds (such as plain XYZ/TMS or MVT
-templates, styles and MBTiles archives) have no <strong>Zoom To
-Layer</strong> action unless bounds were supplied when adding them. A
-zoom to a place the map's projection doesn't reach (wholly past Web
-Mercator's 85°, say) doesn't move the view to it, and says so.</p>
+templates, vector TileJSON addresses, styles and MBTiles archives) have
+no <strong>Zoom To Layer</strong> action unless bounds were supplied
+when adding them. A zoom to a place the map's projection doesn't reach
+(wholly past Web Mercator's 85°, say) doesn't move the view to it, and
+says so.</p>
+<p>On a layer with a definition query, <strong>Zoom To Layer</strong>,
+<strong>Full Extent</strong> and a layout's <strong>Zoom Frame</strong>
+show the features the query keeps. For a layer read in place, that
+extent is measured first by the server, for a PostGIS table whose whole
+query it applies (one request, within the 10-second probe limit;
+<strong>Cancel</strong> is checked before and after it, not during it).
+A file read in place isn't read through to find them, and nor is another
+database, a query the server applies only in part, or a query using
+<code>@row_number</code>: they show the whole layer and say so. A layer
+found in <strong>Command Search</strong> isn't measured: it zooms to the
+extent the last of those zooms measured, else to the whole layer, and
+says so.</p>
 <p><strong>Rotating and tilting the map.</strong> Drag with the right
-mouse button, or hold ++ctrl++ and drag with the Pan tool, to turn the
-map about the centre of the view (to the right turns it clockwise) and
-to tilt it (up tilts it further), as in MapLibre; or hold ++shift++ and
-press ++arrow-left++ or ++arrow-right++ to turn it, ++arrow-up++ or
-++arrow-down++ to tilt it (after a click or a scroll in the <a
-href="analysis.html#the-attribute-table">attribute table</a>, the arrow
-keys move between its cells instead). The north arrow turns with the map
-to point north and leans back as it tilts; click it to face north and
-look straight down again. The bearing (the compass direction the top of
-the view faces, in degrees clockwise from north) and the pitch (the tilt
+mouse button, or hold <kbd>Ctrl</kbd> and drag with the Pan tool, to
+turn the map about the centre of the view (to the right turns it
+clockwise) and to tilt it (up tilts it further), as in MapLibre; or hold
+<kbd>Shift</kbd> and press <kbd>←</kbd> or <kbd>→</kbd> to turn it,
+<kbd>↑</kbd> or <kbd>↓</kbd> to tilt it (after a click or a scroll in
+the <a href="analysis.html#the-attribute-table">attribute table</a>, the
+arrow keys move between its cells instead, and <kbd>Shift</kbd> with an
+arrow does nothing there). The north arrow turns with the map to point
+north and leans back as it tilts; click it to face north and look
+straight down again. The bearing (the compass direction the top of the
+view faces, in degrees clockwise from north) and the pitch (the tilt
 from looking straight down, 0 to 85 degrees) work as in MapLibre. They
 are saved with the project, its bookmarks and bookmark files, and
 exported maps are drawn turned and tilted. A tilted map keeps the scale
@@ -246,14 +264,14 @@ smaller and drawn coarser, fading into fog and, past about 72 degrees, a
 sky above the horizon. Labels stay upright, and those too far away to
 read are left out. Point markers stand upright, facing you, as
 MapLibre's circles do, smaller with distance and fading into the fog,
-image markers too (aggregated, masked, blended or diagrammed point
-layers, and layers of more than 50,000 points, keep their markers on the
-ground). Extruded layers (Style › Extrusion) stand up in perspective on
-a tilted map, as in MapLibre: walls lit by the way they face and darker
-toward their foot, roofs at their height, with the labels of extruded
-features on their roofs. While a tilted map moves, the picture drawn
-last is laid over the ground and the extrusions and markers are moved
-with it, and the map is drawn again once it settles.
+image markers too (aggregated, masked, blended, shadowed or diagrammed
+point layers, and layers of more than 50,000 points, keep their markers
+on the ground). Extruded layers (Style › Extrusion) stand up in
+perspective on a tilted map, as in MapLibre: walls lit by the way they
+face and darker toward their foot, roofs at their height, with the
+labels of extruded features on their roofs. While a tilted map moves,
+the picture drawn last is laid over the ground and the extrusions and
+markers are moved with it, and the map is drawn again once it settles.
 <code>map.setBearing</code> sets the bearing
 (<code>{"bearing": 90}</code> puts east at the top;
 <code>{"by": 15}</code> turns it further), <code>map.setPitch</code> the
@@ -265,11 +283,12 @@ and pitch (see <a href="layouts.html">Layouts</a>), and the globe turns
 and tilts the same way: tilted, its camera swings back about the centre
 of view, so the horizon comes into sight past the curve of the
 Earth.</p>
-<figure markdown="span">
-  ![Countries extruded by population on a map tilted 55° and turned 20°, lit and shaded, with labels on their roofs](https://assets.rustgis.app/images/extrusion.webp)
-  <figcaption>Countries extruded by population on a map tilted 55°.</figcaption>
+<figure>
+<img src="https://assets.rustgis.app/images/extrusion.webp"
+alt="Countries extruded by population on a map tilted 55°." />
+<figcaption aria-hidden="true">Countries extruded by population on a map
+tilted 55°.</figcaption>
 </figure>
-
 <p><strong>Terrain</strong> gives a tilted map relief, as MapLibre's
 terrain does: the map is draped over the ground's heights, labels and
 point markers stand on it, and nearer slopes hide what lies behind them.
@@ -284,17 +303,28 @@ the free
 or Mapbox Terrain-RGB (<code>mapbox</code>, also MapTiler's).
 <strong>View › Scene › Terrain</strong> turns it on from the active
 layer (make the DEM the active layer first) and off again; a notice
-names the layer and says to tilt the map. <code>map.terrain</code> sets
-it: <code>{"layer": "DEM"}</code>, or <code>{}</code> for the active
-raster layer when no terrain is on, or
+names the layer and says to tilt the map. Its arrow opens a menu for the
+exaggeration and a block diagram (below): whether to cut one, its box
+(the DEM's extent, or the current map view; over elevation tiles, only
+the view), its depth and the walls' colour. <code>map.terrain</code>
+sets it: <code>{"layer": "DEM"}</code>, or <code>{}</code> for the
+active raster layer when no terrain is on, or
 <code>{"tiles": "https://…/{z}/{x}/{y}.png", "encoding": "terrarium"}</code>,
 with <code>"exaggeration"</code> (0 to 20, default 1) to stretch the
-heights; <code>{"exaggeration": 2}</code> alone changes only that, and
+heights (a value outside it is drawn at the nearest limit, and said; a
+project saved with one, or a map imported with one, opens the same way,
+with a <code>changed.repaired</code> loss notice);
+<code>{"exaggeration": 2}</code> alone changes only that, and
 <code>{"off": true}</code> flattens the map again. Terrain is saved with
 the project and shows in exported maps; a flat (untilted) view, the
 globe and other projections stay flat, extruded layers are not lifted
 onto the relief yet, and identify and selection still pick on the flat
-ground.</p>
+ground. Over elevation tiles, a view says how many of its tiles it could
+not read (a server that fails or has none there) and had no coarser tile
+to stand in for. Ground with no known height is drawn at 0 m; a lake
+with a level of its own keeps that level. The count is of the tiles read
+for the view's grid, so it can include tiles a block diagram cuts away,
+but not tiles read only for a lake's shore or a block's base.</p>
 <p>A <strong>block diagram</strong> cuts the relief to a box, as
 geomorphology and soil science figures do: <code>map.terrain</code> with
 <code>"block": {}</code> draws only the ground inside the DEM layer's
@@ -344,25 +374,57 @@ straight down to the base, outlined: only where they cross the box's
 edge comes from the map, and the walls show no dip or thickness. Off
 every polygon the walls are <code>color</code>, and so is the background
 of a polygon with no solid fill. The hatches and markers of the class's
-fill layers (Fill Layers) over its topmost solid fill, or over
-<code>color</code> when it has none, are drawn on the wall too, in its
-plane and in perspective, as a geologic block diagram shows its rock
-units: a hatch's angle is from the horizontal (0° gives bedding lines),
-and a pattern is as big on the wall as on the ground at the view's
-centre (a reference scale grows it as it does on the ground). A pattern
-too fine to draw on a wall shows as its colour mixed over the fill.
-Gradient and shapeburst fills aren't drawn on walls, and a notice says
-how many of the layer's polygons along them show without theirs. The
-layer may be hidden, so the walls can show geology while the ground
-shows soils. It must be a polygon layer that holds all its features (not
-one read a view at a time), with a name of its own; it follows the
-layer's renames, and when it is removed, or a project opens without it,
-the walls are <code>color</code> (said) until a polygon layer of that
-name comes back. A plain <code>"walls": "#RRGGBB"</code> takes the layer
-off. <code>{"walls": {"layer": "Geology"}}</code> keeps the walls'
-colour, <code>{"walls": {"color": "#806040"}}</code> keeps the layer,
-and <code>{"walls": {"layer": null}}</code> takes the layer off and
-keeps the colour.</p>
+fill layers (Fill Layers) over its topmost solid fill (by level where
+the layer draws its fills in levels), or over <code>color</code> when it
+has none, are drawn on the wall too, in its plane and in perspective, as
+a geologic block diagram shows its rock units: a hatch's angle is from
+the horizontal (0° gives bedding lines), and a pattern is as big on the
+wall as on the ground at the view's centre (a reference scale grows it
+as it does on the ground). A pattern too fine to draw on a wall shows as
+its colour mixed over the fill. Gradient and shapeburst fills aren't
+drawn on walls, and a notice says how many of the layer's polygons along
+them show without theirs. The layer may be hidden, so the walls can show
+geology while the ground shows soils. It must be a polygon layer that
+holds all its features (not one read a view at a time), with a name of
+its own; it follows the layer's renames, and when it is removed, or a
+project opens without it, the walls are <code>color</code> (said) until
+a polygon layer of that name comes back. A plain
+<code>"walls": "#RRGGBB"</code> takes the layer off.
+<code>{"walls": {"layer": "Geology"}}</code> keeps the walls' colour,
+<code>{"walls": {"color": "#806040"}}</code> keeps the layer, and
+<code>{"walls": {"layer": null}}</code> takes the layer off and keeps
+the colour.</p>
+<p>Soil over rock:
+<code>"walls": {"layer": "Geology", "top": {"layer": "Soils", "thickness": 150}}</code>
+adds a band along the top of the walls from a second polygon layer.
+Along each wall the band runs under the ground's edge,
+<code>thickness</code> metres deep (before exaggeration, so it is
+stretched as the relief is), in the solid fill the second layer's
+symbology gives the polygon under the box's edge there (as the walls
+take theirs; its hatches, markers, gradients and shapebursts are left
+off, said with how many polygons). Off its polygons there is no band,
+and the rock reaches the ground. In place of a number,
+<code>"thickness": {"field": "depth_m"}</code> takes each polygon's
+thickness from a numeric field of the second layer (metres, before
+exaggeration): under a polygon with no value over 0 there is no band,
+said with how many, and a field the layer no longer has as a number
+(deleted, renamed or turned to text since) gives no band at all, said.
+The band is outlined along the ground and its foot, so the walls'
+contacts stop there, and two soil classes meet at a short line across
+it. It never reaches below the base: where the ground stands less than
+its thickness over the base it stops there, said. The band is schematic:
+real soil is a few metres deep at most, and a band that shows at the
+block's scale is far thicker, so give the figure a note such as "soil
+thickness not to scale". It works without a walls layer too, over the
+walls' colour. The top layer is checked, followed and said as the walls
+layer is (a polygon layer holding all its features, with a name of its
+own; renamed with it; when it is removed, or a project opens without it,
+no band until a layer of that name comes back).
+<code>"top": false</code> takes the band off, and a plain
+<code>"walls": "#RRGGBB"</code> takes it off with the layer. Only the
+map view draws the band: a 3D model's walls
+(<code>map.exportBlock</code>) leave it out, said. Saved projects
+require <code>terrain-block-walls-top</code>.</p>
 <p><code>"shape": "circle"</code> cuts a round block: the largest circle
 inside the box (the DEM's extent or <code>"extent"</code>), centred in
 it, or a smaller one with <code>"radius"</code> (map units; one larger
@@ -399,27 +461,27 @@ section: where the block's edge (a round block's circle too) runs inside
 a water polygon (the first in the layer's rows where they overlap, among
 the features its definition query keeps), the wall shows a band of water
 from the water's level down to its floor, over the walls' colours, in
-the water layer's solid fill (the topmost of its fill layers; one partly
-transparent laid over a light blue, as a section is opaque), lit as the
-wall is and darker with depth, half as bright at the full depth, with a
-line at the level and one along the floor as dark as the shore band. A
-DEM holds the water's surface, not its bed, so the depth is given:
-<code>"depth"</code> in metres for every water body, or
-<code>"field": "prof"</code> names a numeric field of the water layer
-holding each one's depth (<code>"depth"</code> then serves the rows with
-no value, empty or 0). Both are stretched by the exaggeration, and the
-floor goes no lower than the base. The floor follows the shore: no depth
-at the shoreline, the full depth from about the shore band's width in (a
-few pixels at the view's centre), so the section shows a basin, not a
-cliff. A water body with no depth, or no level, shows none, and setting
-the block or the water says how many of those its definition query keeps
-have no value in the field. These depths are schematic unless they come
-from a field: say so in the figure's caption.
-<code>"water": false</code> in the block takes the water out of the
-walls (the rest of the block stays as it was); while it is there, taking
-the terrain's water off, or giving it a layer without the depth field,
-is refused. Deleting the depth field keeps the water's own
-<code>depth</code> for all the water, or takes the water out of the
+the water layer's solid fill (the topmost of its fill layers, by level
+where it draws them in levels; one partly transparent laid over a light
+blue, as a section is opaque), lit as the wall is and darker with depth,
+half as bright at the full depth, with a line at the level and one along
+the floor as dark as the shore band. A DEM holds the water's surface,
+not its bed, so the depth is given: <code>"depth"</code> in metres for
+every water body, or <code>"field": "prof"</code> names a numeric field
+of the water layer holding each one's depth (<code>"depth"</code> then
+serves the rows with no value, empty or 0). Both are stretched by the
+exaggeration, and the floor goes no lower than the base. The floor
+follows the shore: no depth at the shoreline, the full depth from about
+the shore band's width in (a few pixels at the view's centre), so the
+section shows a basin, not a cliff. A water body with no depth, or no
+level, shows none, and setting the block or the water says how many of
+those its definition query keeps have no value in the field. These
+depths are schematic unless they come from a field: say so in the
+figure's caption. <code>"water": false</code> in the block takes the
+water out of the walls (the rest of the block stays as it was); while it
+is there, taking the terrain's water off, or giving it a layer without
+the depth field, is refused. Deleting the depth field keeps the water's
+own <code>depth</code> for all the water, or takes the water out of the
 walls when there is none, and says so.</p>
 <p>When the bed is measured, <code>"bed": "Bathymetry"</code> in the
 block's water names a raster layer of the bed's heights (metres on the
@@ -495,11 +557,12 @@ relief artists draw the edge of a lake. <code>"shore"</code> sets how
 dark it is at the outline, 0 (none) to 1 (black), 0.35 by default. It is
 drawn with the water layer, so it shows only where that layer is
 drawn.</p>
-<figure markdown="span">
-  ![Mount Rainier in USGS imagery draped over Terrarium elevation tiles, tilted 65°](https://assets.rustgis.app/images/terrain.webp)
-  <figcaption>Mount Rainier: USGS imagery draped over Terrarium elevation tiles.</figcaption>
+<figure>
+<img src="https://assets.rustgis.app/images/terrain.webp"
+alt="Mount Rainier: USGS imagery draped over Terrarium elevation tiles." />
+<figcaption aria-hidden="true">Mount Rainier: USGS imagery draped over
+Terrarium elevation tiles.</figcaption>
 </figure>
-
 <p><strong>Export Orbit</strong> (<code>map.exportOrbit</code>, on
 desktop) writes a turn of the view about its centre as an animation: a
 tilted map with relief reads best when it moves. It turns the bearing by
@@ -549,12 +612,13 @@ block's base. The texture holds no light: the 3D viewer lights the
 model, so a hillshade layer shown on the map is the one light baked in.
 Units are metres east (x), up (y) and south (z) of the box's south-west
 corner, scaled as at the box's centre, with heights above sea level
-times the exaggeration; the file's <code>extras</code> give the corner's
-longitude and latitude. The view's sky, fog and shadows aren't in the
-model, nor the water's section on the walls (said). In the desktop app
-it runs in the background, with the export and <strong>Cancel</strong>
-in the status bar (elevation tiles are waited for, up to a minute); from
-a script or the command line it runs to its end before it answers:</p>
+times the exaggeration drawn; the file's <code>extras</code> give the
+corner's longitude and latitude and that exaggeration. The view's sky,
+fog and shadows aren't in the model, nor the water's section on the
+walls (said). In the desktop app it runs in the background, with the
+export and <strong>Cancel</strong> in the status bar (elevation tiles
+are waited for, up to a minute); from a script or the command line it
+runs to its end before it answers:</p>
 <div class="sourceCode" id="cb2"><pre
 class="sourceCode bash"><code class="sourceCode bash"><span id="cb2-1"><a href="#cb2-1" aria-hidden="true" tabindex="-1"></a><span class="ex">rustgis-cli</span> run <span class="at">--cmd</span> <span class="st">&#39;project.open={&quot;path&quot;:&quot;massif.rgis&quot;}&#39;</span> <span class="at">--cmd</span> <span class="st">&#39;map.exportBlock={&quot;path&quot;:&quot;massif.glb&quot;,&quot;texture&quot;:4096}&#39;</span></span></code></pre></div>
 <p>MapLibre map links carry a view in their address, as
@@ -577,8 +641,8 @@ map, in view), and <strong>Delete</strong> removes it. The chevron shows
 its description: click it to write or edit it. Double-click a name to
 rename it, and right-click it to rename, describe, update, move it up or
 down, or delete it. Bookmark edits run <code>bookmark.*</code> commands
-and undo with ++ctrl+z++; <strong>Zoom To</strong> and <strong>Pan
-To</strong> change the view without adding an undo step.</p>
+and undo with <kbd>Ctrl</kbd>+<kbd>Z</kbd>; <strong>Zoom To</strong> and
+<strong>Pan To</strong> change the view without adding an undo step.</p>
 <p><strong>Home › Navigate › Locate › By Place or Address…</strong>
 (<code>map.findPlace</code>) looks up a place or an address by name with
 OpenStreetMap's <a href="https://nominatim.org">Nominatim</a> (or a <a
@@ -598,13 +662,13 @@ position or an MGRS reference (see <a
 href="#coordinate-readouts">Coordinate readouts</a>), the map's layers
 and bookmarks by name, and the values in its layers' attribute tables
 (the best few per layer, by the feature's name where it has one). Places
-come from Nominatim when you press ++enter++ on <strong>Search
+come from Nominatim when you press <kbd>Enter</kbd> on <strong>Search
 places</strong>, since the public servers don't allow searching as you
-type. The arrow keys move through the list and ++enter++ picks: a layer
-is zoomed to, a feature selected and zoomed to, and a coordinate or a
-place is marked with a pin until the box is cleared (✕ or ++esc++).
-<code>map.search</code> runs the same search from the command line or a
-script, and goes to a hit with <code>"go"</code>:</p>
+type. The arrow keys move through the list and <kbd>Enter</kbd> picks: a
+layer is zoomed to, a feature selected and zoomed to, and a coordinate
+or a place is marked with a pin until the box is cleared (✕ or
+<kbd>Esc</kbd>). <code>map.search</code> runs the same search from the
+command line or a script, and goes to a hit with <code>"go"</code>:</p>
 <pre><code>rustgis-cli run --sample --cmd &#39;map.search={&quot;query&quot;:&quot;Tokyo&quot;,&quot;go&quot;:true}&#39;</code></pre>
 <p><strong>Right-click the map</strong> for a menu about that place. Its
 first row shows the place in the status bar's coordinate format
@@ -632,7 +696,10 @@ move to the status bar and click it. It reads <code>—</code> until the
 pointer has been over the map, and again after you switch to another map
 or open another project. Click the coordinates to step through six
 formats; the choice is remembered and also sets the right-click menu's
-first row. The same place in each:</p>
+first row. A local engineering drawing's map reads in its own metres
+whatever the format (<a
+href="coordinates.html#local-engineering-drawings">Local engineering
+drawings</a>). The same place in each:</p>
 <table>
 <thead>
 <tr>
@@ -725,15 +792,15 @@ the format with <code>ui.coordinateFormat={"format":"utm"}</code>
 version doesn't know, say from a newer RustGIS, reads in map coordinates
 with a notice, and stays saved until you pick a format.</p>
 <p><code>map.convertPosition</code> gives a place in all of these forms
-at once, without moving the map, for scripts, Python and the AI
-Assistant. It takes the place as <code>map.goToXY</code> does:
-<code>lon</code> and <code>lat</code> (numbers, or degrees, minutes and
-seconds), or a <code>position</code> written in any form the search box
-reads, and says what it assumed the same way. It answers with
-<code>lon</code> and <code>lat</code>, <code>decimal</code> and
-<code>dms</code> as the readout writes them, <code>grid</code>
-(<code>utm</code>, or <code>ups</code> in the polar areas), the
-reference in <code>utm</code> or <code>ups</code> (whichever
+but map and layer coordinates at once, without moving the map, for
+scripts, Python and the AI Assistant. It takes the place as
+<code>map.goToXY</code> does: <code>lon</code> and <code>lat</code>
+(numbers, or degrees, minutes and seconds), or a <code>position</code>
+written in any form the search box reads, and says what it assumed the
+same way. It answers with <code>lon</code> and <code>lat</code>,
+<code>decimal</code> and <code>dms</code> as the readout writes them,
+<code>grid</code> (<code>utm</code>, or <code>ups</code> in the polar
+areas), the reference in <code>utm</code> or <code>ups</code> (whichever
 <code>grid</code> names; the other is <code>null</code>), the UTM
 <code>zone</code> and latitude <code>band</code> (<code>null</code> in
 UPS), <code>hemisphere</code>, <code>easting</code> and
@@ -822,14 +889,14 @@ places and follows it turn by turn, with the public <a
 href="https://valhalla.github.io/valhalla/">Valhalla</a> server run by
 <a href="https://www.fossgis.de">FOSSGIS</a> on OpenStreetMap data. Pick
 <strong>Drive</strong>, <strong>Bike</strong> or <strong>Walk</strong>,
-then set the start and the destination: type an address (++enter++ looks
-it up with Nominatim) or a latitude and longitude, press the ⌖ button
-and click the map, or right-click the map and choose <strong>Directions
-From Here</strong> or <strong>Directions To Here</strong>. <strong>+ Add
-Stop</strong> adds places on the way (up to 20 in all),
-<strong>Swap</strong> reverses the trip, and a drive can avoid tolls,
-highways or ferries; <strong>Miles</strong> gives distances in miles and
-feet.</p>
+then set the start and the destination: type an address
+(<kbd>Enter</kbd> looks it up with Nominatim) or a latitude and
+longitude, press the ⌖ button and click the map, or right-click the map
+and choose <strong>Directions From Here</strong> or <strong>Directions
+To Here</strong>. <strong>+ Add Stop</strong> adds places on the way (up
+to 20 in all), <strong>Swap</strong> reverses the trip, and a drive can
+avoid tolls, highways or ferries; <strong>Miles</strong> gives distances
+in miles and feet.</p>
 <p>Routes are drawn as soon as every place is set. Between two places
 the server offers up to two other ways, drawn grey: pick one in the list
 or click it on the map. The steps list each maneuver with its arrow,
@@ -858,56 +925,148 @@ running it:</p>
 <code>map.route</code> cannot fetch a route or look up place names
 there. On the desktop, its optional <code>url</code> selects another
 Valhalla server.</p>
+<h2 id="map-themes">Map themes</h2>
+<p>A map theme records which of a map's layers, web tile layers and
+groups are visible, under a name, to show the map in several versions
+from the same layers: relief or satellite under the same roads, with or
+without the land use. There is no menu for themes yet: run the commands
+from a script, the command line, Python or the Assistant.</p>
+<pre><code>map.theme.add {&quot;name&quot;: &quot;With land use&quot;}
+map.theme.apply {&quot;name&quot;: &quot;With land use&quot;}
+map.theme.update {&quot;name&quot;: &quot;With land use&quot;}
+map.theme.rename {&quot;name&quot;: &quot;With land use&quot;, &quot;newName&quot;: &quot;Land use&quot;}
+map.theme.remove {&quot;name&quot;: &quot;Land use&quot;}
+map.themes</code></pre>
+<ul>
+<li><strong>Apply</strong> shows and hides what the theme records, as
+one undo step. A layer, group or tile layer of a new name added after
+the theme keeps its visibility, and a notice says how many it didn't
+cover, and how many it records that are no longer in the map.
+<strong>Update</strong> records the map as it is now.</li>
+<li>A map frame of a layout can show a theme of its own, whatever the
+map view shows: see <a href="layouts.html#layouts">layouts</a>. Renaming a
+theme renames it in the frames that follow it, and removing it leaves
+them showing what the map shows, which is said.</li>
+<li>A theme doesn't record the view (use a bookmark for that), the
+basemap set by <code>map.basemap</code> when it isn't a web tile layer,
+or styles.</li>
+<li>Web tile layers have no saved id, so they are matched by name, and
+no order is guessed. Where the map holds more tile layers of a name than
+the theme records, or the theme records that name both shown and hidden,
+they are left as they are, and <strong>New</strong>,
+<strong>Update</strong> and <strong>Apply</strong> say so: give them
+different names and update the theme. Renaming with
+<code>map.setTiles</code> keeps a tile layer in its themes when no other
+tile layer has the old or the new name. A plain COG tile layer that a
+project or map file opens as a raster layer stays in its themes where
+its name told it apart.</li>
+<li>Themes belong to their map: they are saved with it in the project
+and in a map file, and <code>map.duplicate</code> copies them. A map
+takes up to 200. A mobile map package leaves them out, as it drops
+hidden layers, and publishing to GeoLens leaves them out too; both say
+so.</li>
+</ul>
 <h2 id="basemaps">Basemaps</h2>
-<figure markdown="span">
-  ![A MapLibre style from OpenFreeMap drawn over Paris, with the Basemap gallery listing the built-in basemaps and the web tile layer](https://assets.rustgis.app/images/tiles.webp)
-  <figcaption>An OpenFreeMap MapLibre style over Paris, and the Basemap gallery.</figcaption>
+<figure>
+<img src="https://assets.rustgis.app/images/tiles.webp"
+alt="An OpenFreeMap MapLibre style over Paris, and the Basemap gallery." />
+<figcaption aria-hidden="true">An OpenFreeMap MapLibre style over Paris,
+and the Basemap gallery.</figcaption>
 </figure>
-
 <p><strong>Home › Add › Basemap</strong> offers five built-in basemaps
 drawn from a world outline (Paper, Midnight, Ocean, Atlas, Blank), which
-need no network, and web tile layers over them. On Blank, <strong>Paper
-color</strong> under the basemaps sets the colour the map draws where it
-would draw white, a tilted view's sky included, so a map frame sits on a
-coloured layout page without a white box around it
-(<code>map.basemap {"name": "blank", "color": "#F1EADF"}</code>).
-Choosing another basemap takes the paper colour off, as that basemap
-draws its own colours:</p>
+need no network. In the app, new maps start with Midnight in Dark mode
+and Paper in Light mode. In the CLI and Python, an additional map
+inherits the active map’s basemap. Opening a saved map restores its
+basemap.</p>
+<p>Blank uses the interface canvas colour around layers. To give a Blank
+map a fixed paper colour, including white, use <strong>Paper
+color</strong> in the basemap gallery
+(<code>map.basemap {"name": "blank", "color": "#F1EADF"}</code>). Choose
+<strong>Use theme color</strong> to reset it. Layouts and exports use
+the saved paper colour, or white when the map has no fixed colour.
+Choosing another built-in basemap clears the fixed paper colour.</p>
+<p>The gallery also offers these tile layers.</p>
 <ul>
-<li><strong>Raster tiles</strong> from an XYZ or TMS template
+<li><p><strong>Raster tiles</strong> from an XYZ or TMS template
 (<code>https://…/{z}/{x}/{y}.png</code>; <code>{-y}</code> for rows from
 the south, <code>{s}</code> for subdomains, <code>{q}</code> for
 Bing-style quadkeys) or a WMS through <code>{bbox-epsg-3857}</code>.
-PNG, JPEG and WebP.</li>
-<li><strong>Vector tiles</strong> (Mapbox Vector Tiles,
+PNG, JPEG and WebP. An address with no placeholder is read as a TileJSON
+document, as a dynamic tile service answers for an item or a mosaic: the
+layer takes its tile template (query parameters included), its zoom
+range and its credit, and Zoom To Layer its <code>bounds</code> (a
+layer's own <code>bounds</code>, when it has them, take precedence). The
+document's <code>minzoom</code> and <code>maxzoom</code> replace the
+layer's zoom range (<code>minZoom</code>, <code>maxZoom</code>); the
+layer's own stay only where the document names none. A layer's
+<code>tms</code> and <code>subdomains</code> don't apply to the
+document's templates.</p></li>
+<li><p><strong>Vector tiles</strong> (Mapbox Vector Tiles,
 <code>.pbf</code>) from a template or a TileJSON address, drawn in a
 built-in style that knows the OpenMapTiles, Protomaps and Shortbread
-schemas.</li>
-<li><strong>PMTiles archives</strong> (<code>.pmtiles</code>) of raster
-or vector tiles: a web address, read a tile at a time by byte ranges
-(the server must allow range requests, and CORS for the web app), or on
-the desktop a file (<strong>Tile Archive File…</strong>, Add Data, or
-drop it on the window). Version 3 archives are read, uncompressed or
+schemas.</p></li>
+<li><p><strong>PMTiles archives</strong> (<code>.pmtiles</code>) of
+raster or vector tiles: a web address, read a tile at a time by byte
+ranges (the server must allow range requests, and CORS for the web app),
+or on the desktop a file (<strong>Tile Archive File…</strong>, Add Data,
+or drop it on the window). Version 3 archives are read, uncompressed or
 with gzip, Brotli or Zstandard. The map moves to what the archive covers
 once its header is read, unless it covers the whole world, and
 right-clicking its row in Layers gives <strong>Zoom To Layer</strong>. A
 vector archive that is a basemap is drawn in the built-in style; any
-other is drawn with each of its layers in a colour of its own.</li>
-<li><strong>MBTiles files</strong> (<code>.mbtiles</code>) of raster or
-vector tiles, drawn as PMTiles archives are: on the desktop read in
+other is drawn with each of its layers in a colour of its own.</p>
+<p>For a <strong>Protomaps</strong> vector archive, open <strong>Add
+Tile Layer</strong>, enter the address or choose <strong>Tile Archive
+File…</strong> on the desktop, and leave <strong>Overlay</strong> off.
+Under <strong>Protomaps basemap</strong> choose <strong>Light</strong>,
+<strong>Dark</strong>, <strong>White</strong>,
+<strong>Grayscale</strong> or <strong>Black</strong>. These are RustGIS
+styles. Leave <strong>Automatic</strong> for pictures or other schemas.
+For an address without a <code>.pmtiles</code> suffix, choose
+<strong>PMTiles</strong> as the type first.</p>
+<p>For example, <code>map.addTiles</code> with
+<code>{"url":"https://example.org/world.pmtiles","flavour":"dark"}</code>
+adds a basemap under the data. Use <code>light</code>,
+<code>dark</code>, <code>white</code>, <code>grayscale</code> or
+<code>black</code> instead of <code>layers</code> or
+<code>styleLayers</code>. Add the same address with the same name to
+change the flavour; Undo restores the previous one. The project keeps
+the editable style rules, including any changes made in Format.
+<strong>Reset archive style</strong> returns to Automatic. If the header
+lists a different schema, use <strong>Automatic</strong> instead. To
+replace basemaps at other addresses, first add the remote archive
+without <code>replace</code>, let the header load, then repeat with
+<code>"replace":true</code>.</p>
+<p>Even without <code>replace</code>, adding the <strong>same
+address</strong> replaces a basemap with the same name
+<strong>or</strong> the same style rules. If the header is already
+loaded, RustGIS checks it first and leaves the old layer in place on a
+mismatch. If it arrives later and the flavour doesn't fit, use
+<strong>Undo</strong> to restore the previous layer.</p></li>
+<li><p><strong>MBTiles files</strong> (<code>.mbtiles</code>) of raster
+or vector tiles, drawn as PMTiles archives are: on the desktop read in
 place a tile at a time (<strong>Tile Archive File…</strong>, Add Data,
 or drop it on the window); in the web app added with Add Data and held
 in memory for the session (a project keeps the layer, and asks for the
-file again).</li>
-<li><strong>Map styles</strong>: a MapLibre style document
-(<code>style.json</code>), with its vector, raster and elevation
-(<code>raster-dem</code>: Terrarium, Mapbox or custom encoding) sources.
-RustGIS draws background, fill, line, circle and raster layers, labels
-with their icons from the style's sprites (SDF icons in their
-<code>icon-color</code>; the icons of a sprite in the style's list are
-named <code>&lt;sprite id&gt;:&lt;name&gt;</code>, those of a sprite
-with the id <code>default</code> just <code>&lt;name&gt;</code>), and
-fill patterns; it evaluates the style's expressions and zoom functions,
+file again).</p></li>
+<li><p><strong>Map styles</strong>: a MapLibre style document
+(<code>style.json</code>) by its web address or, on the desktop, a
+<code>.json</code> file on this computer (<strong>Style File…</strong>,
+for one exported from a style editor such as Maputnik; the project keeps
+its path, and a file that can no longer be read says why when the map
+draws it). Local styles are read and parsed off the drawing thread, kept
+while sources load, and read again after a cache refresh or at most once
+a minute. Their referenced addresses must be on the public internet;
+relative paths and local-network services are refused. Styles can
+contain vector, raster and elevation (<code>raster-dem</code>:
+Terrarium, Mapbox or custom encoding) sources. RustGIS draws background,
+fill, line, circle and raster layers, labels with their icons from the
+style's sprites (SDF icons in their <code>icon-color</code>; the icons
+of a sprite in the style's list are named
+<code>&lt;sprite id&gt;:&lt;name&gt;</code>, those of a sprite with the
+id <code>default</code> just <code>&lt;name&gt;</code>), and fill
+patterns; it evaluates the style's expressions and zoom functions,
 <code>image</code> among them (an icon's name when a sprite has it, so
 <code>coalesce</code> falls back to the next). When the style draws
 images, a notice says why any are missing: a sprite at an address
@@ -938,18 +1097,20 @@ style's "Syria / سوريا" shows as "Syria". A style's root
 <code>center</code>, <code>zoom</code>, <code>bearing</code> and
 <code>pitch</code> say where it opens: <code>map.addTiles</code> with
 <code>"view": true</code> takes the map there once the style has
-loaded.</li>
+loaded.</p></li>
 </ul>
 <p>Present PMTiles metadata must be complete, decodable and a JSON
 object; malformed metadata or a stored metadata section over <strong>16
 MiB</strong> refuses ordinary loading, repair and reload rather than
 silently losing credits or source-layer information. RustGIS's PMTiles
-writer enforces the same metadata limit. This is not a limit on the
-archive's total size; absent metadata remains supported. MBTiles
-metadata names and values must be text: unreadable or NULL metadata
-cells also produce an error rather than being silently skipped. Native
-MBTiles loading, repair and reload refuse more than <strong>1,000
-metadata rows</strong> rather than silently omitting later rows.</p>
+writer enforces the same metadata limit, and gzips an archive's
+directories and metadata, as some other readers take no other form. This
+is not a limit on the archive's total size; absent metadata remains
+supported. MBTiles metadata names and values must be text: unreadable or
+NULL metadata cells also produce an error rather than being silently
+skipped. Native MBTiles loading, repair and reload refuse more than
+<strong>1,000 metadata rows</strong> rather than silently omitting later
+rows.</p>
 <p>HTTPS tiles use <a href="data.html#https-certificates">platform
 certificate trust</a> on desktop and the command line, including private
 CAs trusted by the operating system. The web app uses the browser.</p>
@@ -1013,17 +1174,42 @@ never inside one). Tick one to show or hide it, and right-click it for
 map service layer also has <strong>Draw as</strong>: one picture of the
 view or tiles of a size (see <a
 href="data-formats.html#one-picture-of-the-view-or-tiles">One picture of
-the view, or tiles</a>). A blend mode (Multiply, Screen, Overlay,
-Darken, Lighten, Difference) combines a tile layer with what is drawn
-beneath it (tile layers, the basemap, and map layers when it's placed
-over them): stack imagery over a hillshade and set it to Multiply to let
-the terrain show through. Overlays stay over the basemaps; choosing a
-built-in basemap removes the web basemaps but keeps the overlays. Tile
-layers are saved with the project, and their credits are shown in the
-corner of the map and drawn on exports. A layer's own credit
-(<code>attribution</code>) stands in place of its tiles' (a TileJSON's
-or an archive's), which show when it names none; a MapLibre style keeps
-its sources' credits beside it.</p>
+the view, or tiles</a>). A layer of tile addresses also has <strong>Zoom
+range</strong>, which Add Tile Layer's <strong>Minimum zoom</strong> and
+<strong>Maximum zoom</strong> set when it is added: it isn't drawn
+zoomed out past its minimum (a city's basemap from zoom 12 up, say), and
+its tiles at its maximum are drawn larger when zoomed in past it
+(<code>map.setTiles={"name":"OSM","minZoom":12,"maxZoom":16}</code>).
+Zoom levels are whole numbers from 0 to 24. A TileJSON, a MapLibre
+style, an archive or a GeoTIFF gives its own range, and a range given
+for one when it is added is ignored, with a notice that says so. For
+TileJSON and MapLibre sources, the map reports zoom levels it rounds or
+limits to 0–30. If the resulting minimum exceeds the maximum, it reports
+both levels and draws no tiles from that source.</p>
+<p>TileJSON and MapLibre sources use <code>scheme</code> to set the
+direction of tile rows. In <code>tms</code>, rows count from the south.
+In <code>xyz</code> (the default), they count from the north. A style
+source's explicit scheme takes precedence over its TileJSON's. An
+invalid scheme falls back to <code>xyz</code> with a notice. An explicit
+<code>{-y}</code> always counts from the south. Use
+<code>"tms": true</code> in <code>map.addTiles</code> for a direct
+template. RustGIS reports when it ignores that option on adding a layer,
+opening a project or importing a map. A GeoLibre layer's TMS setting
+does not override a TileJSON. Without a scheme, the default is XYZ.</p>
+<p>A blend mode (Multiply, Screen, Additive, Overlay, Darken, Lighten,
+Difference) combines a tile layer with what is drawn beneath it (tile
+layers, the basemap, and map layers when it's placed over them): stack
+imagery over a hillshade and set it to Multiply to let the terrain show
+through. Overlays stay over the basemaps; choosing a built-in basemap
+removes the web basemaps but keeps the overlays. Tile layers are saved
+with the project, and their credits are shown in the corner of the map
+and drawn on exports. A layer's own credit (<code>attribution</code>)
+stands in place of its tiles' (a TileJSON's or an archive's), which show
+when it names none; a MapLibre style keeps its sources' credits beside
+it.</p>
+<p><strong>Tone</strong> in a tile layer's menu greys, lightens or
+changes the contrast of that layer alone (<code>layer.tone</code>, see
+<a href="cartography.html#layer-effects">Layer effects</a>).</p>
 <p>Use Explore to click features in vector PMTiles, MBTiles or MVT
 layers added as data and see their source-layer names and attributes in
 a pop-up. This works with <strong>Topmost Layer</strong> or
@@ -1035,6 +1221,38 @@ or editable; a tile not yet loaded may need another click once it
 arrives. <strong>Reload</strong> in the Basemap gallery
 (<code>map.reloadWebLayers</code>) clears cached tiles and styles and
 fetches them again.</p>
+<h3 id="taking-a-region-offline">Taking a region offline</h3>
+<p>Right-click a PMTiles layer added by web address and choose
+<strong>Extract PMTiles…</strong>. Use the map view or type west, south,
+east and north in degrees. Choose the first and last zoom (0–24).
+RustGIS requests whole tiles that intersect the box, including every
+source layer, not just visible features. Check that the provider allows
+downloads. Split a box at the antimeridian. For more than 4,096 tile
+addresses or a file too large for memory, take a smaller area or fewer
+zooms. RustGIS reports zoom levels outside the source range and saves
+only available tiles. If the selection has no tiles, it writes no file.
+The extract keeps the archive credit and source layer descriptions, not
+the original download URLs or whole-archive statistics, which would
+describe the wrong area. Use a stable archive URL. An extract compares
+each range with the header's strong ETag or, failing that,
+Last-Modified, and stops when they differ. If the file changed, reload
+the layer and try again. Drawing the map doesn't compare them. Without a
+visible validator it cannot detect in-place replacement; on the web the
+server must expose the ETag through CORS for that check.</p>
+<p>On desktop choose a <code>.pmtiles</code> file, then <strong>Add as
+basemap</strong>, <strong>Add as overlay</strong> or <strong>Save
+only</strong>. The online layer stays in the map: hide or remove it for
+offline use. Undo removes the added layer, not the file. The web app
+downloads <code>extract.pmtiles</code>; open it on desktop or serve it
+at a web address supporting byte ranges and CORS. The web app cannot
+open a local PMTiles file.</p>
+<p>For example, <code>map.extractTiles</code> with
+<code>{"name":"Atlas","bounds":[10,43,12,45], "minZoom":7,"maxZoom":10,"path":"/maps/area.pmtiles"}</code>
+writes the file. On desktop give a filesystem path, not a
+<code>file:</code> URL. Add it with <code>map.addTiles</code> using the
+file path as <code>url</code> and <code>"overlay":true</code> for an
+overlay. In the browser give only the file name as
+<code>path</code>.</p>
 <h3 id="reloading-a-local-tile-archive-desktop">Reloading a local tile
 archive (desktop)</h3>
 <p>After changing a PMTiles or MBTiles file on disk, right-click its row
@@ -1125,13 +1343,58 @@ archive's <code>sourceLayers</code> once its header is read, and
 off (<code>[]</code> or <code>null</code> shows them all again).
 Switching one off is an edit to undo, and a project keeps which are
 off.</p>
+<p>Right-click the archive and choose <strong>Format source
+layers…</strong>. Pick a source layer in <strong>Format</strong> to
+change its polygon fill and outline, line colour and width, point size
+(diameter in pixels), point fill and stroke, and the opacity of each
+rule. <strong>Varies</strong> means the value depends on the feature or
+zoom: edit it or click <strong>Use value</strong> to replace the
+expression with the fixed value shown. Other settings, including filters
+and labels, stay in place. Add a fill, stroke or points where the style
+has none for that source. <strong>Reset archive style</strong> removes
+the custom rules for the whole archive without switching any layers on
+or off. Undo reverses an edit; saving the project keeps it.</p>
+<p>Open <strong>Attribute filter</strong> to limit that source's
+features. Enter an attribute name, choose a comparison and type a value,
+then <strong>Apply filter</strong>. For example,
+<code>class == park</code> keeps parks; <code>rank &lt;= 3</code>
+compares numbers. Quote text that looks like a number or a boolean, such
+as <code>"3"</code>. Features without the attribute are left out, even
+with <code>!=</code>. The condition applies to shapes, labels, Identify
+and pop-ups in addition to the style's own filters. <strong>Clear
+filter</strong> removes only the condition you added. Add a drawing rule
+first if the source has none.</p>
+<p>The sample beside each checkbox in Layers shows the source's fill,
+line and point colours, or <strong>…</strong> when they vary. A dot
+marks a source with an attribute filter. Hover over the sample for its
+description. Both the sample and filter follow Undo and the saved
+project.</p>
+<p><code>map.setTiles</code> can replace <code>layers</code> (up to 64
+source names on a vector archive or tile template) and
+<code>styleLayers</code> (a MapLibre layer array, at most 256 rules and
+64 KiB, on vector tiles). As with <code>map.addTiles</code>, archive
+styles can be set before the header arrives. They apply only to vector
+tiles. Once an archive is known to hold pictures,
+<code>map.setTiles</code> refuses vector styles. You can still clear an
+earlier choice with <code>"layers": null, "styleLayers": null</code>.
+The style takes precedence: <code>"styleLayers": null</code> returns to
+the named layers or, without those, the automatic style. An empty style
+array draws nothing. An omitted setting stays as it was. For example, to
+draw just one source as blue lines:
+<code>map.setTiles={"index":0,"styleLayers":[{"id":"roads","source-layer":"roads","type":"line","paint":{"line-color":"#156DB2","line-width":3}}]}</code>.</p>
 <p>Tiles load in the background and the map fills in as they arrive,
 with coarser tiles standing in meanwhile; exports and
 <code>rustgis-cli</code> wait for them. On the globe and in other
 projections the tiles are reprojected. From scripts:
 <code>map.addTiles</code>, <code>map.removeTiles</code>,
 <code>map.setTiles</code>, <code>map.zoomToTiles</code> and
-<code>map.tiles</code>. <code>map.addTiles</code> accepts optional
+<code>map.tiles</code>. When no tile in view of a web layer loads and
+tiles fail with a server or network error, <code>map.tiles</code>
+reports it in <code>fetchError</code> without stopping the layer from
+drawing or retrying, and clears <code>fetchError</code> once tiles load
+again; a layer that doesn't draw now (hidden, outside the time slider's
+window, or with an error of its own) fetches nothing and has none.
+<code>map.addTiles</code> accepts optional
 <code>"bounds": [west, south, east, north]</code> in longitude/latitude;
 <code>service.add</code> retains the bounds advertised by map and tile
 services. Explicit bounds must form a finite, ordered geographic
@@ -1160,13 +1423,14 @@ list of addresses and <code>{"url", "minScale", "maxScale"}</code>;
 or hides it (as <code>layer.expand</code> does a layer's classes: not an
 edit to undo). A project keeps a layer's legends and whether they
 show.</p>
-<div class="sourceCode" id="cb7"><pre class="sourceCode sh"><code class="sourceCode bash"><span id="cb7-1"><a href="#cb7-1" aria-hidden="true" tabindex="-1"></a><span class="ex">rustgis-cli</span> run <span class="at">--cmd</span> <span class="st">&#39;service.add={&quot;url&quot;:&quot;https://wms.geo.admin.ch/&quot;,&quot;layer&quot;:&quot;ch.swisstopo.geologie-swissgeocover2d_lines&quot;}&#39;</span> <span class="at">--cmd</span> <span class="st">&#39;map.tiles={}&#39;</span></span></code></pre></div>
+<div class="sourceCode" id="cb8"><pre class="sourceCode sh"><code class="sourceCode bash"><span id="cb8-1"><a href="#cb8-1" aria-hidden="true" tabindex="-1"></a><span class="ex">rustgis-cli</span> run <span class="at">--cmd</span> <span class="st">&#39;service.add={&quot;url&quot;:&quot;https://wms.geo.admin.ch/&quot;,&quot;layer&quot;:&quot;ch.swisstopo.geologie-swissgeocover2d_lines&quot;}&#39;</span> <span class="at">--cmd</span> <span class="st">&#39;map.tiles={}&#39;</span></span></code></pre></div>
 <h3 id="other-worlds">Other worlds</h3>
-<figure markdown="span">
-  ![Mars on the 3D globe, on the Viking mosaic, with Valles Marineris across the middle](https://assets.rustgis.app/images/mars-globe.webp)
-  <figcaption>Mars on the globe, on the Viking mosaic: Valles Marineris crosses the middle.</figcaption>
+<figure>
+<img src="https://assets.rustgis.app/images/mars-globe.webp"
+alt="Mars on the globe, on the Viking mosaic: Valles Marineris crosses the middle." />
+<figcaption aria-hidden="true">Mars on the globe, on the Viking mosaic:
+Valles Marineris crosses the middle.</figcaption>
 </figure>
-
 <p>A map can be on the Moon, Mars or another body instead of the Earth.
 Pick the body from the planet button at the top of the Layers pane, or
 under <strong>Celestial Bodies</strong> in the Basemap gallery: Earth,
@@ -1187,18 +1451,20 @@ tile layers. The body is saved with the map.</p>
 href="https://www.openplanetary.org/opm">OpenPlanetaryMap</a> and <a
 href="https://astrogeology.usgs.gov/">USGS Astrogeology</a>.
 OpenPlanetaryMap's mosaics sit in storage that browsers can't read from
-another site, and USGS serves its mosaics in lon/lat only, so both are
-read through the opengeos tile service (<code>tiles.geolibre.app</code>,
-shared with GeoLibre), which adds what browsers need, reprojects the
-USGS mosaics and caches the tiles. From scripts:
-<code>map.body={"name": "mars"}</code> (<code>"basemap"</code> picks
-another of its basemaps, or <code>false</code> adds none, still taking
-other bodies' basemaps off) and <code>map.bodies</code>.</p>
-<figure markdown="span">
-  ![The Moon's near side on the LOLA hillshaded albedo basemap, its maria dark among the cratered highlands](https://assets.rustgis.app/images/moon.webp)
-  <figcaption>The Moon's near side on LOLA's hillshaded albedo.</figcaption>
+another site, so they are read through the opengeos tile service
+(<code>tiles.geolibre.app</code>, shared with GeoLibre), which adds what
+browsers need and caches the tiles. USGS serves its mosaics in lon/lat
+only: RustGIS asks its WMS for each tile's area and reprojects the
+picture, as for any WMS layer in another coordinate system. From
+scripts: <code>map.body={"name": "mars"}</code> (<code>"basemap"</code>
+picks another of its basemaps, or <code>false</code> adds none, still
+taking other bodies' basemaps off) and <code>map.bodies</code>.</p>
+<figure>
+<img src="https://assets.rustgis.app/images/moon.webp"
+alt="The Moon&#39;s near side on LOLA&#39;s hillshaded albedo." />
+<figcaption aria-hidden="true">The Moon's near side on LOLA's hillshaded
+albedo.</figcaption>
 </figure>
-
 <h3 id="worldview">Worldview</h3>
 <p>The world outline and the World Atlas sample's countries show China's
 view of disputed borders (this distribution's default) or Natural
@@ -1207,29 +1473,41 @@ Earth's default (de facto) borders. Both are built in. Choose one in
 <code>RUSTGIS_WORLDVIEW</code> to <code>chn</code> (China's view) or
 <code>default</code> (Natural Earth's borders), or pass
 <code>--worldview</code> to <code>rustgis-cli</code>.</p>
+<p>With the built-in borders, the sample's <em>Disputed areas</em> layer
+hatches the largest areas that Natural Earth lists as administered by
+one country and claimed by another: parts of a country, never a whole
+one, of at least 20,000 km² counting touching areas together. These are
+Kashmir (three features: Jammu and Kashmir, Gilgit-Baltistan and Azad
+Kashmir, and Aksai Chin and Shaksam Valley), Western Sahara west of the
+berm, Essequibo, Arunachal Pradesh and Crimea. The hatching takes no
+side and moves no border. Its stripes are the layer's shapes, so measure
+an area from another source. China's view doesn't have the layer.</p>
 <p>Choosing a view shows it at once: there is nothing to download, and
 no cache to keep. Your choice is kept for the next start. An untouched
-sample project switches its countries when the view changes; a project
-with changes or a saved one keeps the layer it has, and RustGIS says
-so.</p>
+sample project switches its countries when the view changes, and drops
+or regains <em>Disputed areas</em> to match; a project with changes or a
+saved one keeps the layer it has, and RustGIS says so.</p>
 <h2 id="projections">Projections</h2>
-<p>The flat map is drawn in Web Mercator by default. <strong>View ›
-Projection</strong> switches it to another projection. The coordinate
-system button in the status bar opens the <strong>Coordinate
-System</strong> dialog, as does <strong>Coordinate System…</strong> on
-the right-click menu of the map's entry at the top of the Layers pane
-(also on the menus of the map's tab and of its entry in the Browser, for
-the map in view). The dialog also takes a projected EPSG code (such as
-<code>3035</code>, <code>32633</code> for UTM zone 33N or
-<code>2056</code> for Switzerland) or an ESRI code, the one
-<code>.prj</code> files and ArcGIS name (such as
-<code>ESRI:102033</code> for South America Albers Equal Area Conic, or
-<code>ESRI:54030</code> for World Robinson). A code whose projection
-method RustGIS can't compute is refused with the reason, rather than
-drawn in another projection. The codes are those of the EPSG registry
-v13.102 and PROJ 9.9.0's ESRI codes, so a system added to EPSG recently
-(such as <code>11476</code>, SIRGAS-Chile 2025 / UTM zone 19S) is there
-too. Projections and datum transformations are computed by <a
+<p>The flat map is drawn in Web Mercator by default; in a new project,
+the first layer added in a projected system of its own draws it in that
+system instead (see <a href="#the-projects-coordinate-system">The
+project's coordinate system</a>). <strong>View › Projection</strong>
+switches it to another projection. The coordinate system button in the
+status bar opens the <strong>Coordinate Systems</strong> window (see <a
+href="#finding-a-coordinate-system">Finding a coordinate system</a>), as
+does <strong>Coordinate System…</strong> on the right-click menu of the
+map's entry at the top of the Layers pane (also on the menus of the
+map's tab and of its entry in the Browser, for the map in view). The
+window also takes a projected EPSG code (such as <code>3035</code>,
+<code>32633</code> for UTM zone 33N or <code>2056</code> for
+Switzerland) or an ESRI code, the one <code>.prj</code> files and ArcGIS
+name (such as <code>ESRI:102033</code> for South America Albers Equal
+Area Conic, or <code>ESRI:54030</code> for World Robinson). A code whose
+projection method RustGIS can't compute is refused with the reason,
+rather than drawn in another projection. The codes are those of the EPSG
+registry v13.102 and PROJ 9.9.0's ESRI codes, so a system added to EPSG
+recently (such as <code>11476</code>, SIRGAS-Chile 2025 / UTM zone 19S)
+is there too. Projections and datum transformations are computed by <a
 href="https://github.com/opengeos/terrio">terrio-crs</a>, as PROJ 9.9.0
 computes them. On the desktop, the command line, Python and the phone
 apps, datum shift grids are read from RustGIS's own grid folder
@@ -1258,6 +1536,10 @@ again.</li>
 <li>Each download is said, with its size, and so is each that fails (not
 tried again until the setting is turned off and on). An answer that
 isn't a grid file is refused.</li>
+<li>While downloads run, the setting shows settled grids out of the
+total and received bytes. The desktop counts bytes as they arrive; the
+browser updates the size when each grid finishes. A final notice counts
+successfully downloaded grids and their total retained size.</li>
 <li>Turned off, grids already downloaded stay in use, and downloads
 already under way finish. On a computer, delete the
 <code>datum-grids</code> folder and start RustGIS again to stop using
@@ -1316,7 +1598,7 @@ Area</td>
 </table>
 <p>The world and polar presets take a central meridian, and the two
 conics also their standard parallels: pick the preset in the
-<strong>Coordinate System</strong> dialog and set <strong>Central
+<strong>Coordinate Systems</strong> window and set <strong>Central
 meridian</strong> (and <strong>First</strong> and <strong>Second
 standard parallel</strong>) beside it. A Pacific-centred Robinson is
 <code>map.projection {"type": "robinson", "lon_0": 150}</code>, and an
@@ -1334,7 +1616,7 @@ standard definitions. A conic's area of use runs 35° beyond its
 parallels and 90° either side of its meridian.</p>
 <p>For Vietnam, <strong>VN-2000 / TM-3</strong> takes a central meridian
 (105°E by default), with province shortcut buttons in the Coordinate
-System dialog. A province alias such as <code>vn2000:hanoi</code> sets
+Systems window. A province alias such as <code>vn2000:hanoi</code> sets
 its meridian; scripts can use
 <code>map.projection={"type":"vn2000tm3","lon_0":105.75}</code>. The UTM
 presets use fixed zones: <code>vn2000Utm48</code>
@@ -1366,22 +1648,21 @@ own projection, open and draw, and World, Sphere and Africa Sinusoidal
 (<code>ESRI:54008</code>, <code>53008</code>, <code>102011</code>) can
 be the map's.</p>
 <h3 id="finding-a-coordinate-system">Finding a coordinate system</h3>
-<p>The coordinate system boxes of the Coordinate System dialog, Project
-Properties, Define Projection, the Shapefile, DXF and CSV imports, the
-measured grid, <strong>Settings › Start-up › Projection</strong> and the
-analysis environment search as you type. A box finds a system by its
-code (<code>3035</code>, <code>EPSG:3035</code>,
-<code>esri:102033</code>), by words of its name (<code>lv95</code>,
-<code>utm 32n wgs</code>), by its projection method
+<p>The coordinate system boxes of Project Properties, Define Projection,
+the Shapefile, DXF and CSV imports, the measured grid, <strong>Settings
+› Start-up › Projection</strong> and the analysis environment search as
+you type. A box finds a system by its code (<code>3035</code>,
+<code>EPSG:3035</code>, <code>esri:102033</code>), by words of its name
+(<code>lv95</code>, <code>utm 32n wgs</code>), by its projection method
 (<code>albers</code>, <code>oblique mercator</code>) or by its area of
 use (<code>switzerland</code>), and lists the matches under the box: the
-systems you used last first (the ten last applied, kept between
-sessions), the map's own projections by name where the box sets the map
-(<code>robinson</code>), then the EPSG and ESRI systems. Among equal
-matches, names whose words begin with the words typed come first
-(<code>lambert 93</code> finds Lambert-93 before ISN93 / Lambert 1993),
-then WGS 84 and ETRS89 systems, and a plain system before its axis-order
-variants.</p>
+favourites first (see below), the ones you used last (the ten last
+applied, kept between sessions), the map's own projections by name where
+the box sets the map (<code>robinson</code>), then the EPSG and ESRI
+systems. Among equal matches, names whose words begin with the words
+typed come first (<code>lambert 93</code> finds Lambert-93 before ISN93
+/ Lambert 1993), then WGS 84 and ETRS89 systems, and a plain system
+before its axis-order variants.</p>
 <p>↑/↓ move through the list, Enter or a click takes a system, and
 Escape closes the list. In a dialog, taking a system fills the box, and
 Apply or OK confirms the dialog; Enter on a code typed in full, such as
@@ -1389,13 +1670,101 @@ Apply or OK confirms the dialog; Enter on a code typed in full, such as
 dialog at once. In the graticule and start-up menus a system taken
 applies at once; in the analysis environment, <strong>Set Coordinate
 System</strong> applies it.</p>
+<p>The globe button beside a box in a dialog, in the analysis
+environment or in the graticule and start-up menus opens the
+<strong>Coordinate Systems</strong> window, titled with what it sets
+(such as <em>Coordinate system of the project</em>). It searches the
+catalog by name, code, method or place, and lists every system when the
+search is empty. The list can be narrowed by type (geographic or
+projected), by registry (EPSG or ESRI) and by whether the system's area
+of use covers the center of the map; that last choice is off when the
+map has no center in longitude and latitude (such as a map of another
+planet). Each time the window opens it lists every system again.
+Choosing a system shows its card: name, code, type, projection method,
+area of use and the rectangle of that area in degrees (the registry's
+rectangle, not the border of a country or region). Under the card, that
+rectangle is drawn on a globe over the countries of the map's worldview
+(its simplified countries, whatever detail the map draws; with only its
+original detail in memory, just the ocean and the rectangle): drag it to
+turn it, hold Ctrl and scroll over it (or pinch) to zoom, and
+<strong>Center on the area</strong> brings it back to the area. The
+rectangle's edges follow meridians and parallels, so a long edge bends
+as it does on the ground, and an area too small to see is marked with a
+ring. <strong>Flat</strong> shows the world as longitude and latitude
+instead, with an area that crosses the 180° meridian drawn as two
+rectangles. <strong>Use</strong> puts the system in the box (it does not
+apply the dialog; press Apply or OK as usual). A box that takes only
+projected systems lists no geographic ones and offers no geographic
+filter, and <strong>Use</strong> is off for a system it can't take. The
+window of a box lists the catalog only; the map's own projections (such
+as Robinson or Equal Earth) are in the window that <strong>Coordinate
+System</strong> opens, below. The window closes with the dialog it
+serves; a menu's box has no dialog, so its window stays until you use it
+or close it. From a menu's box the menu closes and the window's
+<strong>Use</strong> sets the system at once (the measured grid's, or
+the projection the map opens in), as the menu's own <strong>Use</strong>
+does, and the window then closes; if the system is refused, a message
+says why and the window stays open to choose another.</p>
+<p><strong>View</strong> lays the systems out as one list
+(<strong>List</strong>), or in groups to browse: <strong>By
+type</strong> puts geographic systems in one group and projected ones in
+a group for each projection method, and <strong>By place</strong> puts
+each system under the places its area of use names (an area that names
+several places puts the system under each of them; a system with no
+place to name, such as a band of longitude, is under <strong>Other
+areas</strong>, last). A place that is named only inside a list of
+places may not have a group of its own, so a system whose area names it
+can be missing from the groups, or under <strong>Other areas</strong>,
+though it is always in the list and in the search. A header opens and
+closes its group and says how many systems it holds. The search and the
+filters narrow the groups as they narrow the list, and while text is in
+the search box every group is open. A star works in a group as it does
+in the list. Each time the window opens it starts on the list.</p>
+<p>A star beside each system, and the <strong>Add to Favourites</strong>
+button on its card, keep it as a favourite between sessions. Favourites
+come first in the window's list, then the systems used lately, and in
+every coordinate system box's list under <strong>Favourites</strong>;
+<strong>Favourites only</strong> narrows the window's list to them. A
+star doesn't move its row until the next search or filter, so the row
+doesn't move from under the pointer (with <strong>Favourites
+only</strong> on, taking a star off drops the row). <strong>Clear
+recent</strong> forgets the recently used systems in every box
+(favourites stay).</p>
 <p>Enter in an empty box leaves it empty (no system, or the map's own
-for the measured grid) unless ↑ or ↓ chose a row. A box for the map, the
-measured grid or the analysis environment lists projected systems only.
-Text the list doesn't hold, such as WKT or a PROJ string, is used as
-typed. A system is remembered once it is applied or its import starts;
-<strong>Clear</strong> beside <strong>Recently used</strong> in the
-Coordinate System dialog forgets them all.</p>
+for the measured grid) unless ↑ or ↓ chose a row. The start-up
+projection's box, the measured grid's and the analysis environment's
+list projected systems only. Text the list doesn't hold, such as WKT or
+a PROJ string, is used as typed. A system is remembered once it is
+applied or its import starts; <strong>Clear recent</strong> in the
+Coordinate Systems window forgets them all.</p>
+<p>The <strong>Coordinate Systems</strong> window that
+<strong>Coordinate System</strong> opens (it replaces the old dialog)
+sets the map's own system. It opens on the system the map is drawn in,
+marked <strong>In use</strong> on its card, and lists projected systems
+only; a few of them (the ESRI two-point oblique Mercators, for one) are
+ones a map can't be drawn in, and stay listed so they can be found, with
+<strong>Apply</strong> off and the reason on hover. Above the list,
+<strong>Map projections</strong> has Web Mercator, the globe and the
+presets (Robinson, Equal Earth, VN-2000…) whose name has the words
+typed; they are hidden while the registry or <strong>Favourites
+only</strong> is narrowed, or the center filter is on, since none is an
+EPSG or ESRI system (a definition typed is still offered). A preset
+shows its parameters (central meridian, a conic's standard parallels,
+VN-2000's provinces) in place of a card. A definition typed
+(<code>albers +lat_1=30 +lat_2=40</code>, or a province such as
+<code>vn2000:hanoi</code>) that a map can be drawn in is offered as
+<strong>Use as typed</strong>, and one it can't be drawn in says why
+under the search box. <strong>Use the project's</strong> and <strong>Use
+the first layer's</strong> pick those systems, and are off, with the
+reason on hover, where there is none or the map can't be drawn in it.
+<strong>Apply</strong> draws the map in the system chosen and zooms to
+the full extent; it is off for the system in use and, with the reason on
+hover, for one a map can't be drawn in. <strong>Cancel</strong> closes
+the window. Enter in the search box applies a code typed in full
+(<code>3035</code>, <code>EPSG:3035</code>) or a definition, as long as
+the card still shows it (after another system is picked, Enter does
+nothing and <strong>Apply</strong> draws the card's); words only
+search.</p>
 <h3 id="the-projects-coordinate-system">The project's coordinate
 system</h3>
 <p>A project can have a coordinate system of its own, set in
@@ -1423,33 +1792,52 @@ say so (<code>crs: "EPSG:4326"</code> still makes it in degrees). An
 export of a layer with no system of its own (one drawn in
 longitude/latitude, say) is written in the project's system where the
 format can hold one (GeoPackage, Shapefile, FlatGeobuf, GeoParquet), and
-says so. A geocentric project system holds no map coordinates, so
-outputs and exports stay in longitude/latitude in it.</p>
+says so. Where that system also names what heights are in
+(<code>EPSG:7415</code>, RD New with NAP heights) and the layer's aren't
+known to be in it, only the horizontal part (<code>EPSG:28992</code>)
+comes from the project. The <a href="data-formats.html">export</a> can
+still record the layer's own named vertical system. Ask for
+<code>EPSG:7415</code> to write that system even when the heights don't
+match. A geocentric project system holds no map coordinates, so outputs
+and exports stay in longitude/latitude in it.</p>
 <p><strong>While it has none, take it from the first layer
-added</strong> gives the project the system of the next layer added from
-data (<strong>Home › Add</strong>: a file, a URL, a service, a database;
-or a map imported, an offline map opened, layers pasted) that says what
-system it is in (a raster's, or a file's such as a GeoPackage's or a
-Shapefile's <code>.prj</code>), and says so; Undo takes it back with the
-layer. A tool's output gives none. A layer that names no system, taken
-for longitude/latitude, gives none, nor does a raster read as WGS 84
-because its coordinates look like degrees; one that names WGS 84 or
-another system in degrees gives that, and new maps then stay in Web
-Mercator. A raster read in place gives its system once its pixels have
-arrived, at the next change to the project. The setting and the option
-are saved with the project; an older RustGIS refuses a project that has
-them (it needs <code>project-crs</code>) rather than saving it again
-without them.</p>
-<p>In the <strong>Coordinate System</strong> dialog, <strong>Use the
+added</strong>, on in a new project (<strong>New Project</strong>, the
+command line, Python, the browser and the phone start with it; the
+sample World Atlas and projects saved without it don't), gives the
+project the system of the next layer added from data (<strong>Home ›
+Add</strong>: a file, a URL, a service, a database; or a map imported,
+an offline map opened, layers pasted) that says what system it is in (a
+raster's, or a file's such as a GeoPackage's or a Shapefile's
+<code>.prj</code>), and says so; Undo takes it back with the layer. A
+tool's output gives none. A feature layer in WGS 84 gives none, whether
+its file names it or names no system and it is taken for
+longitude/latitude, so a later layer in a projected system gives its
+own; nor does a raster in WGS 84, whether it names it or is read so
+because its coordinates look like degrees. A raster that names another
+system in degrees gives that, and maps then stay in Web Mercator. The
+map the layer went into is drawn in the system too, when it was empty
+and still in Web Mercator (the map of a new project), so a layer in a
+projected system is drawn as it is stored, without a Web Mercator copy
+of it; a map whose projection was changed keeps it, as does one that
+already held a layer in longitude/latitude. A large GeoTIFF file the app
+draws while its overview loads gives the system its header names as it
+is added; another raster read in place gives its system once its pixels
+have arrived, at the next change to the project. The setting and the
+option are saved with the project; an older RustGIS refuses a project
+that has a system (it needs <code>project-crs</code>) rather than saving
+it again without it. A project still waiting for its first layer doesn't
+need it.</p>
+<p>In the <strong>Coordinate Systems</strong> window, <strong>Use the
 project's</strong> and <strong>Use the first layer's</strong> pick the
 project's system or that of the map's first layer with one, and Apply
 draws the map in it.</p>
 <h2 id="globe">Globe</h2>
-<figure markdown="span">
-  ![The World Atlas on the 3D globe, with the View tab open](https://assets.rustgis.app/images/globe.webp)
-  <figcaption>The World Atlas on the 3D globe.</figcaption>
+<figure>
+<img src="https://assets.rustgis.app/images/globe.webp"
+alt="The World Atlas on the 3D globe." />
+<figcaption aria-hidden="true">The World Atlas on the 3D
+globe.</figcaption>
 </figure>
-
 <p><strong>View › Globe</strong> shows the map as a 3D globe seen from
 space instead of the flat Web Mercator map, and back again. Drag to spin
 the globe, right-drag or Ctrl+drag to turn and tilt it (as on the flat
@@ -1471,11 +1859,12 @@ maps and layout map frames print the globe in a light space instead,
 without stars, so a globe inset suits a light page (on the Midnight
 basemap the space stays dark).</p>
 <h2 id="view-effects">View effects</h2>
-<figure markdown="span">
-  ![Dark mode over Europe on the Midnight basemap, with the View tab open](https://assets.rustgis.app/images/dark.webp)
-  <figcaption>Dark mode on the Midnight basemap.</figcaption>
+<figure>
+<img src="https://assets.rustgis.app/images/dark.webp"
+alt="Dark mode on the Midnight basemap." />
+<figcaption aria-hidden="true">Dark mode on the Midnight
+basemap.</figcaption>
 </figure>
-
 <p>The View tab adds effects drawn over the map:
 <strong>Illumination</strong> (day and night shading for a time, with
 twilight), <strong>Weather</strong> (haze, fog, rain, snow),
@@ -1568,24 +1957,36 @@ Display › Dark Mode</strong> switches it by hand.</p>
 supported parts of the flat map on the GPU for smoother navigation on
 large datasets. Unsupported geometry and layer effects fall back to the
 CPU. Raster tiles and opaque vector tile styles can be drawn directly on
-the GPU on a north-up Web Mercator map; translucent or blended tiles use
-cached pictures during navigation.</p>
+the GPU on a north-up Web Mercator map; translucent tiles use cached
+pictures during navigation.</p>
 <p>GPU Rendering is off by default and remembered across sessions
 (<code>ui.map.gpu</code> is the command; <code>RUSTGIS_GPU=1</code>
 forces it on for development). The globe, view effects and colour-vision
-simulation stay on the CPU, and exports are unaffected. A rotated or
-tilted map uses the GPU only when every visible layer can be drawn
-there: tiles, rasters, terrain, transparency, masking, swipe, blending,
-aggregation, graphics, stacked strokes, fills or labels with icons keep
-it on the CPU. Extrusions use the GPU only on a tilted map. In the
-desktop app, if the graphics card runs out of memory (a card with 2 GB
-at a large window size, with other programs using it too), the map
-switches to the CPU, with a notice, instead of the app closing; clicking
-<strong>CPU</strong> in the status bar tries the GPU again, as does the
-next start (the setting stays on); errors that follow from running out
-in the same moment aren't said on their own. Any other error the
-graphics card reports is said once, as the map (or, with the map on the
-CPU, the window) may then be drawn wrongly; so is running out of memory
-with the map already on the CPU.</p>
+simulation stay on the CPU, as does a map showing a layer or tile layer
+with a blend mode other than Normal, and exports are unaffected. A layer
+with a feature blend is drawn on the CPU, as a picture among what the
+GPU draws. A rotated or tilted map uses the GPU only when every visible
+layer can be drawn there: tiles, rasters, terrain, transparency,
+masking, swipe, blending, aggregation, graphics, stacked strokes, fills
+or labels with icons keep it on the CPU. Extrusions use the GPU only on
+a tilted map. In the desktop app, if the graphics card runs out of
+memory (a card with 2 GB at a large window size, with other programs
+using it too), the map switches to the CPU, with a notice, instead of
+the app closing; clicking <strong>CPU</strong> in the status bar tries
+the GPU again, as does the next start (the setting stays on); errors
+that follow from running out in the same moment aren't said on their
+own. Any other error the graphics card reports is said once, as the map
+(or, with the map on the CPU, the window) may then be drawn wrongly; so
+is running out of memory with the map already on the CPU.</p>
+<p>A tilted map's 3D layers use the graphics card in the desktop and
+phone apps whether GPU Rendering is on or off, so that a tilted city of
+extruded buildings moves smoothly. To keep them off the graphics card,
+turn GPU Rendering on and then off again: off by your choice, it keeps
+them on the CPU, and that is remembered too. Running out of memory while
+sending them to the card also leaves them on the CPU, with a notice,
+until GPU Rendering is next turned on (if it is already on, turn it off
+and on again); on the phone, which has no such switch, until the app is
+restarted.</p>
+<footer>RustGIS user guide, built from <code>docs/user-guide</code> for offline reading. Pictures load from the website, so without a connection they show their captions. The newest version is on the site. <a href="index.html">All chapters</a>.</footer>
 </body>
 </html>

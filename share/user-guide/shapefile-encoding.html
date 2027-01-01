@@ -30,9 +30,6 @@
   <link rel="stylesheet" href="style.css" />
 </head>
 <body>
-<header id="title-block-header">
-<h1 class="title">Shapefile DBF language drivers</h1>
-</header>
 <nav id="TOC" role="doc-toc">
 <h2 id="toc-title">Contents</h2>
 <ul>
@@ -52,12 +49,13 @@ coverage</a></li>
 </nav>
 <h1 id="shapefile-dbf-language-drivers">Shapefile DBF language
 drivers</h1>
-<p>A valid <code>.cpg</code> takes precedence over the language driver
-ID (LDID, byte 29 of the <code>.dbf</code> header). Without a usable
-<code>.cpg</code>, the following inventory describes RustGIS's LDID
-decoding. All numbers in the marker column are hexadecimal. These are
-language-driver identifiers, not the numeric code-page labels accepted
-in a <code>.cpg</code>.</p>
+<p>An explicit <code>encoding</code> in Add Data takes precedence over
+both declarations. Otherwise, a valid <code>.cpg</code> takes precedence
+over the language driver ID (LDID, byte 29 of the <code>.dbf</code>
+header). Without a usable <code>.cpg</code>, the following inventory
+describes RustGIS's LDID decoding. All numbers in the marker column are
+hexadecimal. These are language-driver identifiers, not the numeric
+code-page labels accepted in a <code>.cpg</code>.</p>
 <h2 id="decoded-markers">Decoded markers</h2>
 <table>
 <thead>
@@ -230,11 +228,10 @@ their fields, and another counts such field names. A file whose text is
 all valid UTF-8 gives neither.</p>
 <p>Text read in a code page that is decoded here (932 Shift_JIS, 936
 GBK, 949 EUC-KR, 950 Big5, the Windows pages and the rest) is counted
-the same way when its bytes aren't valid in that page: the notices say
-how many values and field names, in which fields, and that the
-<code>.cpg</code> or the <code>.dbf</code>'s language driver declares
-it. The DOS pages (437, 850, 852, 861, 865) give every byte a character,
-so nothing in them is replaced.</p>
+the same way when its bytes aren't valid in that page: the notices name
+the encoding, the affected fields and the count of changed values and
+field names. The DOS pages (437, 850, 852, 861, 865) give every byte a
+character, so nothing in them is replaced.</p>
 <p>The existing transitive <code>yore</code> 1.4.0 package has CP737,
 CP857, CP860 and CP863 decoders, but RustGIS's current
 <code>dbase</code> adapter does not expose them. Making these available
@@ -275,5 +272,6 @@ that isn't valid UTF-8, and malformed multibyte text (counted and said,
 in names and values, with the declared code page named) without
 discarding records. Test files are generated locally; the tests do not
 download data or call external converters.</p>
+<footer>RustGIS user guide, built from <code>docs/user-guide</code> for offline reading. Pictures load from the website, so without a connection they show their captions. The newest version is on the site. <a href="index.html">All chapters</a>.</footer>
 </body>
 </html>

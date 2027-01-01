@@ -95,9 +95,6 @@
   <link rel="stylesheet" href="style.css" />
 </head>
 <body>
-<header id="title-block-header">
-<h1 class="title">Supported Data Formats</h1>
-</header>
 <nav id="TOC" role="doc-toc">
 <h2 id="toc-title">Contents</h2>
 <ul>
@@ -105,7 +102,12 @@
 id="toc-supported-data-formats">Supported Data Formats</a>
 <ul>
 <li><a href="#vector-and-tabular-files"
-id="toc-vector-and-tabular-files">Vector and tabular files</a></li>
+id="toc-vector-and-tabular-files">Vector and tabular files</a>
+<ul>
+<li><a href="#features-that-mix-geometry-types"
+id="toc-features-that-mix-geometry-types">Features that mix geometry
+types</a></li>
+</ul></li>
 <li><a href="#formats-read-through-gdal"
 id="toc-formats-read-through-gdal">Formats read through GDAL</a></li>
 <li><a href="#files-on-the-web" id="toc-files-on-the-web">Files on the
@@ -184,12 +186,17 @@ put somewhere else: an export names its feature.</p>
 <td>GeoJSON</td>
 <td><code>.geojson</code>, <code>.json</code></td>
 <td>Home › Add › Add Data, or drop the file</td>
-<td>Features with typed attributes; a single-member
-<code>GeometryCollection</code> is unwrapped (including nested
-single-member collections). Empty or multi-member collections are
-unsupported: the whole feature, including its attributes, is skipped and
-counted in an unreadable-geometry notice. A FeatureCollection's legacy
-<code>crs</code> member
+<td>Features with typed attributes, their fields in the order the
+features first name them. A single-member
+<code>GeometryCollection</code> is unwrapped, including nested
+single-member collections. When Add Data reads a file whole, it combines
+readable members of the same geometry type and gives a mixed collection
+a layer for each type. Empty or unreadable collections are skipped with
+an unreadable-geometry notice. A multi-member collection read in place
+(also by <strong>Load All Features</strong>), from a ZIP, or by a tool
+is skipped with a notice (see <a
+href="#features-that-mix-geometry-types">Features that mix geometry
+types</a>). A FeatureCollection's legacy <code>crs</code> member
 (<code>{"type": "name", "properties": {"name": "urn:ogc:def:crs:EPSG::28992"}}</code>)
 is honoured for EPSG codes (<code>EPSG:28992</code>,
 <code>urn:ogc:def:crs:EPSG::28992</code>,
@@ -220,14 +227,17 @@ FeatureCollections larger than 32 MiB use an in-place reader (which
 honours <code>crs</code> too, reading the file once more to check the
 features convert); layers with more than 100,000 features stream a view
 at a time. Other GeoJSON files load whole: a FeatureCollection up to 32
-MiB, or any with <code>"stream": false</code>, up to the size read into
-memory (256 MiB in the web app; on the desktop about 512 MiB for every
-16 GiB of memory, up to 4 GiB: <code>fileBytes</code> in <a
-href="analysis.html">Environments</a>); another GeoJSON document larger
-than 32 MiB up to 256 MiB, as it is read as it is added. A GeoJSON read
-whole whose attribute table (a cell for every field in every feature)
-would take more than 8 times that size is refused, saying the table's
-size: many features with properties spread over many fields.</td>
+MiB, or any with <code>"stream": false</code>. One past the size read
+into memory as text (256 MiB in the web app; on the desktop about 512
+MiB for every 16 GiB of memory, up to 4 GiB: <code>fileBytes</code> in
+<a href="analysis.html">Environments</a>) is read on the desktop from its
+file a feature at a time, as far as the whole-read budget allows, with
+the same rows and notices. Another GeoJSON document larger than 32 MiB
+is read up to 256 MiB, as it is read as it is added; save it as a
+FeatureCollection to open it whatever its size. A GeoJSON read whole
+whose attribute table (a cell for every field in every feature) would
+take more than 8 times that size is refused, saying the table's size:
+many features with properties spread over many fields.</td>
 </tr>
 <tr>
 <td>Delimited text</td>
@@ -243,25 +253,26 @@ longitude/latitude, in English or another language such as
 <code>經度</code>/<code>緯度</code>, GTFS
 <code>stop_lon</code>/<code>stop_lat</code> or easting/northing, or
 chosen with <code>"x"</code> and <code>"y"</code>), or any geometry from
-a WKT/EWKT column (named like <code>wkt</code> or <code>geometry</code>,
-or <code>"wkt"</code>). When an inferred pair exceeds degree ranges, a
-recognised longitude/latitude pair is preferred only if its in-range,
-non-0,0 points cover at least as many rows as the first pair can place,
-unless a projected <code>"crs"</code> is given (see <a
-href="data.html">Delimited Text</a> for aliases and sampling). Coordinates
-in another system are converted from <code>"crs"</code>
-(<code>EPSG:2263</code>, or WKT) or an EWKT <code>SRID=</code>; rows
-still read outside longitude/latitude are counted in a notice. Points
-placed at exactly 0,0 are kept and counted in a notice, as they may
-represent missing coordinates. Uncompressed text is UTF-8, or UTF-16
-with its byte-order mark; other uncompressed files are read as
-Windows-1252 (Latin-1, as many public sources still publish CSV), with a
-notice saying so. Gzip input is UTF-8 only, streamed within the size
-read into memory of expanded text (256 MiB in the web app); decompress
-other encodings and add as <code>.txt</code>. Retained CSV rows and
-cells have a separate estimated memory budget (256 MiB in the browser; a
-quarter of physical memory between 256 MiB and 4 GiB on desktop). A file
-without coordinates opens as a standalone table.</td>
+a WKT/EWKT column (named like <code>wkt</code>, <code>geometry</code> or
+QGIS's <code>wkt_geom</code>, or <code>"wkt"</code>). When an inferred
+pair exceeds degree ranges, a recognised longitude/latitude pair is
+preferred only if its in-range, non-0,0 points cover at least as many
+rows as the first pair can place, unless a projected <code>"crs"</code>
+is given (see <a href="data.html">Delimited Text</a> for aliases and
+sampling). Coordinates in another system are converted from
+<code>"crs"</code> (<code>EPSG:2263</code>, or WKT) or an EWKT
+<code>SRID=</code>; rows still read outside longitude/latitude are
+counted in a notice. Points placed at exactly 0,0 are kept and counted
+in a notice, as they may represent missing coordinates. Uncompressed
+text is UTF-8, or UTF-16 with its byte-order mark; other uncompressed
+files are read as Windows-1252 (Latin-1, as many public sources still
+publish CSV), with a notice saying so. Gzip input is UTF-8 only,
+streamed within the size read into memory of expanded text (256 MiB in
+the web app); decompress other encodings and add as <code>.txt</code>.
+Retained CSV rows and cells have a separate estimated memory budget (256
+MiB in the browser; a quarter of physical memory between 256 MiB and 4
+GiB on desktop). A file without coordinates opens as a standalone
+table.</td>
 </tr>
 <tr>
 <td>Shapefile</td>
@@ -270,7 +281,10 @@ zipped (<code>.zip</code>)</td>
 <td>Add Data or drop the file; in the web app, pick or drop the
 <code>.shp</code> and <code>.dbf</code> together, with the
 <code>.shx</code> and <code>.prj</code> if there are (they open as one
-layer), or the zip</td>
+layer; spatial indexes and metadata picked with them, <code>.sbn</code>,
+<code>.sbx</code>, <code>.qix</code>, <code>.qpj</code>,
+<code>.qmd</code>, <code>.shp.xml</code>, <code>.shp.iso.xml</code> and
+<code>.shp.ea.iso.xml</code>, aren't read), or the zip</td>
 <td>A zip may hold several Shapefiles, in folders, and other vector
 files (GeoJSON, CSV, GeoParquet, FlatGeobuf); each becomes a layer or
 standalone table, at most 32 layers and tables together for the whole
@@ -283,29 +297,54 @@ skipped and named in the archive's notice. Delimited <code>.txt</code>
 members (including GTFS tables) are read; unrecognised text members and
 single-column <code>README.txt</code> documentation are skipped with a
 notice and macOS <code>__MACOSX</code> entries are passed over, and a
-member that can't be read is skipped and named in a notice.
-<code>"x"</code>, <code>"y"</code> and <code>"wkt"</code> given to Add
-Data apply to a zip's delimited members and to the first sheet of its
-workbooks, as to the file by itself, and <code>"delimiter"</code> to its
-delimited members only, so a zip of several tables with the same columns
-gives points together. A member that lacks a column given is read
-without them; one notice says how many members took the columns and
-names those that didn't, with the column each lacks. Other members
-ignore all of them. Converted to longitude/latitude from the coordinate
-system in its <code>.prj</code> (EPSG, Esri or OGC WKT, or WKT2 as PROJ
-and QGIS write it; Web Mercator, UTM, State Plane and other common
-projections); without a <code>.prj</code> it must be in
-longitude/latitude. On the desktop, one with more than 100,000 shapes
-(counted from its <code>.shx</code>) is read in place, a view at a time.
-A shape with a coordinate that isn't a number (NaN, infinity) keeps its
-attributes without geometry when the whole layer is read, in place too,
-and is counted in a notice; a view of an area, which holds no feature
-without geometry, leaves it out. Numeric (<code>N</code>) and floating
-point (<code>F</code>) fields are read at full double precision; on
-whole-file reads, <code>nan</code> or <code>inf</code> becomes empty and
-is counted in a notice. Date (<code>D</code>) fields are read as dates;
-a blank or zero date is empty, and one that isn't a date
-(<code>20260230</code>) is empty and counted in a notice.</td>
+member that can't be read is skipped and named in a notice. GeoTIFF
+members (<code>.tif</code>, <code>.tiff</code>) aren't layers: without
+<code>"layer"</code> they are named in a notice (and in the error when
+nothing else in the zip can be read); <code>"layer"</code> ending in
+<code>.tif</code> or <code>.tiff</code> (a member's path, or its file
+name when only one member has it) adds that member as a raster layer,
+with its <code>.aux.xml</code>, and its world file with the
+<code>.prj</code> beside it, in the zip applied as ones beside a file
+are (for this session only, said); a <code>.ovr</code> in the zip is
+named as not read. The archive is read whole, and the member inflated
+within the memory zip members are read in. From a web address whose
+server answers byte ranges, only the members a <code>"layer"</code>
+comes from are fetched (with their sidecars), as a zip of their own,
+from a ZIP64 archive too. In other cases the zip is downloaded whole,
+among them a server without ranges, <code>"whole": true</code>, a ZIP64
+archive whose ZIP64 end record is damaged (a ZIP64 archive read whole is
+refused), a file that changed between answers, more than 64 members for
+one layer, and a layer that a file of several layers, a city model or a
+nested zip in the archive could give. <code>"x"</code>, <code>"y"</code>
+and <code>"wkt"</code> given to Add Data apply to a zip's delimited
+members and to the first sheet of its workbooks, as to the file by
+itself, and <code>"delimiter"</code> to its delimited members only, so a
+zip of several tables with the same columns gives points together. A
+member that lacks a column given is read without them; one notice says
+how many members took the columns and names those that didn't, with the
+column each lacks. Other members ignore all of them. Converted to
+longitude/latitude from the coordinate system in its <code>.prj</code>
+(EPSG, Esri or OGC WKT, or WKT2 as PROJ and QGIS write it; Web Mercator,
+UTM, State Plane and other common projections); without a
+<code>.prj</code> it must be in longitude/latitude. On the desktop, one
+with more than 100,000 shapes (counted from its <code>.shx</code>), or
+whose <code>.shp</code> or <code>.dbf</code> is past 256 MiB, is read in
+place, a view at a time; copied into the project
+(<code>"stream": false</code>), one past the size read into memory whole
+(<code>fileBytes</code> in <a href="analysis.html">Environments</a>) is
+read from its file within the whole-read budget. A shape with a
+coordinate that isn't a number (NaN, infinity) keeps its attributes
+without geometry when the whole layer is read, in place too, and is
+counted in a notice; a view of an area, which holds no feature without
+geometry, leaves it out. Numeric (<code>N</code>) and floating point
+(<code>F</code>) fields are read at full double precision; on whole-file
+reads, <code>nan</code> or <code>inf</code> becomes empty and is counted
+in a notice. Text in such a field that isn't a number
+(<code>12,50</code>) is empty and counted in a notice, read whole or in
+place; a blank field, or one filled with asterisks, is empty without
+one. Date (<code>D</code>) fields are read as dates; a blank or zero
+date is empty, and one that isn't a date (<code>20260230</code>) is
+empty and counted in a notice.</td>
 </tr>
 <tr>
 <td>dBASE table</td>
@@ -327,28 +366,41 @@ budget.</td>
 <td>A layer for each kind of geometry (points, lines, polygons), with
 each placemark's name, description, folder path and extended data (a key
 named like the <code>name</code>, <code>description</code>,
-<code>folder</code> or <code>style</code> column, ignoring case, gets a
-column of its own, such as <code>NAME_1</code>, unless it only repeats
-that column). For descriptions, only the exact <code>description</code>
-key is treated as a repeated copy; case variants keep a separate column
-and report the rename. Description text, including surrounding
-whitespace, is kept as written; an empty description is empty text and
-an absent one is null. Styles are kept: the layer is drawn by unique
-values of its <code>style</code> field, with each KML style's line and
-fill colours, widths and icon colours (up to 64 styles).
-Multi-geometries and <code>gx:Track</code>s are read. Ground overlays
-(pictures on a <code>LatLonBox</code>, turned by its
+<code>folder</code>, <code>style</code> or source <code>id</code>
+column, ignoring case, gets a column of its own, such as
+<code>NAME_1</code>, unless it only repeats that column). A placemark's
+XML <code>id</code>, when present, is kept in a text <code>id</code>
+column; a distinct extended-data <code>id</code> is renamed with a
+notice. Fields declared in a Schema, or named by a <code>Data</code>
+element without a <code>value</code>, are kept even when every value is
+null; such a <code>Data</code> element reads as null. Extended-data
+values explicitly typed as XML Schema strings keep their exact text,
+including surrounding spaces. For descriptions, only the exact
+<code>description</code> key is treated as a repeated copy; case
+variants keep a separate column and report the rename. Description text,
+including surrounding whitespace, is kept as written; an empty
+description is empty text and an absent one is null. Styles are kept:
+the layer is drawn by unique values of its <code>style</code> field,
+with each KML style's line and fill colours, widths and icon colours (up
+to 64 styles). Multi-geometries and <code>gx:Track</code>s are read.
+Ground overlays (pictures on a <code>LatLonBox</code>, turned by its
 <code>rotation</code>) are raster layers kept in the project: the
 picture inside a KMZ, or a file beside a KML (not a web address, nor
-outside its folder); a <code>gx:LatLonQuad</code> isn't drawn.</td>
+outside its folder); a <code>gx:LatLonQuad</code> isn't drawn. On the
+desktop, a file past 256 MiB is read from the file a placemark at a
+time, off the UI thread with progress and Cancel, as far as the
+whole-read budget allows, with the same layers, styles and notices;
+listing its layers is refused past that size, and the web app takes
+uploads up to 256 MiB.</td>
 </tr>
 <tr>
 <td>GPX</td>
 <td><code>.gpx</code></td>
 <td>Add Data, drop the file, or upload it in the web app</td>
 <td>Waypoints, routes, tracks (one line per track, its segments as
-parts) and track points (with elevation and time) as separate
-layers.</td>
+parts) and track points (with elevation and time) as separate layers.
+Elevations are also the heights of the points and of the vertices of
+routes and tracks.</td>
 </tr>
 <tr>
 <td>Spreadsheets</td>
@@ -380,16 +432,40 @@ those dimensions.</td>
 <td>Add Data, drop the file, upload, or From URL…</td>
 <td>RSS 2.0, RSS 1.0 and Atom feeds with GeoRSS Simple, GeoRSS GML or
 W3C Basic Geo places: points, lines and polygons layers with each item's
-title, link, description, date, id and category.</td>
+title, link, description, date, id and category. An item's other
+elements, such as an elevation (<code>georss:elev</code>), an author or
+an enclosure, aren't read, and a notice counts them (<a
+href="loss-codes.html#dropped.element"><code>dropped.element</code></a>).
+So is a second place of another kind on one item, such as a polygon
+beside the point that is read, or of the same kind somewhere else
+(<code>second point</code>). So is what the element that is read holds
+beside its place: an altitude in a <code>geo:Point</code>
+(<code>alt inside Point</code>), another geometry or sibling element in
+a <code>georss:where</code>, stray text in either, or a child element
+inside a simple place. A W3C point at the place that is read isn't a
+second one; one somewhere else is. Each field takes the first element
+that has a value, and a plain element before a Media RSS
+(<code>media:</code>) one; the notice also counts another value of the
+same field (a <code>content</code> beside a <code>summary</code>, a
+further <code>link</code> such as an enclosure), a category's
+<code>label</code> that differs from the category and its
+<code>scheme</code> or <code>domain</code>, a link's <code>title</code>
+when neither the item's title nor the link says it, an iTunes category's
+<code>text</code>, and addresses inside an element whose text is read,
+such as the links in an XHTML <code>summary</code>, which are not
+kept.</td>
 </tr>
 <tr>
 <td>LandXML</td>
 <td><code>.landxml</code>, or <code>.xml</code></td>
 <td>Add Data, drop the file, or upload</td>
-<td>Coordinate geometry points, parcels (polygons), alignments (lines;
-curves as chords) and TIN surfaces (a triangle per face, with its mean
+<td>Coordinate geometry points, parcels (polygons), alignments (lines),
+with curves as chords and irregular lines through the readable points of
+their list (omitting unreadable points or incomplete lists with a
+notice), and TIN surfaces (a triangle per face, with its mean
 elevation), converted from the file's <code>epsgCode</code> or
-<code>"crs"</code>.</td>
+<code>"crs"</code>. These layers keep the supplied elevations at their
+vertices.</td>
 </tr>
 <tr>
 <td>Encoded polylines</td>
@@ -413,18 +489,37 @@ said; a segment given by a centre point (<code>ArcByCenterPoint</code>,
 <code>CircleByCenterPoint</code>) has its centre read as a vertex
 instead, so the line doesn't follow the curve there, also said (a curve
 with only such a segment has too few positions for a line, and is kept
-without geometry, said as not read).</td>
+without geometry, said as not read). When the standard search finds no
+features, a loose GML file can be read through its root-level
+application elements ending in <code>Member</code> or
+<code>Members</code> if at least one feature property directly holds a
+GML shape, with whole-file import reporting omitted elements and stray
+text. A root property directly holding a GML shape causes the fallback
+to refuse the file, and GML inside a ZIP uses the standard search only.
+In a file with standard members, the application features aren't read,
+and a notice counts those this search could have read.</td>
 </tr>
 <tr>
 <td>MapInfo Interchange</td>
 <td><code>.mif</code> with its <code>.mid</code> (or both zipped)</td>
 <td>Add Data, drop the file, or upload the zip</td>
 <td>Points, lines, polylines, regions (holes found by nesting),
-rectangles and ellipses; text and arcs are rows without geometry.
-Converted from the <code>CoordSys</code>: longitude/latitude, Transverse
-Mercator, Lambert Conformal Conic, Albers or Mercator. A loose
-<code>.mif</code> upload has no <code>.mid</code> attributes; zip both
-files to keep them in the web app.</td>
+rectangles, ellipses, arcs (as lines) and collections (the parts of the
+first part's kind, with a notice when there are others); text, and an
+arc whose two angles are equal, are rows without geometry. A
+<code>Transform</code> clause is applied. Converted from the
+<code>CoordSys</code>: longitude/latitude, Transverse Mercator, Lambert
+Conformal Conic, Albers or Mercator, on WGS 84, NAD83, NAD27, GDA94 or
+GRS 80, and Web Mercator (longitude/latitude on NAD83, GDA94 or GRS 80,
+within a metre or two of WGS 84's, is taken as WGS 84's, as a WKT
+definition's is); another datum, or an <code>Affine</code> clause,
+leaves the coordinates as they are, with a notice. Text is UTF-8, or in
+the character set the <code>Charset</code> line names (Windows, ISO 8859
+and common DOS ones). Date, DateTime and Logical columns are read as
+dates, date-times and yes/no values, and one that isn't is empty and
+counted in a notice. A loose <code>.mif</code> upload has no
+<code>.mid</code> attributes; zip both files to keep them in the web
+app.</td>
 </tr>
 <tr>
 <td>OpenStreetMap PBF</td>
@@ -459,12 +554,14 @@ address (<code>…/FeatureServer/0/query?…&amp;f=pbf</code>)</td>
 GeoJSON, with the fields' aliases as their display names (dates as
 milliseconds since 1970, date-only and time values as text), points,
 lines or polygons held in the answer's coordinate system when RustGIS
-reads it. Z and M values, geometry, blob and raster fields are left out,
-with a notice. A page that stopped at the service's record limit keeps
-its features, with a notice that the rest aren't in it. A query the
-service refuses (an empty answer), a count, ids or an extent, curves,
-multipatches and envelopes give an error. Told from OpenStreetMap data
-by its content.</td>
+reads it, with the heights and measures (Z and M) the answer has, which
+a service gives only when asked (<code>returnZ=true</code>,
+<code>returnM=true</code>). Geometry, blob and raster fields are left
+out, with a notice. A page that stopped at the service's record limit
+keeps its features, with a notice that the rest aren't in it. A query
+the service refuses (an empty answer), a count, ids or an extent,
+curves, multipatches and envelopes give an error. Told from
+OpenStreetMap data by its content.</td>
 </tr>
 <tr>
 <td>TopoJSON</td>
@@ -473,56 +570,63 @@ by its content.</td>
 <td>Shared arcs (quantized or not) are rebuilt into geometries. A
 <code>.topojson</code> adds a layer per object, up to 64; a topology
 named <code>.json</code> adds its first object and names the others in a
-notice. Use <code>.topojson</code> to add them all.</td>
+notice. Use <code>.topojson</code> to add them all. A collection inside
+one feature is combined or split by geometry type just as in a whole
+GeoJSON import.</td>
 </tr>
 <tr>
 <td>CityJSON</td>
 <td><code>.city.json</code>, or <code>.json</code></td>
 <td>Add Data, drop the file, upload, or From URL…</td>
-<td>CityJSON 1.1 and 2.0, read in 2D: a layer per City Object type and
-geometry family (a name two layers would share, such as two long types
-cut to their first 64 characters, or two that differ only in ASCII case,
-gets <code> (2)</code>, <code> (3)</code>… on the later ones: the first
+<td>CityJSON 1.1 and 2.0. A layer per City Object type and geometry
+family (a name two layers would share, such as two long types cut to
+their first 64 characters, or two that differ only in ASCII case, gets
+<code> (2)</code>, <code> (3)</code>… on the later ones: the first
 number no other layer's name uses). Surfaces and solids become
 footprints (LoD 0, else the <code>GroundSurface</code> surfaces, else
 the union of the faces of the highest LoD, each tried when the one
 before gives no area, else the outline of the points; lines and points
-come from their highest level of detail that draws; a level passed over
-because its X or Y isn't a finite number, or is too large, is named in a
-notice; a geometry of more than 200,000 faces is the outline of its
-points (of its ground's, for a footprint from the ground), with a
-notice, unless its footprint is its ground and all of its ground faces
-are within the cap), with <code>z_min</code>, <code>z_max</code> and
-<code>height</code> fields, from every level of detail and the
-children's heights included, so Style › Extrusion stands them up, and
-<code>base_height</code>, how far an object's lowest point is above the
-lowest point of the topmost object it is part of (0 for a building; for
-a balcony part, its lowest point's height above the building's; a
-building's lowest point is its basement's when it has one, and a group's
-members aren't parts of the group). Also <code>id</code>,
-<code>type</code>, <code>parent</code>, <code>lod</code> and the
-object's attributes; one named as one of these fields, or as another
-attribute of its layer but for case, takes a number
-(<code>height_1</code>), the same in every row, and a notice lists them.
-A <code>.city.json</code>, or a model from an address, adds every layer,
-up to 64; a file named <code>.json</code> adds its first layer with
-something to draw and names the others in a notice. A file that names no
-coordinate system and isn't longitude/latitude is refused: for now the
-way to add it is the <code>"crs"</code> parameter of
-<code>layer.addData</code>, from the command line, Python or the AI
-Assistant. Geometry instances are their template placed by their matrix
-at their reference point, with its heights, and rings the matrix
-flattens are left out and said for each instance; one whose template is
-missing, can't be read or draws nothing, or whose matrix is missing or
-isn't 16 numbers ending in <code>0 0 0 1</code>, is drawn as a point at
-its reference point, with no height, as are those past what placing may
-cost (as many points, all instances together, as the file could write
-out), and a notice says how many. <code>TINRelief</code> objects aren't
-drawn; a notice says so, as it does for addresses. Appearance (materials
-and textures) isn't read, and a notice says how much is left out.
-Heights are kept in the file's unit: in a coordinate system that doesn't
-measure in metres, a notice says so, as Style › Extrusion reads metres.
-A compound URN
+come from their highest level of detail that draws; lines keep their own
+vertex heights; a level passed over because its X or Y isn't a finite
+number, or is too large, is named in a notice; a geometry of more than
+200,000 faces is the outline of its points (of its ground's, for a
+footprint from the ground), with a notice, unless its footprint is its
+ground and all of its ground faces are within the cap), with
+<code>z_min</code>, <code>z_max</code> and <code>height</code> fields,
+from every level of detail and the children's heights included, so Style
+› Extrusion stands them up, and <code>base_height</code>, how far an
+object's lowest point is above the lowest point of the topmost object it
+is part of (0 for a building; for a balcony part, its lowest point's
+height above the building's; a building's lowest point is its basement's
+when it has one, and a group's members aren't parts of the group). Also
+<code>id</code>, <code>type</code>, <code>parent</code>,
+<code>lod</code> and the object's attributes; one named as one of these
+fields, or as another attribute of its layer but for case, takes a
+number (<code>height_1</code>), the same in every row, and a notice
+lists them. A <code>.city.json</code>, or a model from an address, adds
+every layer, up to 64, as one group named after the file (or
+<code>"name"</code>, for a model added by itself; in a zip
+<code>"name"</code> goes to the first layer) when it gives two or more
+(in a zip, a group for each such model; the zip's other members stay
+loose); a file named <code>.json</code> adds its first layer with
+something to draw and names the others in a notice (given
+<code>"crs"</code> or <code>"layer"</code>, it is read as a model like a
+<code>.city.json</code>). A file that names no coordinate system and
+isn't longitude/latitude is refused: for now the way to add it is the
+<code>"crs"</code> parameter of <code>layer.addData</code>, from the
+command line, Python or the AI Assistant. Geometry instances are their
+template placed by their matrix at their reference point, with its
+heights, and rings the matrix flattens are left out and said for each
+instance; one whose template is missing, can't be read or draws nothing,
+or whose matrix is missing or isn't 16 numbers ending in
+<code>0 0 0 1</code>, is drawn as a point at its reference point, with
+no height, as are those past what placing may cost (as many points, all
+instances together, as the file could write out), and a notice says how
+many. <code>TINRelief</code> objects aren't drawn; a notice says so, as
+it does for addresses. Appearance (materials and textures) isn't read,
+and a notice says how much is left out. Heights are kept in the file's
+unit: in a coordinate system that doesn't measure in metres, a notice
+says so, as Style › Extrusion reads metres. A compound URN
 (<code>urn:ogc:def:crs,crs:EPSG::25832,crs:EPSG::5783</code>) is read by
 its horizontal part, and its vertical part gives the heights' unit, said
 as in CityGML when it isn't a height in metres. In a zip, a
@@ -558,8 +662,8 @@ with.</td>
 <td>CityGML</td>
 <td><code>.gml</code>, or <code>.xml</code></td>
 <td>Add Data, drop the file, upload, or From URL…</td>
-<td>CityGML 1.0, 2.0 and 3.0, read in 2D as CityJSON is (the same
-layers, fields, footprints, heights and notices). 3.0 is read by the
+<td>CityGML 1.0, 2.0 and 3.0, read as CityJSON is (the same layers,
+group, fields, footprints, heights and notices). 3.0 is read by the
 names it keeps and by its own where they change (thematic surfaces in
 <code>boundary</code>, openings in <code>fillingSurface</code>, generic
 attributes named by <code>gen:name</code>, a group's member inside its
@@ -696,16 +800,18 @@ are turned into the drawing's. Fields: <code>layer</code>,
 resolved), <code>linetype</code>, <code>text</code>,
 <code>height</code>, <code>rotation</code>, <code>block</code>,
 <code>elevation</code> and <code>paperspace</code>.
-<code>elevation</code> keeps the first placed vertex's height; varying
-heights are dropped with a counted notice. Unreadable POLYLINE XY
-vertices are left out with a counted notice. In a 3D POLYLINE, a vertex
-whose supplied Z cannot be read is also left out; an absent Z still
-means zero. Spline-path vertices without Y, short HATCH rings and
-coordinates beyond the per-entity limit in LWPOLYLINE/POLYLINE paths and
-bulged HATCH boundaries are left out with counted notices. The drawing's
-layouts (paper space: title blocks, viewport frames) are left out, with
-a notice, unless <code>"paperSpace": true</code>. A drawing never says
-its coordinate system: give <code>"crs"</code> (such as
+<code>elevation</code> keeps the first placed vertex's height; DXF
+points, lines, polylines, polyface meshes and 3DFACE polygons keep
+vertex heights after placement. Other entities that lose varying heights
+give a counted notice. Unreadable POLYLINE XY vertices are left out with
+a counted notice. In a 3D POLYLINE, a vertex whose supplied Z cannot be
+read is also left out. In a line or face with supplied vertex heights,
+an omitted Z stays missing. Spline-path vertices without Y, short HATCH
+rings and coordinates beyond the per-entity limit in LWPOLYLINE/POLYLINE
+paths and bulged HATCH boundaries are left out with counted notices. The
+drawing's layouts (paper space: title blocks, viewport frames) are left
+out, with a notice, unless <code>"paperSpace": true</code>. A drawing
+never says its coordinate system: give <code>"crs"</code> (such as
 <code>EPSG:2263</code>) — the import dialog offers the map's — or its
 coordinates are kept as they are, with a notice. <code>"layer"</code>
 picks one of the drawing's own layers, and <code>info.fileLayers</code>
@@ -719,8 +825,8 @@ IMAGE and ACIS solids (3DSOLID, REGION), named in a notice.</td>
 <tr>
 <td>Geotagged photos</td>
 <td><code>.jpg</code>, <code>.jpeg</code></td>
-<td>Add Data (several at once in the web app), drop them, upload, or
-<code>layer.addPhotos</code> with <code>"paths"</code> or a
+<td>Add Data (several at once in the web app), drop them, upload, From
+URL…, or <code>layer.addPhotos</code> with <code>"paths"</code> or a
 <code>"folder"</code></td>
 <td>JPEGs with a GPS position in their EXIF become points in the
 <strong>Photos</strong> layer (photos added one at a time join it): each
@@ -728,12 +834,19 @@ with its <code>name</code>, <code>file</code>, <code>time</code> (when
 it was taken), <code>altitude</code>, <code>direction</code> (where the
 camera faced), <code>camera</code> and a <code>thumbnail</code> of at
 most 160 pixels, kept with the feature so the project needs no other
-file. Identify shows the thumbnail. Photos without a position are named
-in a notice and left out; a layer holds up to 2,000 photos. A JPEG is
-always read as a photo unless <code>layer.addData</code> or
-<code>layer.addDataBytes</code> is given <code>"as": "scan"</code> (a
-phone photo of a paper map, say: see <a href="#rasters">Scans with no
-coordinates</a>).</td>
+file. Identify shows the thumbnail. A JPEG with no GPS position (and no
+world file beside it) isn't a photo to map: it opens as a scan, a
+picture to place with Georeference (see <a href="#rasters">Scans with no
+coordinates</a>), as an untagged PNG does; <code>layer.addPhotos</code>
+still leaves such a file out, named in a notice. A layer holds up to
+2,000 photos. A JPEG with a position is read as a photo unless
+<code>layer.addData</code>, <code>layer.addDataBytes</code> or
+<code>layer.addUrl</code> is given <code>"as": "scan"</code>, which
+<strong>Add Data From URL</strong> sends for a <code>.jpg</code> or
+<code>.jpeg</code> address with <strong>Advanced › Open as a scan (a
+picture with no coordinates)</strong> ticked (a phone photo of a paper
+map, say: see <a href="#rasters">Scans with no coordinates</a>); a local
+JPEG with a world file beside it is placed by it.</td>
 </tr>
 <tr>
 <td>LiDAR point clouds</td>
@@ -746,64 +859,220 @@ with <code>z</code>, <code>intensity</code>,
 ASPRS class or elevation. An evenly spread sample is read once, at most
 2 million points (500,000 in the web app); views use that sample, not
 the COPC spatial index. LAZ decompression reads at most the first 400
-million points (40 million on the web), with a notice when capped. Held
-in the system of the file's WKT or GeoTIFF-key record, as the file holds
-its points; without one, coordinates are kept as longitude/latitude,
-with a notice when they aren't. Points with no place in
-longitude/latitude are kept and counted (<a
-href="#places-with-no-longitudelatitude">below</a>); points with a
-coordinate that isn't a number are left out and counted. A local project
-keeps the path; uploads keep the file bytes. Remote files download
-whole.</td>
+million points (40 million on the web), with a notice when capped. The
+Add Data commands accept <code>crs</code> (an EPSG code or WKT) to
+assign a coordinate system, even when the file already names one.
+Otherwise the reader uses the file's WKT or GeoTIFF-key record. With
+neither, coordinates are kept as longitude/latitude and the reader warns
+when their bounds fall outside longitude/latitude. The saved layer keeps
+any CRS assignment. Points with no place in longitude/latitude are kept
+and counted (<a href="#places-with-no-longitudelatitude">below</a>);
+points with a coordinate that isn't a number are left out and counted. A
+local project keeps the path; uploads keep the file bytes. Remote files
+download whole.</td>
+</tr>
+<tr>
+<td>Virtual point cloud</td>
+<td><code>.vpc</code></td>
+<td>Add Data or drop the file (desktop, command line and Python)</td>
+<td>A list of LAS/LAZ tiles, as PDAL writes it, shown as one point cloud
+layer. Tiles are local files, by relative or absolute path, so a list
+can read any LAS or LAZ file on this computer that you can open (as PDAL
+writes lists, with absolute and <code>..</code> paths); web addresses
+and network paths are not read, and a <code>.vpc</code> can't be
+uploaded or added from a URL. The tiles share the 2 million point sample
+of a single file, by their point counts. All tiles must be in one
+coordinate system (<code>crs</code> assigns one to all of them). A tile
+that is missing or unreadable is named in a notice and the rest are
+shown. The saved layer keeps the path of the <code>.vpc</code>.</td>
 </tr>
 <tr>
 <td>GeoPackage</td>
 <td><code>.gpkg</code></td>
 <td>Add Data, or upload in the web app</td>
-<td>Local files and browser uploads add every feature table, up to 32
-(with the rest counted in <code>skippedCount</code> and up to 100 named
-in <code>skipped</code>); <code>"layer"</code> picks one, and
-<code>info.fileLayers</code> lists them. Desktop byte uploads and
-downloads add the first table unless <code>"layer"</code> names another.
-Large local tables use their R-tree. Rows with no geometry (NULL or
-empty) are kept, with their attributes, in whole reads and exports; a
-read of an extent leaves them out, as they have no location. A table is
-read in its coordinate system: by its EPSG code, or, for a system
-without one (or with a code RustGIS doesn't know), by the WKT definition
-the file gives it (the WKT2 of GeoPackage 1.2's
-<code>definition_12_063</code> first, as the specification says, else
-<code>definition</code>). The definition also comes before the code when
-it gives another datum transformation than the code's, or describes
-another body's system. This holds on the desktop and in the web app
-alike (an azimuthal equidistant system opens on the desktop only, and
-the web app says so). Browser tables are scanned, testing each geometry
-header's envelope first; UTF-16 databases aren't read there. Raster tile
-tables aren't imported. A <code>BLOB</code> column other than the
-geometry is left out, with a notice counting such columns and naming the
-first 12. <code>DATE</code> and <code>DATETIME</code> columns are read
-as dates and date-times (ISO 8601 text, as GeoPackage stores them); a
-value that isn't one is empty and counted in a notice.</td>
+<td>Local files and browser uploads add every feature and attribute
+table, up to 32 (with the rest counted in <code>skippedCount</code> and
+up to 100 named in <code>skipped</code>); <code>"layer"</code> picks
+one, and <code>info.fileLayers</code> lists them. A feature view is read
+too: by its column named <code>rowid</code>, else by its first column,
+which must hold a different integer in every row (GeoPackage Requirement
+150). Attribute tables and views are added as standalone tables, copied
+into the project whole; <code>"layer"</code> picks one by name. QGIS's
+<code>layer_styles</code> isn't listed, and is added only when picked by
+name. Their integer key stays a field, so other tables can be joined to
+it. The rows of an attribute view are numbered by the same column as a
+feature view's; when that column doesn't hold a different integer in
+every row, the view isn't refused as a feature view is, and its rows are
+numbered as they are read. A table or view that can't be opened is left
+out of a whole-file add with a notice, and the rest are added. The
+tables a whole-file add copies share one memory allowance
+(three-quarters of the computer's memory less what RustGIS holds, at
+least 256 MiB, or the whole-read cap when that is less); one that
+doesn't fit beside those before it is named in a notice and in
+<code>skipped</code>, to add by name. The web app reads tables, not
+views. Desktop byte uploads and downloads add the first feature table
+that isn't a view refused for its key, then raster and attribute tables
+within the 32-table limit; <code>"layer"</code> picks one table by name
+instead. Columns the file computes (generated columns) are left out,
+with a notice; the web app reads those the file stores. Large local
+tables use their R-tree. Rows with no geometry (NULL or empty) are kept,
+with their attributes, in whole reads and exports; a read of an extent
+leaves them out, as they have no location. A table is read in its
+coordinate system: by its EPSG code, or, for a system without one (or
+with a code RustGIS doesn't know), by the WKT definition the file gives
+it (the WKT2 of GeoPackage 1.2's <code>definition_12_063</code> first,
+as the specification says, else <code>definition</code>). The definition
+also comes before the code when it gives another datum transformation
+than the code's, or describes another body's system. A coordinate epoch
+(GeoPackage 1.4's <code>epoch</code> column) isn't kept; a notice says
+so. This holds on the desktop and in the web app alike (an azimuthal
+equidistant system opens on the desktop only, and the web app says so).
+Browser tables are scanned, testing each geometry header's envelope
+first; UTF-16 databases aren't read there. On the desktop, raster tile
+tables (<code>tiles</code>, PNG and JPEG; WebP isn't read) and 2D
+gridded coverages (<code>2d-gridded-coverage</code>, 16-bit PNG with
+table and per-tile scale/offset and 32-bit float TIFF) open as raster
+layers alongside feature tables (within the 32-table limit), by
+<code>"layer"</code> name, and are listed by
+<code>info.fileLayers</code>. Each raster table is mosaicked at the
+finest zoom level whose grid fits the raster memory limit, clipped to
+<code>gpkg_contents</code> bounds when given; when the finest level
+doesn't fit, the finest coarser level that does is read with a notice
+(<code>approximated.overview</code>), and missing or unreadable tiles
+stay transparent or no-data (broken tiles are counted in a notice).
+Saved projects reopen GeoPackage raster layers by file and table name.
+In the web app, raster tables in a GeoPackage aren't read and are
+reported in a notice (or refused when picked by <code>"layer"</code>). A
+<code>BLOB</code> column other than the geometry is left out, with a
+notice counting such columns and naming the first 12. <code>DATE</code>
+and <code>DATETIME</code> columns are read as dates and date-times (ISO
+8601 text, as GeoPackage stores them); a value that isn't one is empty
+and counted in a notice.</td>
 </tr>
 <tr>
 <td>GeoParquet</td>
 <td><code>.parquet</code>, <code>.geoparquet</code></td>
 <td>Add Data, or upload in the web app</td>
-<td>WKB geometry, with the CRS from the file's <code>geo</code>
-metadata. A binary geometry column is required; plain non-spatial
-Parquet tables and GeoArrow-native geometry encodings aren't read by
-this importer. Row groups are pruned by the bbox covering. Whole reads
-and exports retain rows with null geometry and their attributes;
-extent-filtered reads exclude them because they have no location.
-Snappy, gzip, LZ4 and zstd compression are read, in the browser too;
-Brotli isn't. Text, whole-number, floating-point and true/false columns
-become fields, as do decimals stored as 32- or 64-bit integers (up to 18
-digits), read as floating-point numbers. Dates and times stored as 32-
-or 64-bit integers are read as those whole numbers (such as milliseconds
-since 1970). Other columns are left out: decimals stored as bytes (how
-many writers store every decimal), binary, lists, maps, structs, INT96
-timestamps and further geometry columns. A notice gives how many were
-left out and names the first 12, each with its kind; another names the
-date and time columns with their unit.</td>
+<td>GeoParquet 1.x and 2.x (and earlier drafts) and Parquet files with a
+native <code>GEOMETRY</code> or <code>GEOGRAPHY</code> column; another
+major version is refused. WKB geometry, from the <code>geo</code>
+metadata's primary column, else a column with a native type (a notice
+says which when there are several), else a binary column with a usual
+name. The coordinate system is the native type's when the column has
+one: PROJJSON, <code>authority:code</code> (EPSG, ESRI, OGC),
+<code>srid:&lt;EPSG code&gt;</code> or
+<code>projjson:&lt;key of the file's metadata&gt;</code>; else the
+<code>geo</code> metadata's. None given means longitude/latitude
+(OGC:CRS84). When the two differ the type's is used and a notice gives
+both, except that when the type's can't be read at all the metadata's
+is. A file that says its system is unknown (<code>"crs": null</code> or
+<code>srid:0</code>), or gives one RustGIS can't use, is read as
+longitude/latitude with a notice; when the coordinates can't be degrees,
+give <code>layer.addData</code>'s <code>"crs"</code> (also
+<code>layer.addUrl</code>'s and <code>layer.addDataBytes</code>'s) or
+use <a href="#define-projection">Define Projection</a> on the layer.
+<code>"crs"</code> reads the coordinates in the system it gives whatever
+the file declares: a usable system the file declares that differs is
+said set aside (with its epoch), one the file declares that RustGIS
+refuses is said set aside too and doesn't stop the file opening, a box
+(<code>layer.addUrl</code>'s <code>"bbox"</code>) is given and read in
+it, and a layer read in place keeps it when the project reopens; a
+Parquet table, which has no coordinates, ignores it and says so. Edges
+that follow the Earth's curve are read as straight lines, and a
+coordinate epoch isn't kept (unless the system it belongs to was set
+aside for the one given); a notice says each. For a layer, a binary
+geometry column is required; GeoArrow-native geometry encodings aren't
+read (a file with no geometry column at all is a table, below). Row
+groups are pruned by the bounding box their geometry column's statistics
+give (a native <code>GEOMETRY</code> or <code>GEOGRAPHY</code> column,
+as GeoParquet 2.0 writes; a geography's box whose longitudes lie within
+±180° may cross the antimeridian), else by the bbox covering, and the
+layer's extent is known as it opens when every row group has such a box;
+rows are then tested by their geometry, or by the covering's boxes. A
+box with a missing, NaN, infinite or reversed bound (other than a
+geography's antimeridian-crossing longitudes within ±180°) isn't used —
+falling back to a valid covering box when present, or leaving its row
+group to be read. Whole reads and exports retain rows with null geometry
+and their attributes; extent-filtered reads exclude them because they
+have no location. Snappy, gzip, LZ4 and zstd compression are read, in
+the browser too; Brotli isn't. Text, whole-number, floating-point and
+true/false columns become fields, as do decimals, stored as 32- or
+64-bit integers or as bytes (fixed-length or not), read as
+floating-point numbers; a value stored in more than 16 bytes may sit a
+few steps from the nearest floating-point number. A floating-point
+number holds about 15 digits exactly, so a notice names the decimal
+columns whose values, before the decimal point is placed, go past 2^53
+in the file's statistics, or may (a column with more than 15 digits and
+no statistics): those values are read rounded. Columns annotated as DATE
+are read as dates, TIMESTAMP ones and INT96 timestamps as date-times,
+and TIME ones as text (a time of day such as
+<code>00:00:00.000000000Z</code>); integers with no such annotation,
+whatever they hold (such as milliseconds since 1970), are read as the
+whole numbers they are. Other columns are left out: binary, lists, maps,
+structs and further geometry columns. A notice gives how many were left
+out and names the first 12, each with its kind. A file of several
+geometry columns holds a layer for each: <code>info.fileLayers</code>
+lists them, the main one first, Choose Layers offers them, and
+<code>"layer"</code> (of <code>layer.addData</code> and
+<code>layer.addDataBytes</code>) adds one, read with its own coordinate
+system and named after the file and the column
+(<code>buildings (centroid)</code>), its other geometry columns left out
+as for the main one; a layer read in place reopens at its column. Left
+out, <code>"layer"</code> gives the main one, as does a file of one
+geometry column, which lists its file name. When the main column can't
+be read (a GeoArrow encoding, say) but others can, those are listed
+(with <code>"named": true</code>) and each is added by its name; without
+a name the file is refused, and the message gives them. A layer read in
+place whose column is gone from the file isn't opened at another one.
+<code>layer.addData</code>'s and <code>layer.addUrl</code>'s
+<code>"columns"</code> (from the command line, Python or the AI
+Assistant) reads some of them as fields too, kept with the layer: a
+struct's field by its dotted path (<code>names.primary</code>), and a
+list, map or struct by its path (<code>address_levels</code>) as one
+Text field holding the value's JSON text
+(<code>[{"value":"MG"},{"value":"Viçosa"}]</code>); a path the file
+hasn't, one inside a list, one holding binary values, dates or decimals
+of more than 38 digits, the geometry's bounding box and paths past the
+first 64 are said in a notice, not read. <code>layer.addUrl</code>'s
+<code>"bbox"</code> reads them for the features of the box too (the
+layer is an ordinary one, and <code>"where"</code> may name one of
+them); with <code>"bytes"</code>, <code>"cog"</code> and the like they
+are refused. Another notice counts date values that couldn't be read
+(left empty) and date-times rounded to the microsecond, naming the first
+fields. A row group whose text (times of day read as text too) and
+geometry values, for the rows a read takes, decode to more than the
+decoded-column budget (512 MiB at least on the desktop, up to a quarter
+of the computer's memory and at most 3 GiB; 128 MiB in the browser) is
+refused with a message naming the group and the column: rewrite the file
+with smaller row groups. Only the rows a read takes count for text, so a
+view or a sample of such a file still reads (a view tested on its
+geometry still charges the geometry of every candidate row, and the text
+only of the rows it keeps), unless a page does not fit: a WKB geometry,
+text or byte-decimal page of more than the budget is refused (other
+numeric pages have no page limit), and so is a DELTA_BYTE_ARRAY or
+DELTA_LENGTH_BYTE_ARRAY page whose length arrays (4 bytes a value, 8 for
+DELTA_BYTE_ARRAY) are more than the budget has left when it is fetched,
+even when a sample would take one short value from it. Where the values
+fit the budget one by one, a refusal that names the row group's budget
+is met by rewriting the file with smaller row groups only when each
+row's values fit the budget together (otherwise reduce or split that
+row's values), and one that names a page by rewriting it with smaller
+pages or another encoding for the text column (PLAIN or dictionary). A
+single WKB geometry (or text value) larger than the budget by itself is
+not: smaller row groups or pages can't split it, so simplify the
+geometry or split it into several features before writing the file. A
+Parquet file with no geometry column at all is added as a standalone
+table, every row with its columns' types; <code>layer.addData</code>'s
+<code>"fields"</code> (from the command line, Python or the AI
+Assistant) reads only the columns it names, in that order, and the
+others are never decoded. By its web address (<code>layer.addUrl</code>
+or Add Data from a web address, from a server that answers byte ranges),
+RustGIS fetches the file's footer and then only those columns' parts;
+the desktop app fetches and decodes them on a thread of its own (the web
+app reads the footer and decodes on the page, and fetches the parts in
+the background), and downloads the file whole instead when the server
+doesn't answer byte ranges or the columns are more than one read takes
+(256 MB on the desktop, 96 MB in the browser).</td>
 </tr>
 <tr>
 <td>FlatGeobuf</td>
@@ -827,22 +1096,93 @@ below).</td>
 <td>In Add Data pick a <code>.gdbtable</code> file inside it; or
 double-click the <code>.gdb</code> in the Browser, or drop the
 folder</td>
-<td>The native reader loads up to 512 feature classes and tables, up to
-2 GiB per table. Feature classes become layers and non-spatial tables
-standalone tables; dates are text. Coordinates use the EPSG/Esri code,
-else WKT; the WKT comes first when it gives another datum transformation
-than an EPSG code's, or another body's system. An Esri-only code still
-comes first, as ArcGIS keeps transformations apart from the system, with
-a notice when the WKT gives another one; a grid shift the WKT gives
-isn't applied, with a notice. <code>"layer"</code> picks one;
-<code>info.fileLayers</code> lists them. Binary fields, and geometry
+<td>The native reader loads up to 512 datasets (feature classes, tables
+and raster datasets), up to 2 GiB per table: those past the 512th are
+left out with one notice counting them and naming the first 5
+(<code>info.fileLayers</code> counts them in <code>"leftOut"</code>),
+and one named in <code>"layer"</code> is read wherever it is. A table
+file that isn't a regular file (a named pipe, a folder) isn't opened:
+that table is named in a notice (asked for alone by
+<code>"layer"</code>, the command fails with it), and the catalog's own
+files fail the read. A geodatabase holding such a file isn't given to
+GDAL at all, whose open would wait on a pipe; its tables that need GDAL
+(compressed ones, raster datasets) are said as not read. Feature classes
+become layers and non-spatial tables standalone tables; dates are text.
+Coordinates use the EPSG/Esri code, else WKT; the WKT comes first when
+it gives another datum transformation than an EPSG code's, or another
+body's system. An Esri-only code still comes first, as ArcGIS keeps
+transformations apart from the system, with a notice when the WKT gives
+another one; a grid shift the WKT gives isn't applied, with a notice.
+<code>"layer"</code> picks one; <code>info.fileLayers</code> lists them.
+Added whole (in <strong>Choose Layers</strong>, with everything ticked),
+the layers of each feature dataset go in a group named after it, and the
+root classes stay outside; standalone tables aren't grouped, nor are
+layers picked one at a time. <code>info.fileLayers</code> also gives
+<code>items</code>, each with its <code>name</code>, <code>kind</code>,
+feature <code>dataset</code> and <code>path</code>; feature datasets,
+network datasets and topologies are listed there but aren't layers to
+add. <code>info.fileLayers</code> and <strong>Choose Layers</strong>
+don't list a network dataset's internal tables (<code>N_…</code>,
+<code>ND_…_DirtyAreas</code>, <code>ND_…_DirtyObjects</code>); adding
+the whole geodatabase leaves them out with a notice, and
+<code>"layer"</code> opens one by name. Binary fields, and geometry
 fields after the first, are left out, with a notice (by the table's
-name) counting them and naming the first 12. Multipatches become
-footprints with <code>z_min</code>, <code>z_max</code> and
-<code>height</code>; large or wall-only ones may use a convex hull.
-Curves become straight segments between their ends. Unreadable tables
-(compressed storage, raster fields or unsupported row indexes) are tried
-through GDAL when installed; otherwise they are named in a notice.</td>
+name) counting them and naming the first 12. A polygon, line or
+multipatch class's area and length fields (the ones its definition
+names; for a class with no definition, Double fields named
+<code>Shape_Area</code> and <code>Shape_Length</code>) are left out too,
+with a notice (a table read through GDAL keeps them): they describe the
+shapes as stored and would be wrong after a clip or an edit, and
+Calculate Geometry adds areas and lengths for the shapes as they are.
+Multipatches become footprints with <code>z_min</code>,
+<code>z_max</code> and <code>height</code>; large or wall-only ones may
+use a convex hull. Curves become straight segments between their ends.
+Raster datasets are listed in <code>info.fileLayers</code> (under
+<code>"rasters"</code>, with their internal <code>fras_*</code> storage
+tables hidden) and read on the desktop through GDAL 3.7 or later
+(<code>gdal_translate</code> and <code>gdalinfo</code>, using the
+<code>OpenFileGDB</code> driver, cached as a cloud-optimised GeoTIFF),
+alongside feature classes and tables when adding the whole geodatabase
+or by <code>"layer"</code>; without GDAL 3.7+, they are left out with
+one notice (or adding a raster alone fails with that reason). Other
+unreadable tables (compressed storage, standalone raster fields or
+unsupported row indexes) are tried through GDAL when installed;
+otherwise they are named in a notice. When the whole geodatabase falls
+back to GDAL, its layers are added without feature-dataset grouping or
+network-table filtering, and a notice says so if the catalog had
+either.</td>
+</tr>
+<tr>
+<td>ArcGIS package</td>
+<td><code>.ppkx</code>, <code>.mpkx</code>, <code>.lpkx</code>,
+<code>.mpk</code>, <code>.lpk</code> (desktop and command line)</td>
+<td>Add Data, Open Project, the Browser, or drop it</td>
+<td>Unpacked to its own folder in the <a
+href="https://rustgis.app/installation/#settings-data-and-cache-folders">packages
+folder</a> (reused on a second open) and the data in its
+<code>commondata/</code> and newest version folder added, the folder
+taken said; <code>"layer"</code> picks a dataset by its path inside the
+package (<code>p30/chile.gdb</code>) or a layer of one
+(<code>p30/chile.gdb/roads</code>), as <code>info.fileLayers</code>
+lists them, and <code>"layers"</code> several of them in one request
+(one Undo step). A geodatabase added whole (with neither
+<code>"layer"</code> nor <code>"layers"</code>, or named by its own
+path, <code>p30/chile.gdb</code>) has its feature datasets as groups;
+layers named inside it aren't grouped, so neither are those ticked in
+<strong>Choose Layers</strong>, which adds them by name. Its project,
+maps and layers (<code>.aprx</code>, <code>.mapx</code>,
+<code>.lyrx</code>) and its toolboxes and styles are left out, with a
+notice and its <a href="loss-codes.html">loss code</a>. A package whose
+datasets would take more memory to read together than RustGIS plans for
+a job is refused with the way out: add them one at a time with
+<code>"layer"</code>. The memory is estimated from each file's format,
+as measured for Shapefile, GeoPackage, GeoJSON, CSV, FlatGeobuf,
+GeoParquet, KML and File Geodatabase (measured on points, not lines or
+polygons); a GeoTIFF is estimated from its header's decoded pixels
+(falling back to the figure measured on uncompressed files when its
+header can't be read), and a file of any other format at four times its
+size on disk. Not in the web app: unpack it and add the data
+inside.</td>
 </tr>
 <tr>
 <td>Standalone tables</td>
@@ -852,6 +1192,45 @@ through GDAL when installed; otherwise they are named in a notice.</td>
 </tr>
 </tbody>
 </table>
+<h3 id="features-that-mix-geometry-types">Features that mix geometry
+types</h3>
+<p>GeoPackage, GeoParquet, FlatGeobuf, GeoJSON, TopoJSON and PostGIS,
+MySQL, MariaDB and SQL Server tables can hold a collection of several
+geometry types in one feature (a point, a line and a polygon). When Add
+Data loads such a file or table whole, each type gets a layer of its
+own, named like <code>sites points</code>, <code>sites lines</code> and
+<code>sites polygons</code>. In a database column that also holds plain
+geometries of several types, a collection is read with the layer of its
+highest dimension, and that layer splits into layers such as
+<code>sites (polygons) polygons</code> and
+<code>sites (polygons) points</code>. The feature is in the layer of
+each of its types, with the same attributes, so counts and sums over
+several of these layers count it more than once. A notice says how many
+features were split. A file whose features each have one type still
+loads as one layer, even when their types differ. Layers split from a
+GeoJSON file can be edited in the project and exported as new files.
+Publish to Source is unavailable because each layer holds only part of
+the file. Layers split from a database table are ordinary project layers
+too: they can be edited and exported, but edits aren't saved back to the
+table.</p>
+<p>When GeoPackage, GeoParquet and FlatGeobuf files are linked (read in
+place), inside a zip, read by a tool, or too large to split within the
+memory for whole reads, only the parts of a feature's first type are
+kept. A notice counts the affected features. The same applies to
+database tables read a view at a time, PostGIS tables loaded for editing
+(a save refuses an edited shape of such a feature), and tables opened
+with <a href="data.html#editing-geopackage-tables">GeoPackage editing</a>.
+GeoJSON and TopoJSON skip an unsupported collection with a notice when
+it is read in place, read from a zip or by a tool, or exceeds the
+import's split budget. TopoJSON can keep its attributes as a feature
+without geometry.</p>
+<p><strong>Load All Features</strong> (<code>layer.loadAll</code>) reads
+a linked file into the layer it already is, with its style, joins and
+place in the map, so it adds no layers for the other types: it keeps and
+counts the same parts as the linked layer does. To get a layer for each
+type, add the file again and choose <strong>Copy into the
+project</strong> (<code>layer.addData</code> with
+<code>"stream": false</code>).</p>
 <p>Text is read as the file has it: spaces around a value are kept, as
 GeoPackage, GeoParquet and FlatGeobuf keep them, in delimited text,
 spreadsheets, dBASE tables and Shapefiles, MapInfo and GML. Text of
@@ -868,27 +1247,33 @@ keeps it as text. Number, date and yes/no fields read past the spaces
 (<code>' 2535'</code> in a number column is 2535). To clean the spaces,
 use <code>trim()</code> in Calculate Field; text typed into the
 attribute table is trimmed.</p>
-<p>Shapefile text uses the encoding in its <code>.cpg</code> sidecar
-first, then the language-driver code in the <code>.dbf</code> header.
-Include the <code>.cpg</code> when picking or dropping loose files in
-the web app. UTF-8 (including <code>65001</code>), DOS code pages such
-as CP437 and CP850 (numeric, <code>CP</code> or <code>IBM</code>
-labels), Windows code pages such as <code>1252</code>,
-<code>CP1252</code> and <code>Windows-1252</code>, ISO-8859 encodings
-and common East Asian encodings are supported. The Esri
-<code>0x57</code> DBF marker is read as Windows-1252. An unreadable,
-empty, invalid, oversized or unsupported <code>.cpg</code> gives a
-notice and falls back to the DBF code page; an unsupported DBF code page
-gives a notice and falls back to UTF-8. Files without encoding metadata
-keep the UTF-8 default. Unsupported characters become replacement
-characters, and when text isn't valid in the encoding it is read in
-(Big5 text with no <code>.cpg</code> read as UTF-8, or a byte that isn't
-valid in the Shift_JIS, GBK, EUC-KR or Big5 a file declares, say) a
-notice counts those values, names their fields, and names that encoding.
-This applies to zipped files and large files read in place too. See the
-<a href="shapefile-encoding.html">DBF language-driver support
-inventory</a> for every recognized marker and the legacy code pages that
-still use the UTF-8 fallback.</p>
+<p>For Shapefile and standalone dBASE text, an explicit
+<code>encoding</code> (for example, <code>"Shift_JIS"</code> or
+<code>932</code>) takes precedence over file metadata. Use it in
+<code>layer.addData</code> or <code>layer.addDataBytes</code> for loose
+or zipped dBASE data. The host can also supply it in the internal
+<code>layer.addDownload</code> completion command. Other formats report
+that they ignored the option. Without an override, Shapefile text uses a
+supported <code>.cpg</code> first, then the language-driver code in the
+<code>.dbf</code> header. Include the <code>.cpg</code> when picking or
+dropping loose files in the web app. UTF-8 (including
+<code>65001</code>), DOS code pages such as CP437 and CP850 (numeric,
+<code>CP</code> or <code>IBM</code> labels), Windows code pages such as
+<code>1252</code>, <code>CP1252</code> and <code>Windows-1252</code>,
+ISO-8859 encodings and common East Asian encodings are supported. The
+Esri <code>0x57</code> DBF marker is read as Windows-1252. An
+unreadable, empty, invalid, oversized or unsupported <code>.cpg</code>
+gives a notice and falls back to the DBF code page; an unsupported DBF
+code page gives a notice and falls back to UTF-8. Files without encoding
+metadata keep the UTF-8 default. Unsupported characters become
+replacement characters. When text isn't valid in the encoding it is read
+in (say, Big5 text with no <code>.cpg</code>, read as UTF-8, or a byte
+that isn't valid in the Shift_JIS, GBK, EUC-KR or Big5 encoding a file
+declares), a notice counts those values, names their fields and names
+that encoding. This applies to zipped files and large files read in
+place too. See the <a href="shapefile-encoding.html">DBF language-driver
+support inventory</a> for every recognized marker and the legacy code
+pages that still use the UTF-8 fallback.</p>
 <p>Files with more than 100,000 features (GeoPackage, GeoParquet,
 FlatGeobuf, and Shapefile on the desktop) are read in place, a view at a
 time, rather than loaded whole: see <a href="data.html#large-files">Large
@@ -944,30 +1329,50 @@ its <code>https://</code> (or <code>http://</code> or
 address and adds it like an uploaded file. Native formats include
 GeoJSON, delimited text, GeoParquet, FlatGeobuf, GeoPackage, zipped
 Shapefiles, KML/KMZ, GPX, spreadsheets, GeoRSS, GML, DXF, TopoJSON,
-CityJSON, CityGML, LiDAR and rasters. A Shapefile published as loose
-files, one address per part, is added by its <code>.shp</code> address:
-the <code>.dbf</code> beside it (same name and folder) is fetched too,
-and the <code>.shx</code>, <code>.prj</code> and <code>.cpg</code> when
-they are there, within the same download limit together. Their
-extensions follow the <code>.shp</code>'s case: a <code>.SHP</code> asks
-for <code>.DBF</code>, <code>.SHX</code>, and so on. An optional part
-that answers 404 or 410, or 403 to an address without keys or a user and
+CityJSON, CityGML, LiDAR and rasters.</p>
+<p>A web service's features come a limited number at a time. For an
+ArcGIS layer's query (<code>f=json</code>, <code>pjson</code>,
+<code>geojson</code> or <code>pbf</code>, without its own
+<code>resultOffset</code> or <code>resultRecordCount</code>), a WFS 2.0
+<code>GetFeature</code> request for GeoJSON (without its own
+<code>STARTINDEX</code> or <code>RESULTTYPE=hits</code>, and with no
+<code>COUNT</code> or <code>COUNT=50000</code>) or an OGC API Features
+<code>items</code> address (asking for JSON or no format), tick
+<strong>Advanced › Read every page (up to the limit)</strong> in the
+dialog (<code>"allPages": true</code> in <code>layer.addUrl</code>;
+<code>"service": true</code> is its older name) to read the rest page by
+page. Without it only the first answer is added, and a notice says when
+that answer shows it was cut (a record-limit flag, totals above the
+features it holds, or a <code>next</code> link; a GML answer isn't
+checked).</p>
+<p>A Shapefile published as loose files, one address per part, is added
+by its <code>.shp</code> address: the <code>.dbf</code> beside it (same
+name and folder) is fetched too, and the <code>.shx</code>,
+<code>.prj</code> and <code>.cpg</code> when they are there, within the
+same download limit together. Their extensions follow the
+<code>.shp</code>'s case: a <code>.SHP</code> asks for
+<code>.DBF</code>, <code>.SHX</code>, and so on. An optional part that
+answers 404 or 410, or 403 to an address without keys or a user and
 password (S3's answer for a missing file), or a web page in its place,
 is left out, and a notice names it. The parts are looked up beside the
 address as given (each follows its own redirects), not beside where a
 redirect took the <code>.shp</code>. A presigned address (S3's
 <code>X-Amz-*</code>) signs one file, so its Shapefile's parts can't be
 fetched with it: add that Shapefile zipped. Downloads are limited to 512
-MiB on desktop and 256 MiB on the web; each reader has its own limit
-too. The whole-file vector readers, including CityGML, take up to the
-size read into memory: 256 MiB in the web app; on the desktop it follows
-the computer's memory, about 512 MiB for every 16 GiB, from 256 MiB up
-to 4 GiB (<code>fileBytes</code> in <code>gp.env</code>'s limits). A
-larger file is refused, saying its size and the limit. KML, KMZ,
-LandXML, RSS, Atom and GeoRSS files, which are read as they are added,
-stay at 256 MiB, and so does every file on a phone. In the web app the
-server must allow requests from web pages (CORS). On the desktop, with
-<a href="https://gdal.org">GDAL</a> installed, a JPEG 2000 file
+MiB on desktop and 256 MiB on the web (except the files
+<code>stac.download</code> saves to a folder, which go to disk and may
+be up to 16 GiB: see <a href="web-data.html#downloading-several-items">Web
+data</a>); each reader has its own limit too, which still applies when a
+saved file is added with <strong>Add Data</strong>. The whole-file
+vector readers, including CityGML, take up to the size read into memory:
+256 MiB in the web app; on the desktop it follows the computer's memory,
+about 512 MiB for every 16 GiB, from 256 MiB up to 4 GiB
+(<code>fileBytes</code> in <code>gp.env</code>'s limits). A larger file
+is refused, saying its size and the limit. KML, KMZ, LandXML, RSS, Atom
+and GeoRSS files, which are read as they are added, stay at 256 MiB, and
+so does every file on a phone. In the web app the server must allow
+requests from web pages (CORS). On the desktop, with <a
+href="https://gdal.org">GDAL</a> installed, a JPEG 2000 file
 (<code>.jp2</code>, <code>.j2k</code>: Sentinel-2's imagery on S3) is
 downloaded too, converted to a GeoTIFF that the project keeps, and
 added. Desktop byte uploads (<code>layer.addDataBytes</code>) of
@@ -995,6 +1400,51 @@ buffer is released once it has been staged on disk, before GDAL runs or
 the GeoTIFF is read back. The converted GeoTIFF and decoded raster still
 occupy memory together; the 512 MiB file limit is not a limit on total
 process memory.</p>
+<p>A GeoTIFF inside a zip (research data often comes so) is not one of
+the zip's layers: without <code>"layer"</code>,
+<code>layer.addData</code>, <code>layer.addUrl</code> and the other
+adding commands name the GeoTIFF members (<code>.tif</code>,
+<code>.tiff</code>) in a notice, and in the error when the zip holds
+nothing else readable. <code>"layer"</code> ending in <code>.tif</code>
+or <code>.tiff</code> (the member's path, or its file name when only one
+member has it) adds that member as a raster layer; <code>"crs"</code>,
+<code>"x"</code>, <code>"y"</code>, <code>"wkt"</code>,
+<code>"encoding"</code> and <code>"delimiter"</code> given with it are
+not applied, and a notice says so. Only that member and its
+<code>.aux.xml</code>, world file and <code>.prj</code> are inflated
+(the archive itself is read whole, and ZIP64 archives are refused; from
+a web address whose server answers byte ranges, only the member and the
+files beside it named after it (<code>x.*</code>, its <code>.ovr</code>
+among them) are fetched, from a ZIP64 archive too). The project keeps
+the GeoTIFF as it is in the zip. With <code>"bbox"</code>, a GeoTIFF
+stored uncompressed in a zip at such an address gives a window, only its
+tiles fetched; a deflated one, or one with a world file,
+<code>.aux.xml</code>, <code>.ovr</code> or <code>.msk</code> beside it,
+is refused (leave out <code>"bbox"</code> to read it whole). The
+<code>.aux.xml</code> in the zip (<code>x.tif.aux.xml</code>, else
+<code>x.aux.xml</code>: the first that reads is used, and a skipped one
+is named) applies as one beside a file does, its no-data value, band
+names and classes, or the coordinate system or place it gives, for this
+session only, and a notice says so: they aren't kept when the project is
+saved and opened again. A scale and offset apply as for a GeoTIFF by
+itself, and <code>"scaled": false</code> keeps the stored values. A
+world file in the zip (<code>x.tfw</code>, <code>x.tifw</code>
+(<code>x.tiffw</code> for a <code>.tiff</code>) or <code>x.wld</code>,
+in any case) places a GeoTIFF without coordinates of its own in the
+system of the <code>x.prj</code> beside it, as one beside a file does,
+for this session only, and a notice says so; a GeoTIFF with its own
+coordinates keeps them, and a notice says when the world file places it
+differently. A <code>.ovr</code> in the zip is named in a notice and not
+read: an external <code>.tif.ovr</code> isn't read for a GeoTIFF by
+itself either. On the desktop, <code>layer.addData</code> of a zip's
+path reads the member in the background; <code>layer.addUrl</code>,
+<code>layer.addDownload</code> and uploads read it as the command runs.
+Add Data's file list and dropping a zip can't pick a member yet: they
+add the zip's layers and name its GeoTIFFs.</p>
+<p>The raster tables of a GeoPackage inside a zip aren't added either:
+its feature and attribute tables are, and a notice counts and names the
+rasters. Unzip it and add the GeoPackage by itself on the desktop, as
+the web app doesn't read raster tables.</p>
 <p>A tiled GeoTIFF (a cloud-optimised one) is read in place rather than
 downloaded: its header first, then, by HTTP range requests, only the
 parts the map needs. It is a raster layer like a GeoTIFF file, saved by
@@ -1008,76 +1458,98 @@ which its statistics, histograms and tools read, as a file too large to
 hold whole is opened from an overview; zoomed in past it, the map reads
 the part in view at the resolution it needs as it draws, and draws it
 with the layer's style and the overview's statistics, so the image looks
-the same at every zoom. Until a part's tiles arrive, the level zoomed
-from stands in for them. A turned layer (Rotation in the Symbology pane)
-is drawn from the overview it holds: zoomed in past it, the map says so
-and an export refuses it. The Source tab of its properties says the
-image's full size and that it is read in place. The desktop app adds the
-layer at once and reads its overview as the map draws (the Source tab
-says so until it is in), so a slow host doesn't hold the window; the
-command line and Python wait for it, up to two minutes, so a command's
-result is complete. A saved S3 connection chosen for such layers (Choose
-S3 connection…) counts them as still being read until their overview is
-in, apart from what it opened. A file whose smallest image is too large
-to hold as the overview (a large image saved without overviews) is
-refused where the session waits for it (the command line, Python); the
-desktop app and the browser add the layer, which says why it can't be
-read. GDAL's COG driver or <code>gdaladdo</code> makes the overviews. A
-tile a sparse file leaves out is empty. A tile, the file's header or the
-overview a layer holds, that fails to arrive is asked for again a minute
-later, or when its server says to in a <code>Retry-After</code> header
-(with a 429 or 503 answer, within the hour); the map draws again then.
-On the desktop, the command line and in Python, a part of the file whose
-connection the server drops before it is in is first asked for again, up
-to four times over about four seconds; if a COG's header still drops,
-adding the layer again asks for it at once (this is for COGs only: a
-PMTiles header, a tile or an overview waits the minute). An overview
-that fails again waits twice as long each time, up to an hour. On the
-command line and in Python, which don't draw, the next command run once
-the wait is over reads a failed overview again, waiting for it as the
-project did. Exporting the layer (Raster to PMTiles) waits for its tiles
-on the desktop, up to two minutes, and isn't written without them; the
-web app can't wait, so an export whose tiles aren't all in says so and
-asks for the rest: export again once they are in (a large archive may
-take a few tries).</p>
-<p>Its first look is what the file's PhotometricInterpretation tag
-says:</p>
-<ul>
-<li><strong>RGB:</strong> red, green and blue, with the alpha band if
-there is one. Bands past the colour ones (an RGB and near-infrared
-orthophoto, say) are read too.</li>
-<li><strong>Palette:</strong> its colour table (Colormap).</li>
-<li><strong>Grey (MinIsBlack, as most remote sensing images
-are):</strong> the first band stretched in grey, or three bands as red,
-green and blue. An alpha band is shown with it.</li>
-</ul>
-<p>In an image with more bands (an 8-band multispectral image, say) you
-pick the combination in the Symbology pane, as for any raster. GeoTIFF
-files follow the same rule and have every band too (an RGB and
-near-infrared file has four), and so do other rasters without colours of
-their own (Zarr stores, files read through GDAL): four or more bands
-open as the first in grey, where any three or more used to open as red,
-green and blue. A palette image without its colour table is drawn in
-grey, and says so. Planar files (bands stored apart), 8- to 64-bit
-integer and floating-point data, signed-byte data and bottom-up images
-work too. A tile may take up to 32 MiB once read, each value as 4 bytes
-(8 for 64-bit data): a 512-pixel tile holds up to 32 bands stored
-together (16 of 64-bit data), and each tile up to 16 MiB as stored. A
-file with larger tiles is refused, saying so. Written with smaller tiles
-it opens; storing its bands apart helps only when one band's tile then
-fits both limits. A dated series of GeoTIFFs (an address with date
-placeholders), a data cube's files and AlphaEarth's embeddings are tile
-layers that follow the time slider or dequantise their values; see <a
+the same at every zoom. Identify reads the original, full-resolution
+pixel of every band, even where the overview has no data. Its pop-up
+says it is reading until the values arrive, and reports no-data or a
+failed read without substituting overview values. Values rounded to
+32-bit floats are labelled. Spectral point picks also read
+full-resolution values, with a reading state and Cancel in the profile
+pane. Spectral zones and surface elevation still use the held overview
+and give a notice when they do. Until a part's tiles arrive, the level
+zoomed from stands in for them. A turned layer (Rotation in the
+Symbology pane) is drawn from the overview it holds: zoomed in past it,
+the map says so and an export refuses it. The Source tab of its
+properties says the image's full size and that it is read in place. The
+desktop app adds the layer at once and reads its overview as the map
+draws (the Source tab says so until it is in), so a slow host doesn't
+hold the window; the command line and Python wait for it, up to two
+minutes, so a command's result is complete. A saved S3 connection chosen
+for such layers (Choose S3 connection…) counts them as still being read
+until their overview is in, apart from what it opened. A file whose
+smallest image is too large to hold as the overview (a large image saved
+without overviews) is refused where the session waits for it (the
+command line, Python); the desktop app and the browser add the layer,
+which says why it can't be read. GDAL's COG driver or
+<code>gdaladdo</code> makes the overviews. A tile a sparse file leaves
+out holds its no-data value, or 0 where it gives none, as GDAL reads it.
+A tile, the file's header or the overview a layer holds, that fails to
+arrive is asked for again a minute later, or when its server says to in
+a <code>Retry-After</code> header (with a 429 or 503 answer, within the
+hour); the map draws again then. On the desktop, the command line and in
+Python, a part of the file whose connection the server drops before it
+is in is first asked for again, up to four times over about four
+seconds; if a COG's header still drops, adding the layer again asks for
+it at once (this is for COGs only: a PMTiles header, a tile or an
+overview waits the minute). An overview that fails again waits twice as
+long each time, up to an hour. On the command line and in Python, which
+don't draw, the next command run once the wait is over reads a failed
+overview again, waiting for it as the project did. Exporting the layer
+(Raster to PMTiles) waits for its tiles on the desktop, up to two
+minutes, and isn't written without them; the web app can't wait, so an
+export whose tiles aren't all in says so and asks for the rest: export
+again once they are in (a large archive may take a few tries).</p>
+<p>A raster added from a file opens as an RGB composite when it has at
+least three data bands and uses a default stretch or RGB style. An
+explicit style, a palette or a default unique-values style takes
+precedence. RustGIS uses RGB colour interpretations or literal band
+names (Red, Green, Blue), including metadata in a GeoTIFF or its
+<code>.aux.xml</code> sidecar. For each unidentified channel it uses the
+standard band position of an RGB-photometric TIFF if available, then
+looks for the nearest central wavelength in that channel's visible
+range. RustGIS fills any remaining channels from the available data
+bands. The composite uses the default raster stretch and resampling
+settings. With the built-in stretch preference, an RGB-photometric UInt8
+raster using bands 1, 2 and 3 displays its stored channel values without
+percent clipping. A different default stretch applies to that composite
+too. The standard band order of an RGB-photometric TIFF is a declared
+interpretation. When RustGIS fills one or more channels from the
+available bands, it reports <a
+href="loss-codes.html#assumed.band-colours"><code>assumed.band-colours</code></a>
+for a raster that has some colour metadata or four or more bands in
+total, including alpha. A raster with exactly three bands and no colour
+information uses conventional RGB order without a notice. Band numbers
+in names such as B4 do not identify a colour. When Add Data adds a
+raster from a file, its <code>rgb</code> result lists the one-based red,
+green and blue band numbers, or is null when there is no RGB mapping
+yet. Zarr variables keep their existing default renderer, typically a
+grey stretch of the first band for variables with four or more
+bands.</p>
+<p>A palette image uses its colour table, and a greyscale image with
+fewer than three data bands stretches its first band. An alpha band
+supplies transparency. For greyscale with 0 as white (MinIsWhite), the
+grey stretch is reversed. Identify, tools and exports give the stored
+values. A palette image without its colour table is drawn in grey, and
+says so. You can change the band combination in the Symbology pane.</p>
+<p>Planar files (bands stored apart), 8- to 64-bit integer and
+floating-point data, signed-byte data and bottom-up images work too. A
+tile may take up to 32 MiB once read, each value as 4 bytes (8 for
+64-bit data): a 512-pixel tile holds up to 32 bands stored together (16
+of 64-bit data), and each tile up to 16 MiB as stored. A file with
+larger tiles is refused, saying so. Written with smaller tiles it opens;
+storing its bands apart helps only when one band's tile then fits both
+limits. A dated series of GeoTIFFs (an address with date placeholders),
+a data cube's files and AlphaEarth's embeddings are tile layers that
+follow the time slider or dequantise their values; see <a
 href="web-data.html#satellite-embeddings">Satellite embeddings</a>. A
 GeoTIFF in strips, a rotated image or an unsupported tiled image
 downloads whole, as does a GeoTIFF added with <code>"whole": true</code>
 (for raster tools that need every pixel at full resolution). The web app
 needs the server to allow range requests (CORS with the
 <code>Range</code> header).</p>
-<p>On the desktop and the command line, <code>"bbox"</code> reads just
-an area of a cloud-optimised GeoTIFF as a raster layer, for files too
-large to download whole (a national land-cover map, a 1° elevation
-tile), without a STAC catalogue:</p>
+<p>On the desktop, the command line and in the web app,
+<code>"bbox"</code> reads just an area of a cloud-optimised GeoTIFF as a
+raster layer, for files too large to download whole (a national
+land-cover map, a 1° elevation tile), without a STAC catalogue:</p>
 <div class="sourceCode" id="cb1"><pre
 class="sourceCode json"><code class="sourceCode json"><span id="cb1-1"><a href="#cb1-1" aria-hidden="true" tabindex="-1"></a><span class="fu">{</span><span class="dt">&quot;url&quot;</span><span class="fu">:</span> <span class="st">&quot;https://…/mapbiomas_brazil_2024.tif&quot;</span><span class="fu">,</span> <span class="dt">&quot;bbox&quot;</span><span class="fu">:</span> <span class="ot">[</span><span class="fl">-42.971</span><span class="ot">,</span> <span class="fl">-5.587</span><span class="ot">,</span> <span class="fl">-42.599</span><span class="ot">,</span> <span class="fl">-4.786</span><span class="ot">]</span><span class="fu">,</span> <span class="dt">&quot;name&quot;</span><span class="fu">:</span> <span class="st">&quot;MapBiomas 2024&quot;</span><span class="fu">}</span></span></code></pre></div>
 <ul>
@@ -1099,15 +1571,21 @@ coarsest overview for its stretch when a tile first needs it.</li>
 MB), and 4,096 of the file's tiles a band. A window over the first limit
 is refused, naming the cell size that fits when an overview does, or
 asking for a smaller box; one over the second asks for a coarser level
-or a smaller box. The header and then each band's tiles are waited for
-up to two minutes each. No band is started after five minutes in all,
-the header's read counted (the last one started may take two minutes
-more): past that the window is given up, saying how many bands were
-read. A read of more than 1 MiB (a large tile) is no longer cut at the
-30 seconds of a map tile, but the transfer and the waits above still
-apply; a server that sends nothing is given up on after seven minutes. A
-window reads 256 bands at most. A window near the limit takes several
-hundred MB of memory while it is read and kept.</li>
+or a smaller box. The tiles a window crosses are held decoded while it
+is read, so a window whose tiles would take more than the read may hold
+(what the computer can spare, from 1 GiB to 16 GiB, on the desktop; 256
+MiB in the web app), such as a narrow strip across very large tiles, is
+refused once the file's header is read, before any of its tiles are
+asked for, asking for a smaller box or a larger <code>"cellSize"</code>.
+The header and then each band's tiles are waited for up to two minutes
+each. No band is started after five minutes in all, the header's read
+counted (the last one started may take two minutes more): past that the
+window is given up, saying how many bands were read. A read of more than
+1 MiB (a large tile) is no longer cut at the 30 seconds of a map tile,
+but the transfer and the waits above still apply; a server that sends
+nothing is given up on after seven minutes. A window reads 256 bands at
+most. A window near the limit takes several hundred MB of memory while
+it is read and kept.</li>
 <li>The Add Data From URL dialog has no box to fill in, so a window is
 asked for by a command. On the command line and in Python,
 <code>layer.addUrl</code> waits for it and answers what was added. In
@@ -1119,9 +1597,21 @@ again with what adding it answered; a script or model is answered
 <code>"pending"</code> and goes on, as with a whole file it downloads).
 These are read one at a time, with 16 under way at most, and the next
 starts once the app has taken the last. If another project is opened
-meanwhile, one still waiting isn't read, and one being read can't be
-cancelled yet: it runs to its end and isn't added. Each is said in a
-notice.</li>
+meanwhile, one still waiting isn't read, and one being read is stopped
+and isn't added; Cancel in the status bar stops one too. Each is said in
+a notice. In the web app every window of a cloud-optimised GeoTIFF
+(<code>layer.addUrl</code> with <code>"bbox"</code>) is read this way,
+from a script or a plugin's command alike, with callbacks on the page's
+later turns instead of a thread, under the same limits and with the same
+notices; the rows of a GRIB record's box (<code>"bytes"</code> with
+<code>"bbox"</code>) are still read on the desktop and the command line
+only. There the waits above don't apply (the browser's own request
+limits do, and a request that sends nothing for 30 seconds is given up),
+and windows are read one at a time, as on the desktop: the others wait
+their turn in the status bar, where each can be cancelled. Cancel in the
+status bar, or another project opened, asks for no more of its tiles and
+starts no next batch of bands; tiles already asked for may still be
+fetched and decoded.</li>
 <li>The file's no-data, colour table (a palette file draws in its
 colours) and band names come with it, and class names given as
 <code>CLASS_&lt;value&gt;</code> items in GDAL's metadata tag, as the
@@ -1134,13 +1624,12 @@ sidecar.</li>
 table and class names, not read again from the address. A window of
 several bands that aren't colour (or grey and alpha) keeps only its
 first band once the project is reopened, with a notice. Files stored
-bottom up aren't read this way yet. In the web app, <code>"bbox"</code>
-is refused for now: the file is drawn in place without it. An address
-that names another kind of file (<code>.geojson</code>,
-<code>.fgb</code>) is refused with <code>"bbox"</code> before anything
-is read; <code>"cog": true</code> takes a GeoTIFF by another name. A
-window is a raster layer that the time slider doesn't step through, so
-<code>"cube": true</code> is refused with it.</li>
+bottom up aren't read this way yet. An address that names another kind
+of file (<code>.geojson</code>, <code>.fgb</code>) is refused with
+<code>"bbox"</code> before anything is read; <code>"cog": true</code>
+takes a GeoTIFF by another name. A window is a raster layer that the
+time slider doesn't step through, so <code>"cube": true</code> is
+refused with it.</li>
 </ul>
 <p>A GeoParquet or FlatGeobuf file by its address is read in place too,
 a view at a time, however large: the layer is streamed like a large
@@ -1148,25 +1637,28 @@ local file, and the view's features are fetched in the background by
 HTTP range requests and drawn as they land. A FlatGeobuf's header and
 packed R-tree index are read first (a level of the tree per round of
 requests), then only the features in the view. A GeoParquet's footer is
-read first, then the row groups the view meets, by their bounding box
-covering column (<code>bbox</code>) and its statistics: the covering of
-groups on the view's edge, then the geometry and attribute columns of
-the rows taken. A view holding more than a read takes (60,000 features
-on the desktop, 30,000 in the web app) shows an evenly spread sample of
-it, in patches; zoom in for more detail. The project keeps the address
-and reads it the same way when it opens. A FlatGeobuf without an index,
-a GeoParquet without a covering column, or a server that doesn't answer
-range requests means the file is downloaded whole instead, as is any
-file added with <code>"whole": true</code>. A download of more than
-100,000 features is then read in place from the downloaded copy like a
-large local file, so <code>"whole"</code> saves the range requests, not
-memory. <code>info.project</code> gives such a layer's
-<code>features</code> as the source's total (null when the source
-doesn't say, as for a FlatGeobuf whose header says 0; an estimate for a
-large PostGIS table) and <code>loaded</code> as the features held now.
-Load All Features and the geoprocessing tools fetch the whole file on
-the desktop, while in the web app they need the file downloaded
-first.</p>
+read first, then the row groups the view meets, by the bounding box
+their geometry column's statistics give (GeoParquet 2.0) or by their
+bounding box covering column (<code>bbox</code>) and its statistics: the
+covering of groups on the view's edge, then the geometry and attribute
+columns of the rows taken. A view holding more than a read takes (60,000
+features on the desktop, 30,000 in the web app) shows an evenly spread
+sample of it, in patches; zoom in for more detail. The project keeps the
+address and reads it the same way when it opens. A FlatGeobuf without an
+index, a GeoParquet with neither a covering column nor a box in each row
+group's statistics, or a server that doesn't answer range requests means
+the file is downloaded whole instead, as is any file added with
+<code>"whole": true</code>. A download of more than 100,000 features is
+then read in place from the downloaded copy like a large local file, so
+<code>"whole"</code> saves the range requests, not memory.
+<code>info.project</code> gives such a layer's <code>features</code> as
+the source's total (null when the source doesn't say, as for a
+FlatGeobuf whose header says 0; an estimate for a large PostGIS table)
+and <code>loaded</code> as the features held now. With a definition
+query, <code>shown</code> counts the loaded features it lets through
+(<code>"shownOf": "loaded"</code>), not the file's. Load All Features
+and the geoprocessing tools fetch the whole file on the desktop, while
+in the web app they need the file downloaded first.</p>
 <p>On desktop, <code>layer.addUrl</code> waits for downloads, up to a
 minute; the From URL… dialog (<code>ui.addUrl</code>) and a plugin's
 <code>layer.addUrl</code> work in the background. In the web app the
@@ -1203,6 +1695,14 @@ by name. A service's downloaded layers are grouped under the service's
 host in the Layers pane's <strong>Data Source</strong> view, and
 <strong>Copy Path</strong> gives that address without its keys or
 tokens.</p>
+<p><strong>Mask</strong>, shown when the service lists a layer added as
+map tiles (a WMS, WMTS, OGC API map tiles or map service layer), picks
+one of the map's polygon layers: such a layer is then added drawn only
+inside its shapes (<code>service.add</code> with <code>"mask"</code>),
+and another layer (features, a coverage, a style or vector tiles) is
+refused until <strong>No mask</strong> is picked again, as is
+<strong>Import All</strong>. Another service starts with <strong>No
+mask</strong>.</p>
 <p>Adding a layer or importing a group leaves the view where it is: only
 the first content added to an empty map (beyond its basemap) is framed.
 A map holds content once it has a layer (hidden or not), a tile overlay,
@@ -1303,7 +1803,22 @@ uses offset requests when needed, up to 100,000 features or more on a
 computer with more memory; unknown totals, repeated offset pages,
 repeated feature ids across offset pages (ignored, and counted),
 possible overlap between pages of rows without ids, and interrupted
-reads produce a notice</td>
+reads produce a notice. If the first offset is rejected with HTTP 400
+and the schema identifies one candidate sort field, WFS 2.0 retries from
+the start in that order. It keeps the original rows unless the first
+sorted page has usable boundary values and at least as many distinct
+features. The read stops with a notice if a boundary value is missing or
+unusable, or if a sort value spans two pages. A <code>sortBy</code>
+parameter in the service address is carried into each feature type's
+requests, KVP <code>GetFeature</code> next links and offset pages; if
+the server refuses it on the first request for a feature type, RustGIS
+drops it for that layer, carries on without it, and notes that the
+address's sort wasn't applied (if refused after rows are already read,
+those rows are kept and the read stops with a notice). When unsorted WFS
+2.0 offset pages repeat feature ids and end short of the reported total,
+RustGIS checks the feature type's schema and makes one ordered second
+pass from the start to fetch any missing ids, keeping the rows already
+read and noting why if any are still missing</td>
 </tr>
 <tr>
 <td>OGC API Features</td>
@@ -1349,13 +1864,25 @@ the computer's memory once read, from 512 MB, the web app's limit, up to
 page is always kept, within the reader's own limits for a page) (a
 command such as <code>service.add</code> waits a minute at most for the
 features), where the layer supports paging (ArcGIS Server 10.3 and
-later; otherwise up to the record limit); a layer comes in drawn as its
-description's <code>drawingInfo</code> says when its renderer is a
-simple one (fill, line and marker symbols, dashes), by the unique values
-of one field (as Unique Values, with the service's labels and its
-default symbol for the rest) or by class breaks (as Graduated Colors
-with the service's bounds and labels), others keeping RustGIS's symbol
-with a notice; a picture marker draws its image at its width, its height
+later; otherwise up to the record limit); with the layer's heights and
+measures, which are asked for unless the query says
+<code>returnZ=false</code> or <code>returnM=false</code> (services leave
+measures out of GeoJSON, so a layer with measures that is read in it
+says they are dropped); a layer comes in drawn as its description's
+<code>drawingInfo</code> says when its renderer is a simple one (fill,
+line and marker symbols, dashes), by the unique values of one field (as
+Unique Values, with the service's labels and its default symbol for the
+rest) or by class breaks (as Graduated Colors with the service's bounds
+and labels), others keeping RustGIS's symbol with a notice; its symbol
+sizes, line widths and dashes are converted from ArcGIS's points of 1/72
+inch to RustGIS's of <a href="cartography.html#sizes-and-units">1/96
+inch</a>, so they draw as large as in ArcGIS (dashes are measured in
+line widths, and a line narrower than 1 point once converted has a
+1-point line's dashes, as wide as before the conversion), before they
+are held to RustGIS's largest marker and widest line, and what is drawn
+otherwise is said as an <a
+href="loss-codes.html#approximated.service-style"><code>approximated.service-style</code></a>
+loss; a picture marker draws its image at its width, its height
 following the image's own proportion (without a width, its height is
 taken as its width, with a notice), and one whose image isn't in its
 description, or isn't a PNG, JPEG or SVG of at most 2 MiB of base64 that
@@ -1531,9 +2058,14 @@ types do not accept this parameter.</p>
 <p>A WFS 1.0 service reads its box in the feature type's own coordinate
 system, so it is asked for the whole layer, as is an area across the
 antimeridian; a note says so. When a whole layer takes longer than
-<code>service.add</code> waits (a minute for its features), the error
-suggests <code>"bbox"</code>:</p>
+<code>service.add</code> waits (a minute for its features), the layer
+isn't added, even when some of its pages were read: the error says how
+many features were, when any were, and suggests <code>"bbox"</code> when
+none was given and, for an ArcGIS feature layer asked for without a
+<code>"where"</code> clause, <code>"where"</code>:</p>
 <div class="sourceCode" id="cb3"><pre class="sourceCode sh"><code class="sourceCode bash"><span id="cb3-1"><a href="#cb3-1" aria-hidden="true" tabindex="-1"></a><span class="ex">rustgis-cli</span> run <span class="at">--cmd</span> <span class="st">&#39;service.add={&quot;url&quot;:&quot;https://geoservicos.ibge.gov.br/geoserver/wfs&quot;,&quot;layer&quot;:&quot;CGMAT:qg_2024_030_munic&quot;,&quot;bbox&quot;:[-45.99,-10.93,-40.37,-2.74]}&#39;</span></span></code></pre></div>
+<p>That includes a WFS whose request for its total, which checks that no
+server cap cut its features, is the one the minute cuts short.</p>
 <p>The layer holds the features of the area it was added for: moving the
 map doesn't ask for more.</p>
 <p>For callers that fetch documents themselves (including the web app),
@@ -1732,7 +2264,10 @@ remembered; the session is not.</li>
 with <code>?token=…</code> (from the portal, or
 <code>arcgis.token</code> with <code>"url"</code> and
 <code>"token"</code>) keeps the token for that ArcGIS Server and takes
-it out of the address the layer keeps.</li>
+it out of the address the layer keeps. If you instead choose
+<strong>Move token to a saved connection</strong>, the <a
+href="data.html#web-service-logins">connection's login</a> supplies it,
+not the portal session.</li>
 </ul>
 <p>A token is sent (in the <code>X-Esri-Authorization</code> header; in
 the browser, as the request's <code>token</code> parameter, since
@@ -1747,7 +2282,140 @@ pages are then read with it. Tokens live in memory for the session,
 never in a project or a connection, and a sign-in renews itself until
 the portal's session ends (two weeks at most). <strong>Sign out</strong>
 (<code>arcgis.signOut</code>) forgets it (and, on the desktop, revokes
-it with the portal); <code>arcgis.status</code> lists the sessions.</p>
+it with the portal); <code>arcgis.status</code> lists the sessions and,
+on the desktop, the tokens a portal didn't confirm revoking since
+RustGIS started (<code>unconfirmed</code>), which may stay valid there
+until they expire.</p>
+<p><strong>Google Earth Engine</strong> signs in the same way, on
+Google's page, from a script on the desktop, the command line or Python
+(not in the browser): <code>ee.signIn</code> with
+<code>"project"</code>, your Google Cloud project registered for Earth
+Engine, and <code>"clientId"</code>, the client ID of a Desktop app
+OAuth client of that project, whose loopback redirect
+(<code>http://127.0.0.1:7291/</code>) needs no registration. If Google
+answers that the client secret is missing, add
+<code>"clientSecret"</code>, shown beside the client ID; it stays in
+memory. It asks for read-only access to Earth Engine. The session lives
+in memory; <code>ee.status</code> shows it and says when its access
+token has expired, and <code>ee.signOut</code> forgets it and revokes it
+at Google. The sign-in waits for the browser while RustGIS keeps
+running: a one-shot <code>rustgis-cli run --cmd 'ee.signIn={…}'</code>
+prints the sign-in address and exits before the browser comes back, so
+sign in from the desktop app, Python, or an MCP session
+(<code>rustgis-cli mcp</code>).</p>
+<p>Scripts and the command line can sign in without a browser with a
+Google service account's key: <code>ee.signIn</code> with
+<code>"project"</code> and <code>"serviceAccountKey"</code>, the path of
+the account's JSON key file (Google Cloud console › IAM &amp; Admin ›
+Service Accounts › Keys), in place of <code>"clientId"</code>; the
+account needs Earth Engine access in the project. RustGIS signs a
+request with the key and trades it at Google's token endpoint for a
+read-only access token, renewed the same way. The session lives in
+memory, so a one-shot <code>rustgis-cli run</code> holds it only for the
+commands chained after <code>ee.signIn</code> in the same run. The file
+is read again for each token and never kept, shown or saved; a key whose
+<code>token_uri</code> isn't Google's token endpoint is refused.
+<code>ee.status</code> shows the account's address and why the last
+renewal failed, if it did, and <code>ee.signOut</code> forgets the token
+without revoking it: it stays valid at Google until it expires. Not in
+the browser.</p>
+<p>Signed in, <code>ee.add</code> shows an image asset as a tile layer
+drawn by Earth Engine:
+<code>{"asset": "USGS/SRTMGL1_003", "bands": ["elevation"], "min": 0, "max": 4000, "palette": ["0000ff", "ff0000"]}</code>.
+<code>bands</code> takes one band, or three for red, green and blue (a
+list, or one text with commas); <code>min</code> and <code>max</code> go
+together; a palette colours one band. Earth Engine makes a map of the
+asset in your project, and every tile shown is a request to Earth
+Engine, counted against the project's quota. Earth Engine keeps that map
+for a limited time: the project saves the layer's address and what it
+shows (the asset ID, bands, values and palette), never the sign-in.
+Reopened later, its tiles say when the map has expired (HTTP 404) or
+when there is no sign-in for its project (HTTP 401); then sign in if
+needed and run <code>ee.renew</code> (Renew Earth Engine Layer in
+Command Search). It makes the map again in the project you are signed in
+to, and the layer keeps its place and settings; with several such
+layers, pick one in the Layers pane or give its <code>name</code>.
+RustGIS never renews one by itself, since each map is a request against
+your quota. A layer saved by a RustGIS before this doesn't keep its
+asset: add it again.</p>
+<p><code>ee.composite</code> (Add Earth Engine Composite) makes one
+image of a collection's images in a range of dates, without any code. A
+Sentinel-2 NDVI for a summer, from images with few clouds and with the
+cloudy cells of each left out:
+<code>{"collection": "COPERNICUS/S2_SR_HARMONIZED", "start": "2026-06-01", "end": "2026-09-01", "area": "view", "maxCloud": 40, "maskClouds": true, "index": ["B8", "B4"], "min": 0, "max": 0.8, "palette": ["ffffff", "006400"]}</code>.
+<code>end</code> is the day after the last one taken, as in Earth
+Engine. <code>method</code> is <code>median</code> (the default),
+<code>mean</code>, <code>min</code>, <code>max</code> or
+<code>mosaic</code>, and <code>area</code> keeps only the images that
+reach into a box; <code>bbox</code> and <code>cellSize</code> read a
+raster as for <code>ee.add</code> below. <code>maxCloud</code> works for
+Sentinel-2 and Landsat 4 to 9 Collection 2, and <code>maskClouds</code>
+for Sentinel-2 surface reflectance (cells the scene classification calls
+saturated, cloud shadow, medium or high probability cloud, or cirrus)
+and the same Landsat collections (fill, dilated cloud, cirrus, cloud and
+cloud shadow in <code>QA_PIXEL</code>); another collection is refused
+rather than left cloudy. <code>index</code> is computed from the one
+image made, not from each image first, and Earth Engine leaves out cells
+where either band is negative. It is refused for the collections whose
+stored values have an offset (Landsat Level 1 sensor values and Level 2,
+and Sentinel-2 other than the harmonized collections), as the result
+would be wrong; the message names the one to use.</p>
+<p>To show what another computation gives (your own cloud mask, a
+difference of two dates, a model), write it with Earth Engine's Python
+library and give <code>ee.add</code> its JSON as
+<code>expression</code>, in place of <code>asset</code>:</p>
+<div class="sourceCode" id="cb5"><pre
+class="sourceCode python"><code class="sourceCode python"><span id="cb5-1"><a href="#cb5-1" aria-hidden="true" tabindex="-1"></a>image <span class="op">=</span> (ee.ImageCollection(<span class="st">&quot;COPERNICUS/S2_SR_HARMONIZED&quot;</span>)</span>
+<span id="cb5-2"><a href="#cb5-2" aria-hidden="true" tabindex="-1"></a>    .filterBounds(area).filterDate(<span class="st">&quot;2026-06-01&quot;</span>, <span class="st">&quot;2026-09-01&quot;</span>)</span>
+<span id="cb5-3"><a href="#cb5-3" aria-hidden="true" tabindex="-1"></a>    .median().normalizedDifference([<span class="st">&quot;B8&quot;</span>, <span class="st">&quot;B4&quot;</span>]))</span>
+<span id="cb5-4"><a href="#cb5-4" aria-hidden="true" tabindex="-1"></a>s.run(<span class="st">&quot;ee.add&quot;</span>, expression<span class="op">=</span>image.serialize(), <span class="bu">min</span><span class="op">=</span><span class="dv">0</span>, <span class="bu">max</span><span class="op">=</span><span class="fl">0.8</span>, palette<span class="op">=</span>[<span class="st">&quot;ffffff&quot;</span>, <span class="st">&quot;006400&quot;</span>], name<span class="op">=</span><span class="st">&quot;NDVI&quot;</span>)</span></code></pre></div>
+<p>The result must be an image; numbers and feature collections are
+refused by Earth Engine. The other parameters are the same,
+<code>bbox</code> too. RustGIS sends the expression as it is, in
+requests of at most 10 MB, and gives Earth Engine's own message when it
+refuses the computation or gives up on it (for a tile layer often only
+as the tiles are drawn). RustGIS itself stops waiting after 30 seconds
+for a new map (longer when the expression is large, to send it) and 6
+minutes for a part of a box, and then says it couldn't reach Earth
+Engine. A computation can use far more of the project's quota than an
+asset, and Earth Engine computes it again for each tile or part of a
+box. The project keeps the expression with the layer, so
+<code>ee.renew</code> works for a computed tile layer too (a tile layer
+saved before this keeps no expression and must be added again), and
+anyone given the project can read the asset IDs and coordinates written
+in it.</p>
+<p>With <code>bbox</code> (<code>[west, south, east, north]</code> in
+degrees, or <code>"view"</code>) and <code>cellSize</code> (in degrees,
+such as 0.00025, about 28 m), <code>ee.add</code> reads a box of the
+image as an ordinary raster layer instead, ready for clipping, zonal
+statistics or export:
+<code>{"asset": "USGS/SRTMGL1_003", "bands": ["elevation"], "bbox": [10, 46, 10.5, 46.3], "cellSize": 0.00025}</code>.
+<code>bands</code> names the bands to read (one or more), and
+<code>min</code> and <code>max</code> become the layer's stretch; a
+palette doesn't go with a box (colour it with Symbology). The cells are
+read with Earth Engine's <code>getPixels</code>
+(<code>computePixels</code> for an expression) on a longitude/latitude
+grid of whole cells from the box's west and north edges, so its east and
+south edges may reach up to one cell further. Earth Engine answers at
+most 32,768 cells a side and 48 MiB a request: RustGIS counts each value
+at 8 bytes, the widest Earth Engine has, and reads a larger box in
+several requests, one after another, which it puts together. Each
+request counts against the project's quota, and the notice says how many
+were sent. A box is at most 64 million values, all bands together, as a
+cloud-optimised GeoTIFF's window; a larger one is refused with its size.
+When Earth Engine's answer gives no no-data value, cells it masks may
+come as 0, and the notice says so: unmask the image to another value in
+Earth Engine to tell them apart. Requests name your project
+(<code>X-Goog-User-Project</code>), whose quota they count against. An
+answer that isn't the size or place asked for is refused, and Cancel
+stops between requests, adding nothing. The project keeps the raster's
+cells (as a GeoTIFF in the project) and where they came from: the asset
+or expression, bands, box (the view's, for <code>"view"</code>) and cell
+size, which <code>raster.info</code> gives you as
+<code>earthEngine</code>, by <code>ee.add</code>'s own parameters
+(<code>map.tiles</code> does for a tile layer; the Assistant and agents
+see only whether the image is stored or computed). It never keeps the
+sign-in, and reopening it doesn't ask Earth Engine.</p>
 <h3 id="catalogues">Catalogues</h3>
 <p>The same dialog's <strong>Catalogue search (CSW)</strong> type
 searches a CSW 2.0.2 catalogue (GeoNetwork, pycsw, geocat.ch…) by words
@@ -1869,14 +2537,16 @@ GeoParquet and <code>ST_Read</code> files, web addresses
 (<code>https://</code>, <code>s3://</code>). Give <code>"crs"</code> for
 a geometry that doesn't say its coordinate system. A geometry that says
 its system, or is given one by its EPSG code, is kept in it; others come
-in WGS 84.</td>
+in WGS 84. <code>ST_Read</code> of a KML or KMZ file may give only the
+name and description, without the ExtendedData fields, and a notice says
+so.</td>
 </tr>
 <tr>
 <td>DuckDB database</td>
 <td><code>.duckdb</code>, <code>.ddb</code>: Add Data</td>
 <td>Every table with a geometry column becomes a layer
-(<code>"layer"</code> picks one). Converted once, until the file
-changes.</td>
+(<code>"layer"</code> picks one); a notice counts the others. Converted
+once, until the file changes.</td>
 </tr>
 </tbody>
 </table>
@@ -1897,7 +2567,7 @@ changes.</td>
 <td>Add Data, or upload</td>
 <td>Regular or cloud-optimised, striped or tiled; grey, RGB(A), palette
 (with its colour table) or multiband; Deflate, LZW, PackBits, JPEG,
-Zstandard or LERC compression (LERC alone or wrapped in Deflate or
+WebP, Zstandard or LERC compression (LERC alone or wrapped in Deflate or
 Zstandard, as GDAL writes it, in the browser too). Supported EPSG
 systems or the file's own GeoKey projection are reprojected as it draws.
 Rotated or skewed images are resampled north-up. Large files open from
@@ -1939,7 +2609,29 @@ coordinates opens as a scan to georeference, as does any page with
 <code>"as": "scan"</code>. A world file beside a PDF isn't read: only
 its own coordinates place it. The first page is added and the others
 named in a notice; <code>"layer": "2"</code> adds page 2, which a
-project keeps. Encrypted PDFs aren't read.</td>
+project keeps. A page with PDF layers (optional content groups) opens as
+a group of them, named after the file or <code>"name"</code>: one raster
+each (red, green, blue and alpha), the PDF's first on top, each shown or
+hidden as the PDF opens it, and <strong>Not in a PDF layer</strong> for
+what is in none. A layer nested in another is named after it
+(<code>Mapa / Rios</code>) and lies over it. Each layer holds what
+changes on the page when it is turned on, so where it draws the very
+colour already under it, that part stays with the layer under it. Only
+the first 64 are read as layers of their own; the others are counted,
+and the notices say what the PDF shows outside the layers read; a layer
+that draws nothing on the page is left out, and a notice names it.
+Content the PDF shows only when several layers are on together can be in
+none of them, and a layer whose content lies partly in a layer that is
+off can show all of it; a notice says how much of the page as the PDF
+opens is in no layer shown, and which layers show content it hides. The
+check compares each pixel of the page as it opens with the page drawn
+with no layer on and with where the layers shown have content, so it can
+miss some differences or count some that are not. Uploaded and
+downloaded PDFs open alike, and a project opens each layer again by its
+page and name; it keeps an uploaded or downloaded PDF once for all its
+layers, so a RustGIS older than this refuses such a project by name
+rather than open the other layers empty. <code>"pdfLayers": false</code>
+opens the page as one picture. Encrypted PDFs aren't read.</td>
 </tr>
 <tr>
 <td>Scans with no coordinates</td>
@@ -1950,32 +2642,83 @@ without coordinates; any <code>.tif</code>, <code>.png</code>,
 <td>Add Data, or upload (<code>layer.addData</code>,
 <code>layer.addDataBytes</code>)</td>
 <td>Grey or RGB(A), 8- or 16-bit pixels. An untagged TIFF or PNG opens
-as a scan by default; a JPEG needs <code>"as": "scan"</code> (otherwise
-it is a photo). <code>"as": "scan"</code> also discards a GeoTIFF's
-coordinates. A world file beside a TIFF, PNG or JPEG (<code>.tfw</code>,
-<code>.jgw</code>, <code>.pgw</code>, the four-letter
-<code>.tifw</code>, <code>.jpgw</code>, <code>.pngw</code>, or
-<code>.wld</code>), with a <code>.prj</code> beside it for the
+as a scan by default; a JPEG with no GPS position opens as a scan too,
+and one with a position needs <code>"as": "scan"</code> (otherwise it is
+a photo). <code>"as": "scan"</code> also discards a GeoTIFF's
+coordinates, and opens a TIFF whatever its GeoTIFF tags say (one whose
+coordinate system can't be placed too). A world file beside a TIFF, PNG
+or JPEG (<code>.tfw</code>, <code>.jgw</code>, <code>.pgw</code>, the
+four-letter <code>.tifw</code>, <code>.jpgw</code>, <code>.pngw</code>,
+or <code>.wld</code>), with a <code>.prj</code> beside it for the
 coordinate system, places it instead (a JPEG too, which is then not a
 photo): a turned or skewed one is resampled north up; without a
 <code>.prj</code>, with one RustGIS can't use, or with a world file that
 can't be read or places the picture nowhere it can be drawn (UTM meters
-with a longitude/latitude <code>.prj</code>), it stays a scan and a
-notice says why. <code>"as": "scan"</code> passes the world file over.
-World files are read for files added by their path (an upload doesn't
-bring the files beside it). A project reopens a picture as it was added:
-one that opened as a scan stays one (add it again once its
-<code>.prj</code> is there), and one a world file placed still opens if
-its <code>.prj</code> or world file is gone, at a stand-in place, with a
-notice saying it has no coordinates now. A world file is compared with a
-GeoTIFF's own tags only when both are north up (a turned GeoTIFF is
-resampled as it is read). A GeoTIFF keeps its own tags, and a notice
-says when a world file places it differently. The scan initially covers
-the current view and is marked not georeferenced
+with a longitude/latitude <code>.prj</code>), a TIFF or a PNG stays a
+scan and a notice says why. A JPEG whose world file can't place it keeps
+the route it had: with a GPS position it opens as a photo, and with none
+it is left out and named, not opened as a scan.
+<code>"as": "scan"</code> passes the world file over. World files are
+read for files added by their path (an upload doesn't bring the files
+beside it). A picture added by upload or download is saved in the
+project with its original bytes, so its EXIF (camera, time, and a GPS
+position a notice says wasn't used) stays in the project file: strip it
+from the JPEG first to share the project without it. A project reopens a
+picture as it was added: one that opened as a scan stays one (add it
+again once its <code>.prj</code> is there), and one a world file placed
+still opens if its <code>.prj</code> or world file is gone, at a
+stand-in place, with a notice saying it has no coordinates now. A world
+file is compared with a GeoTIFF's own tags only when both are north up
+(a turned GeoTIFF is resampled as it is read). A GeoTIFF keeps its own
+tags, and a notice says when a world file places it differently. The
+scan initially covers the current view and is marked not georeferenced
 (<code>georeferenced: false</code>) until <strong>Georeference</strong>
 places it. Export and tools needing ground coordinates refuse it until
 then. PNG/JPEG decoding is bounded and may reduce the image; large TIFFs
 can be read at reduced resolution.</td>
+</tr>
+<tr>
+<td>Control point files</td>
+<td><code>.points</code>, <code>.json</code>, <code>.csv</code>,
+<code>.txt</code></td>
+<td><strong>Load Points…</strong> and <strong>Save Points…</strong> in
+the Georeference section (<code>raster.gcpRead</code>,
+<code>raster.gcpWrite</code>)</td>
+<td>The points of the Georeference table. <strong>QGIS
+<code>.points</code></strong>: <code>#CRS: </code> and the target system
+as WKT, then
+<code>mapX,mapY,sourceX,sourceY,enable,dX,dY,residual</code>
+(<code>sourceY</code> is the row with its sign changed; <code>dX</code>,
+<code>dY</code> and <code>residual</code> are the fit's offsets in
+pixels: written when the chosen transformation is one the Georeference
+pane's fit makes (<code>0</code> with <em>Shift and scale only</em>, and
+for a thin plate spline over 250 points, which a notice says), and
+ignored on load). A <code>.points</code> or CSV file doesn't hold the
+transformation. A file is read as <code>.points</code> when its header
+is QGIS's, which names the <code>residual</code> column; a CSV headed
+<code>mapX,mapY,sourceX,sourceY</code> is read as CSV, its
+<code>sourceY</code> being the row. <strong>IIIF Georeference
+Annotation</strong> (the Georeferencing extension 1.0): a
+<code>georeferencing</code> annotation whose body is a FeatureCollection
+of points with <code>resourceCoords</code> in pixels and WGS 84
+<code>coordinates</code>, and the <code>transformation</code>
+(<code>polynomial</code> of order 1 to 3, or
+<code>thinPlateSpline</code>); it targets the layer's file by name and
+size, so a layer with no file can't be saved this way, it has no switch
+for a point, so the points switched off are left out and a notice says
+how many (a table with none switched on can't be saved this way); an
+annotation over 2 MB is refused, as it is read whole and one of 1000
+points is a few hundred kilobytes and its resource mask isn't read or
+written. <strong>CSV/TXT</strong>: a header
+(<code>sourceX,sourceY,mapX,mapY</code>, optional <code>enable</code>)
+or four numbers a line, separated by a comma, semicolon, tab or space
+(numbers take a decimal point: <code>1,5</code> is two cells in a comma
+file and no number in a semicolon one, so a file with decimal commas is
+refused), with <code>#</code> comment lines and an optional
+<code>#CRS: </code> line. A file with no system is read in the table's,
+and a notice says so. A row that can't be read is skipped and counted
+with its line; a file of more than 1000 points, over 8 MB or not text is
+refused.</td>
 </tr>
 <tr>
 <td>ASCII grid</td>
@@ -1997,8 +2740,9 @@ so.</td>
 on a local folder, or a <code>?zarr=</code> link</td>
 <td>A variable's latitude/longitude (or y/x) map at the steps picked of
 its other dimensions (time, level), read chunk by chunk in pure Rust
-(blosc, zlib, gzip, zstd, LZ4; sharded arrays too). See <a
-href="data.html#zarr-stores">Zarr stores</a>.</td>
+(blosc, zlib, gzip, zstd, LZ4; the shuffle and fixedscaleoffset filters;
+sharded arrays too). See <a href="data.html#zarr-stores">Zarr
+stores</a>.</td>
 </tr>
 <tr>
 <td>GRIB</td>
@@ -2009,47 +2753,139 @@ href="data.html#zarr-stores">Zarr stores</a>.</td>
 Rust: each field on the grid of the first one read is a band, named from
 its message (<code>d=2026111800:kpds5=61:…</code> in GRIB1, as wgrib's
 inventories write it; discipline, category, number and surface in
-GRIB2). Simple packing, and GRIB2's complex packing with or without
-spatial differencing (as NCEP's GFS and CPTEC's MERGE use), on regular
-latitude/longitude grids, with bitmaps (points masked, or that complex
-packing marks missing, have no value), in any scanning order, laid out
-north up and, round the whole globe, from −180° (a last column that
-repeats the first, 360° on, is left out with a notice). Values are in
-the file's units (kelvin stays kelvin). Other packings (GRIB1's
-second-order, JPEG 2000, PNG, CCSDS) and grids are left out with a
-notice naming them; fields on another grid are left out with a count. A
-sphere's or another earth's latitudes and longitudes are read as WGS
-84's, and a notice says so. One record of a large remote file is added
-by its octets, as its wgrib inventory gives them:
+GRIB2). Simple packing, GRIB2's complex packing with or without spatial
+differencing (as NCEP's GFS and CPTEC's MERGE use), and its CCSDS
+packing (template 5.42, as ECMWF's open data uses; not with signed
+values or restricted code options, which are left out with a notice
+naming them), on regular latitude/longitude grids, with bitmaps (points
+masked, or that complex packing marks missing, have no value), in any
+scanning order, laid out north up and, round the whole globe, from −180°
+(a last column that repeats the first, 360° on, is left out with a
+notice). Values are in the file's units (kelvin stays kelvin). Other
+packings (GRIB1's second-order, JPEG 2000, PNG) and grids are left out
+with a notice naming them; fields on another grid are left out with a
+count. A sphere's or another earth's latitudes and longitudes are read
+as WGS 84's, and a notice says so. One record of a large remote file is
+added by its octets, as its wgrib inventory gives them:
 <code>layer.addUrl</code> with <code>"bytes": [first, last]</code>
-(desktop and command line; at most 64 MB; <code>"format": "grib"</code>
+(desktop and command line; at most 64 MiB; <code>"format": "grib"</code>
 for an address whose name doesn't say GRIB) asks the server for that
 range only, and refuses a server that answers the whole file or fewer
 octets. With <code>"bbox": [west, south, east, north]</code> (degrees,
 or <code>"view"</code>) beside <code>"bytes"</code> (desktop and command
-line), only the record's first 4,096 octets and the rows of the box are
-downloaded: the layer holds the cells the box touches, placed and named
-as in the whole record, and is kept in the project as a GeoTIFF; a
-notice says how many rows and octets were read. Rows are read alone from
-a record of one field with simple packing, no bitmap and rows stored one
-after another (alternating rows too). Any other record (a bitmap,
-complex packing, columns stored one after another, a constant field,
-headers longer than 4,096 octets, several messages or fields in the
-range) is downloaded whole and cut to the same box, and a notice says
-why. A box that reaches past the record's grid gives a layer that ends
-where the grid does, and a notice says so once it reaches more than a
-cell past (a grid round the globe ends within a cell of the world's
-edges); a box outside the record is refused, and so is one across the
-antimeridian (west greater than east): give one box on each side. The
+line), only the record's headers and the rows of the box are downloaded:
+its first 4,096 octets, then, when its sections or its bitmap go on past
+those, the rest of them, where the section lengths say (at most eight
+reads), then one range for the rows, unless the headers' reads already
+hold them: the layer holds the cells the box touches, placed and named
+as in the whole record, and is kept in the project as a GeoTIFF, with
+the address, the range and the box it was read from (Layer Properties'
+Source tab shows them and Copy Path gives the address, without its keys,
+as a saved file keeps it): a project opened again holds the same window,
+read from the project alone; a notice says how many rows and octets were
+read. Rows are read alone from a record of one field with simple packing
+and rows stored one after another (alternating rows too), with or
+without a bitmap: with one, the bitmap is read whole and its bits
+counted to find where each row's values start, and the points it masks
+have no value. Any other record (complex or CCSDS packing, a predefined
+bitmap, columns stored one after another, a constant field, headers in
+more than eight reads, several messages or fields in the range) is
+downloaded whole and cut to the same box, and a notice says why. A box
+that reaches past the record's grid gives a layer that ends where the
+grid does, and a notice says so once it reaches more than a cell past (a
+grid round the globe ends within a cell of the world's edges); a box
+outside the record is refused. A box across the antimeridian (west
+greater than east, such as <code>[170, -50, -170, -30]</code>) is read
+too: its rows hold every longitude, so the layer is the box's cells on
+each side, laid out as one from its west edge (longitudes past 180° on
+its east side). A grid round the globe is read across its seam; a grid
+that ends short of the antimeridian gives its side of the box, and the
+notice that the box reaches past the grid. Where such a grid has cells
+inside the box on both sides that don't meet in one grid, the side of
+fewer columns is left out, and a notice says how many columns and where
+(loss code <code>dropped.cells</code>), and how to have them: a box on
+each side of the antimeridian where the grid, as laid out, has them
+within ±180°, else the whole record (without <code>"bbox"</code>). The
 record's closing <code>7777</code> isn't looked at when rows are read
 alone. Keys for other kinds of address (<code>"crs"</code>,
 <code>"layer"</code>, <code>"x"</code>, <code>"y"</code> and the like)
 are refused with a box. Values past the range of 32-bit floats are
-counted over the box's cells; in a record downloaded whole the notice
-says they are the whole record's. In the app, and for a plugin's command
-it runs, the rows are read off the frame, listed in the status bar with
-how much has come and a Cancel, as a download is; each request waits at
-most a minute.</td>
+counted over the box's cells; with a bitmap, whose masked cells have no
+value either, the notice counts them over the rows read, and in a record
+downloaded whole over the whole record. In the app, and for a plugin's
+command it runs, the rows are read off the frame, listed in the status
+bar with how much has come and a Cancel, as a download is; each request
+waits at most a minute.</td>
+</tr>
+<tr>
+<td>GrADS gridded binary</td>
+<td><code>.ctl</code>, with the data file its <code>DSET ^name</code>
+names in the same folder</td>
+<td>Add Data by path (desktop, command line and Python), or From URL… by
+the <code>.ctl</code>'s address (<code>layer.addUrl</code>; the browser
+takes the same download path, which hasn't been tried there yet)</td>
+<td>Weather and climate grids as GrADS writes them (INPE's GOES
+products, for one), read natively: the descriptor's
+<code>XDEF</code>/<code>YDEF</code> (<code>LINEAR</code>, or evenly
+spaced <code>LEVELS</code>), <code>ZDEF</code>, <code>TDEF</code>,
+<code>VARS</code>, <code>UNDEF</code>, <code>OPTIONS yrev</code>,
+<code>zrev</code>, <code>sequential</code>, <code>big_endian</code>,
+<code>little_endian</code> and <code>byteswapped</code>, and the file,
+time and grid headers and trailers (the last four in whole 4-byte words,
+as GrADS reads them; <code>THEADER</code>, <code>XYHEADER</code> and
+<code>XYTRAILER</code> not with <code>sequential</code>). Values are
+4-byte floats, or the integers a variable's units give
+(<code>-1,40,1</code>, <code>-1,40,2</code>, <code>-1,40,2,-1</code>,
+<code>-1,40,4</code>), as stored (a scale written in the description,
+such as "(x10)", isn't applied). A file that names no byte order is read
+little-endian. The first variable is read, at its first level and first
+time, a row at a time; a notice names what else the file holds (loss
+code <code>dropped.feature</code>). Reload Data isn't offered when only
+the data file changes on disk, as the <code>.ctl</code> alone is
+watched. Cells equal to <code>UNDEF</code> are no data, and a notice
+counts them; <code>"undef": false</code> (<code>layer.addData</code>,
+<code>layer.addUrl</code>) keeps them as values instead, the grid then
+having no no-data value, and the notice says they are kept (an
+<code>UNDEF</code> that isn't a finite number, such as NaN, still reads
+as no data). A grid with no cell equal to <code>UNDEF</code> is left as
+read. A <code>.ctl</code> added by path whose cells were kept keeps that
+choice, so the project reads them as values again (and requires
+<code>grads-undef-kept</code>); by address, or for a data file read with
+<code>"ctl"</code> (below), the GeoTIFF the project keeps of them has no
+no-data value. A <code>TDEF</code> that disagrees with the file's size
+is said, and the first grid is still read. The grid is read as WGS 84
+longitude/latitude, which a notice says is assumed, and one whose
+longitudes lie at or past 180° is moved to −180…180°. Templates,
+<code>PDEF</code>, <code>EDEF</code>, <code>DTYPE</code> and the other
+layouts are refused, naming the keyword, as is a data file named outside
+the descriptor's folder, and a grid off the globe (rows past ±90°, or
+columns starting past ±360° or spanning more than 360°). By address, the
+<code>.ctl</code> is fetched, then the data file its
+<code>DSET ^name</code> names beside it (same folder, the address's
+query kept; a name that starts with a letter or digit and holds only
+letters, digits and <code>. _ - + ~</code>), whole and within the
+download limit the two share, and a grid too large to hold is refused
+before the data file is asked for; the same first variable, level and
+time is read, with the same notices, and the grid is kept in the project
+as a GeoTIFF (a notice says so): the <code>.ctl</code> and its data file
+aren't fetched again when the project opens. An upload of the
+<code>.ctl</code> alone is refused, as its data file doesn't come with
+it; a <code>"layer"</code> or <code>"crs"</code> given is ignored, and a
+notice says so. A data file published without a <code>.ctl</code>
+(INPE's daily <code>.bin</code> files) is read with a descriptor given
+as text: <code>"ctl"</code> on Add Data by path
+(<code>layer.addData</code>) or on <code>layer.addUrl</code> with the
+data file's address. Its <code>DSET</code> line and any
+<code>OPTIONS template</code> are set aside (a notice says so), the file
+is read whole, and the grid is kept in the project as a GeoTIFF;
+<code>"ctl"</code> with a <code>.ctl</code>, or with a file of another
+format, is refused; a <code>null</code> one is the same as none, and
+read options a data file has no use for (<code>"layer"</code>,
+<code>"crs"</code>, <code>"x"</code>, <code>"y"</code>,
+<code>"where"</code>, <code>"start"</code>, <code>"bounds"</code>,
+<code>"coverageCrs"</code>…; <code>"format"</code> too, though
+<code>layer.addUrl</code> refuses <code>"format": "grib"</code> without
+<code>"bytes"</code> first) are said ignored.</td>
 </tr>
 <tr>
 <td>SRTM height tile</td>
@@ -2109,6 +2945,68 @@ vertical datum (EGM96, or mean sea level) is said once, as for
 SRTM.</td>
 </tr>
 <tr>
+<td>Arc/Info binary grid (ESRI GRID)</td>
+<td>a folder holding <code>hdr.adf</code>, or that
+<code>hdr.adf</code></td>
+<td>Add Data by path (desktop, command line and Python)</td>
+<td>A folder of <code>.adf</code> files as ArcGIS wrote them by default,
+read natively as one band of whole numbers (integer cells; constant, raw
+and run-length blocks; grids of several tile files). The layer is named
+for the folder and saved with it, whichever of the two was added, and a
+folder is a grid whatever its name ends in (<code>rain.lpk</code>,
+<code>x.dbf</code> and an <code>x.gdb</code> without its
+<code>a00000001.gdbtable</code> included); when the folder wouldn't be
+read from the header added (an <code>Hdr.Adf</code> alone in it, or
+<code>HDR.ADF</code> beside a <code>hdr.adf</code>, which is read
+first), the layer is saved with that header instead (on a file system
+that ignores case, <code>HDR.ADF</code> and <code>hdr.adf</code> are
+different names to this check, so a header added in the other case is
+saved too, which reads the same file). A folder that is also a Zarr
+store or a File Geodatabase is read as that (its <code>hdr.adf</code>
+named on its own is still a grid). Mosaic Rasters and a STAC mosaic's
+list take no grid folder: it is not read as a grid (a folder named like
+a raster or list file is refused as not a regular file), so add the grid
+first and mosaic the layer. A block holding a run of no cells is refused
+as corrupt. An empty block and the no-data cells are no data. Not read
+yet, and refused with a message that says which: CCITT-compressed blocks
+(type <code>0xFF</code>), floating-point grids, a grid with a tile file
+missing, and one larger than RustGIS holds at once. The grid's own
+<code>prj.adf</code> isn't read: a grid whose bounds fit
+longitude/latitude is read as WGS 84, and a notice
+(<code>assumed.crs</code>) says so; any other is refused. A
+<code>"crs"</code> or <code>"layer"</code> given is ignored, and a
+notice says so. <code>vat.adf</code> and the <code>.vat.dbf</code>
+beside the folder aren't read yet, and a notice
+(<code>dropped.value-table</code>) says when either is present; a grid
+in a zip or by address isn't read (#4633).</td>
+</tr>
+<tr>
+<td>HDF4 (HDF-EOS2, MODIS land products)</td>
+<td><code>.hdf</code></td>
+<td>Add Data, From URL…, or upload (desktop, browser, command line and
+Python)</td>
+<td>Read natively, without GDAL. A file holds several rasters (the
+fields of its grids): the first is added and a notice names the others;
+<code>"layer"</code> picks one, by its field's name, or by its grid's
+too (<code>"MODIS_Grid_500m_2D":sur_refl_b01_1</code>) when two grids
+share it (the field's name alone reads the first, and a notice names the
+other). Fill values are no data, and a scale and offset the file gives
+are applied as for a GeoTIFF (value × scale + offset; some MODIS
+products mean their scale factor as a divisor, so check the product's
+guide, and add with <code>"scaled": false</code> for the values as
+stored). Values 32-bit floats can't hold are rounded, and a notice
+counts them. A grid larger than RustGIS holds at once is read at every
+second cell or fewer. Damaged variables, and ones of an unknown type,
+are left out, and a notice counts and names them. A raster that doesn't
+say its coordinate system is read as WGS 84 when its bounds fit, and a
+notice says so; otherwise give <code>"crs"</code>. Swaths, plain arrays
+without a grid, rotated grids and longitudes from 0 to 360° aren't read;
+a file added by its path on the desktop goes through GDAL for these,
+where it is installed. An uploaded or downloaded file is kept whole in
+the project. HDF5 files named <code>.hdf</code> are in the next
+row.</td>
+</tr>
+<tr>
 <td>Rasters GDAL reads</td>
 <td><code>.img</code>, <code>.dem</code>, <code>.nc</code>,
 <code>.nc4</code>, <code>.hdf</code>, <code>.hdf5</code>,
@@ -2131,6 +3029,20 @@ file is read, not only when it is added; otherwise give
 </tr>
 </tbody>
 </table>
+<p>A local GeoTIFF can take its north-up transform and coordinate system
+from the adjacent GDAL <code>.aux.xml</code> sidecar. For each field it
+supplies, the sidecar takes precedence over the embedded georeferencing,
+matching GDAL's default order. A <a
+href="loss-codes.html#dropped.georeference">loss notice</a> names the
+fields that differ and are replaced. Loading records the selected
+sidecar and its metadata. Original image grids, Identify, and tools
+reading part or all of a displayed TIFF use the same metadata. Use
+Reload Data after editing the TIFF or its sidecar. A usable embedded
+no-data value takes precedence over sidecar no-data. If unsupported
+sidecar metadata prevents reading in place, Add Data reports the reason
+and uses the ordinary file reader. <a
+href="https://gdal.org/en/stable/drivers/raster/gtiff.html#georeferencing">GDAL
+GeoTIFF georeferencing</a></p>
 <p>For GDAL subdatasets, the notice counts the other variables, names at
 most the first 20, and counts any names omitted from that list.</p>
 <p>Pixels are held as 32-bit floats: whole numbers are exact up to
@@ -2154,7 +3066,7 @@ the rounded values, says so again.</p>
 <td>Raster tiles</td>
 <td>XYZ/TMS template (<code>{z}/{x}/{y}</code>, <code>{-y}</code>,
 <code>{s}</code>, <code>{q}</code>), WMS
-(<code>{bbox-epsg-3857}</code>)</td>
+(<code>{bbox-epsg-3857}</code>), or a TileJSON address</td>
 <td>Home › Add › Basemap › Add Tile Layer</td>
 <td>PNG, JPEG and WebP.</td>
 </tr>
@@ -2168,8 +3080,8 @@ Shortbread schemas.</td>
 </tr>
 <tr>
 <td>MapLibre styles</td>
-<td><code>style.json</code></td>
-<td>Add Tile Layer</td>
+<td><code>style.json</code>: a web address, or a desktop file</td>
+<td>Add Tile Layer (or <strong>Style File…</strong>)</td>
 <td>A supported subset of vector and raster sources, sprites,
 expressions and zoom functions; see <a href="maps.html#basemaps">Maps and
 Basemaps</a> for styling limits.</td>
@@ -2216,14 +3128,20 @@ session: a project saved there asks for the file again.</td>
 <td>Data › Export (<code>share.exportLayer</code>)</td>
 <td>The Export Features dialog picks the format; the chosen extension is
 appended when needed. In the web app it downloads any vector format
-below except GeoPackage and FlatGeobuf (a Shapefile as one zip). A
-streamed layer exports its whole source: on the desktop, to GeoJSON,
-CSV, FlatGeobuf, GeoPackage or GeoParquet a chunk at a time with no
-limit on its size (a GeoParquet source's row groups are read whole, so
-on the desktop each holds at most 16,777,216 rows; a layer read in place
-from the GeoPackage it goes into is read whole first), otherwise loaded
-whole (see <a href="data.html">Streamed layers</a>); remote sources on the
-web must be downloaded first.</td>
+below except GeoPackage (a Shapefile as one zip). A streamed layer
+exports its whole source: on the desktop, to GeoJSON, CSV, FlatGeobuf,
+GeoPackage or GeoParquet a chunk at a time with no limit on its size (a
+GeoParquet source's row groups are read whole, so on the desktop each
+holds at most 16,777,216 rows; a layer read in place from the GeoPackage
+it goes into is read whole first), otherwise loaded whole (see <a
+href="data.html">Streamed layers</a>); remote sources on the web must be
+downloaded first. GeoJSON writes each feature's properties in the
+layer's field order, and so does Publish to Source
+(<code>source.publish</code>) to a <code>.geojson</code> file. On
+export, GeoJSON keeps the first occurrence of each exact name and
+reports any repeats it renames. For example, fields <code>v</code>,
+<code>v</code>, <code>v_1</code> become <code>v</code>,
+<code>v_2</code>, <code>v_1</code>.</td>
 </tr>
 <tr>
 <td>GeoPackage</td>
@@ -2238,8 +3156,15 @@ A layer holding more than one kind of geometry (a GeoJSON of points and
 polygons, say) is written whole, in a <code>GEOMETRY</code> column,
 which holds any kind; a layer of one kind gets that kind's column.
 Unique feature ids that fit signed 64-bit integers are kept; otherwise
-SQLite assigns new ids. Date fields are written as <code>DATE</code> and
-date-time fields as <code>DATETIME</code>
+SQLite assigns new ids. A standalone table's whole-number
+<code>fid</code> field is written as the key when every row has a value
+of its own there (as GDAL writes it), so a table added and exported
+again keeps its columns; otherwise, and in a feature layer, a
+<code>fid</code> field is a column beside a new key named
+<code>fid_1</code> (or the next such name free; without a
+<code>fid</code> field the key is <code>fid</code>), which a standalone
+table keeps as its key when exported again. Date fields are written as
+<code>DATE</code> and date-time fields as <code>DATETIME</code>
 (<code>2026-03-05T12:30:00.000Z</code>): one with a zone in UTC, as
 GeoPackage asks, with a notice counting those that had another offset
 (the moment is kept, the offset isn't); one without a zone without the
@@ -2251,16 +3176,36 @@ same export run twice writes the same file.</td>
 <tr>
 <td>GeoParquet (<code>.parquet</code>, <code>.geoparquet</code>)</td>
 <td>Data › Export</td>
-<td>GeoParquet 1.1: WKB geometry in the layer's coordinate system when
-it has an EPSG code (given as PROJJSON in the file), else WGS 84, Zstd
-level 9 compression, row groups of up to 65,536 features and a
-<code>bbox</code> covering column with byte-stream-split encoding. The
-covering keeps spatial range reads available; compression favours
+<td>GeoParquet 1.1 by default: WKB geometry in the layer's coordinate
+system when it has an EPSG code (given as PROJJSON in the file), else
+WGS 84, Zstd level 9 compression, row groups of up to 65,536 features
+(fewer when they'd hold more than about 128 MiB of coordinates and
+values, so a layer of very large polygons is written in smaller groups)
+and a <code>bbox</code> covering column with byte-stream-split encoding.
+The covering keeps spatial range reads available; compression favours
 smaller files over export speed. Reading the file needs Zstd support,
 and reading its <code>bbox</code> column needs byte-stream-split
 support, which current GDAL, PyArrow and DuckDB have and some older
-readers lack (some of those refuse the file). A standalone table without
-geometry writes plain Parquet.</td>
+readers lack (some of those refuse the file). <strong>Version</strong>
+in Export Features (<code>"geoparquet": "2.0"</code>) writes GeoParquet
+2.0 instead: the geometry column takes Parquet's <code>GEOMETRY</code>
+type, with the coordinate system inline as PROJJSON (none for WGS 84
+longitude/latitude, the type's default), and each row group's statistics
+give its bounding box and geometry types, which readers use to skip row
+groups outside an area, so the <code>bbox</code> column is left out
+(<code>"covering": true</code> keeps it). GeoParquet 2.0 also writes the
+rows reordered by location, along a Hilbert curve through the centres of
+their boxes, so each row group covers a small area and a read of one
+area skips more of the file; <strong>Reorder rows by location</strong>
+in Export Features (<code>"spatialOrder"</code>) turns that off, or on
+for 1.1. A layer read in place that is written from its source a chunk
+at a time keeps the order it is read in, and one exported through a
+definition query that reads <code>@row_number</code> keeps the layer's
+order; the export says so when the rows would otherwise have been
+reordered. A reader that predates Parquet's geometry type sees a plain
+binary column or refuses the file, so 1.1 is read more widely. A
+standalone table without geometry writes plain Parquet, which these
+options don't change.</td>
 </tr>
 <tr>
 <td>Shapefile</td>
@@ -2292,8 +3237,11 @@ drawable left is counted with the features left out.</td>
 <td>In the layer's coordinate system (see below), with a spatial index.
 Features are written in spatial-index order, so record order can change;
 keep an attribute key to match records after export. Features without
-geometry are left out (and reported). Desktop only: the writer needs a
-temporary file, which the browser doesn't have.</td>
+geometry are left out (and reported). The web app estimates up to 256
+MiB for writer staging, with a separate 256 MiB cap on reading features
+for a download. It also holds the finished download in memory. If an
+export exceeds these limits, export a smaller layer or use the desktop
+app.</td>
 </tr>
 <tr>
 <td>KML, KMZ, GPX</td>
@@ -2304,11 +3252,24 @@ KML/KMZ writes a text field named exactly <code>description</code> as
 the placemark description, keeping its text and column name on
 re-import. A description containing characters XML 1.0 cannot represent
 is refused with a count and feature location. KML/KMZ write non-null
-attributes to extended data. The export reports fields omitted because
-they have no non-null values in the placemarks written. Reserved-name
-collisions are reported when read. GPX writes only the name and
-geometry, so other attributes are not kept, and the export names them.
-Features without geometry are left out.</td>
+attributes to extended data. A text field named exactly <code>id</code>
+is explicitly typed as a string, preserving numeric-looking identifiers
+and whitespace on re-import. Fields with no value in the first placemark
+are named there without one, so a column that is null throughout is kept
+when RustGIS reads the file. A file with no placemarks names them in a
+Schema. Blank field names and empty declarations coalesced into fixed
+KML columns cannot retain their original definition and are reported.
+Reserved-name collisions are reported when read. KML/KMZ write heights
+as absolute altitudes in metres above EGM96, leaving out the third
+number at a vertex without one. Some programs read such gaps as zero,
+which the export reports. GPX writes names and geometry, with an
+elevation in metres at each waypoint or track point that has one, and
+reports other attributes it leaves out. An <code>ele</code> field value
+that matches the elevation of its waypoint is already in the file.
+Polygon holes and their heights are left out of GPX. Both formats report
+measures left out and write height numbers as held, reporting an unknown
+or different vertical reference. Features without geometry are left
+out.</td>
 </tr>
 <tr>
 <td>GeoJSON, KML, GPX, CSV, CSV with WKT</td>
@@ -2328,7 +3289,22 @@ memory limit.</td>
 <td>Untiled GeoTIFF by default; <code>"cog": true</code> writes
 512-pixel tiles, Deflate compression and overviews. Writes the loaded
 raster's resolution (an overview when that is what was opened), the
-selected band or its colour bands. A WMS, WMTS or XYZ tile layer
+selected band (<code>"band": 2</code>; the first by default) or, for a
+colour raster, its colour bands. The menu's Export Raster has no band
+choice and sends no <code>band</code>, so it exports band 1 of a raster
+that isn't a colour one (a colour raster's colour bands);
+<code>"band"</code> is a parameter of the
+<code>share.exportRaster</code> command (<a
+href="data.html#rasters">example</a>). <code>"band": "all"</code> writes
+every band of a multiband raster that isn't a colour one in one GeoTIFF
+(not with <code>"cog"</code>, which holds one band; a colour raster,
+with or without <code>"cog"</code>, still writes its colour bands), with
+the layer's band names, no-data value and, as a single band does, 8-bit
+bytes or 32-bit floats. One exception to the no-data value: in a float
+file of an integer raster with an alpha band, alpha is divided by its
+opaque value, and when a valid alpha then equals the no-data value (a
+16-bit grey-and-alpha raster with no-data 1 and opaque alpha 65535, say)
+no-data is written as NaN instead. A WMS, WMTS or XYZ tile layer
 (<code>"tiles"</code>) is written as its tiles at one zoom, RGBA in Web
 Mercator (see <a href="sharing.html#exporting">Sharing</a>). The web app's
 Export Raster downloads an ordinary GeoTIFF.</td>
@@ -2336,22 +3312,23 @@ Export Raster downloads an ordinary GeoTIFF.</td>
 <tr>
 <td>PNG</td>
 <td>Publish › Export Map (<code>share.exportMap</code>)</td>
-<td>Configurable DPI, with labels, scale bar and tile credits.</td>
+<td>Configurable DPI, with labels, scale bar and credits.</td>
 </tr>
 <tr>
 <td>GeoTIFF of the map view</td>
 <td>Publish › Export Map to <code>.tif</code>
 (<code>share.exportMap</code>)</td>
 <td>The view as an RGB GeoTIFF in the map's projection, with labels but
-no scale bar; tile credits in the Copyright tag;
-<code>"cog": true</code> for a cloud-optimised one. Flat, untilted maps
-of the Earth only (see <a
+no scale bar; the map's credits (its tile layers' and other layers') in
+the Copyright tag; <code>"cog": true</code> for a cloud-optimised one.
+Flat, untilted maps of the Earth only (see <a
 href="sharing.html#exporting">Exporting</a>).</td>
 </tr>
 <tr>
 <td>PDF</td>
-<td>Layouts, reports, presentations and the map view (Print Map), as
-vectors; a layout's map frames georeferenced (GeoPDF)</td>
+<td>Layouts, reports, presentations and the map view (Publish › Export
+Map to <code>.pdf</code>, <code>share.exportMap</code>, or Print Map),
+as vectors; a layout's map frames georeferenced (GeoPDF)</td>
 <td></td>
 </tr>
 <tr>
@@ -2393,9 +3370,18 @@ can't describe goes into a Shapefile in its own coordinates without a
 notice says which. GeoParquet takes a system by its EPSG code only,
 which older RustGIS releases read too; a system without one is written
 in WGS 84, with a notice. A reader that ignores the file's
-<code>crs</code> takes projected coordinates for degrees. A layer made
-in RustGIS defaults to WGS 84. <code>share.exportLayer</code> takes
-<code>"crs"</code> to choose another, such as
+<code>crs</code> takes projected coordinates for degrees. For a layer
+without a system of its own, the default is the <a
+href="maps.html#the-projects-coordinate-system">project's coordinate
+system</a> where usable, otherwise WGS 84. If the project's vertical
+system doesn't match the layer's heights or their reference is unknown,
+the notice names the system used for x and y. GeoPackage, FlatGeobuf and
+GeoParquet can still record the layer's own named vertical system
+alongside it. If a known height reference can't be written, the export
+says so (<a
+href="loss-codes.html#dropped.vertical-crs"><code>dropped.vertical-crs</code></a>).
+<code>share.exportLayer</code> takes <code>"crs"</code> to choose
+another, such as
 <code>{"layer": "Parcels", "path": "parcels.gpkg", "crs": "EPSG:4647"}</code>.
 GeoJSON, KML and GPX are always written in WGS 84. CSV is written in WGS
 84 (<code>longitude</code> and <code>latitude</code>) unless a
@@ -2408,21 +3394,74 @@ one in an x and a y column. Each takes the first name no field has:
 <code>northing</code>, then <code>y_1</code> and so on. A notice says
 which system it is, since a CSV file can't; give the same system when
 adding the file back.</p>
-<p>RustGIS keeps x and y only. When a source has Z or M values (heights
-or measures), adding it says they were dropped, and exporting or
-converting the layer (or exporting a standalone table that holds
-geometry), or sharing it as a web map, web layer or OGC API Features,
-says what's written lacks them. Shapefile, GeoPackage, GeoParquet,
-FlatGeobuf, PostGIS, SQL Server, File Geodatabase, GeoJSON, KML
-(altitudes other than 0), GML and CSV WKT columns are checked; sources
-read through GDAL or DuckDB aren't yet. GPX elevations and LiDAR heights
-are kept as fields, and a File Geodatabase multipatch's heights as
-<code>z_min</code> and <code>z_max</code>. Where a source doesn't
-declare its dimensions, only a sample is checked: the first 16 rows of a
-GeoParquet file without geometry types (in its first row group), and the
-first 16 rows with a geometry of a GeoPackage table with optional Z or M
-(in the web app, its first 16 rows) or of an unconstrained PostGIS
-column.</p>
+<p>GeoJSON and TopoJSON keep the heights of their vertices: the third
+number of a position is its height, 0 is a height, and a vertex without
+one has none. A number past the third has no meaning there, so it is
+dropped, with a notice. A GeoPackage, a Shapefile, a FlatGeobuf, a
+GeoParquet and a PostGIS table keep heights and measures, read whole or
+in place, and Save Edits writes them back to a GeoPackage or PostGIS
+table with a place for them. A SQL Server table's are kept too, except
+those of curves and of geographies larger than a hemisphere, which the
+server makes straight without them, and so are a File Geodatabase's,
+except the measures of multipatches. Sources read through GDAL or DuckDB
+keep them too, and a layer converted to longitude/latitude keeps its
+heights as they were. GDAL makes curves straight without their measures,
+and without the heights of a <code>MULTISURFACE</code>; with a
+collection of curves, every shape of its kind is read in x and y. Adding
+the file says so. When a reader drops Z or M values (heights or
+measures), adding the layer says so. Exporting or converting that layer
+(or exporting a standalone table that holds geometry), or sharing it as
+a web map, web layer or OGC API Features, says what's written lacks
+them. A project keeps the heights and measures its features have, and
+GeoJSON written from it (an export, copied text, a web layer, OGC API
+Features, a tool or plugin given its features) has each vertex's height
+as the third number of its position; a vertex without one has two (GDAL,
+and programs that read through it, take such a vertex in a line or
+polygon with other heights as at 0, which an export says). GeoPackage,
+Shapefile, FlatGeobuf, GeoParquet 2.0 and PostGIS hold both, and a
+vertex without a value is NaN there. In a Shapefile every shape has
+heights when one does, and the format has a value for a missing measure
+but none for a missing height: an export with such a vertex writes NaN,
+never 0, and says how many features have one, as some programs may not
+take it. GDAL, and programs that read through it, take a Shapefile's
+measures only when its first shape has one, unless opened with
+<code>ADJUST_GEOM_TYPE=ALL_SHAPES</code>. GeoJSON and GeoParquet 1.1,
+which exports write unless 2.0 is asked for, have no place for measures,
+and CSV export with a WKT column holds heights and measures. KML, KMZ
+and GPX export heights and report measures left out. GPX omits elevation
+at vertices without a height. An export says how many features had
+values the output could not hold. RustGIS checks File Geodatabase
+multipatches, GeoJSON, KML, GML and WKT columns, and the curves of a SQL
+Server table or a source read through GDAL. LiDAR heights and photo
+altitudes are kept as fields, and a File Geodatabase multipatch's
+heights as <code>z_min</code> and <code>z_max</code>.</p>
+<p>CSV and workbooks keep WKT heights and measures. Collection members
+of one kind become one geometry in source order. A collection with
+several kinds gives each kind its own layer with the same attributes.
+Data Interop writes CSV with WKT Z, M or ZM and uses NaN for missing
+ordinates.</p>
+<p>GPX keeps the elevations of waypoints, routes and tracks as heights
+in an unknown vertical system (the format doesn't name one), and counts
+those of routes and tracks that aren't numbers.</p>
+<p>KML keeps vertex altitudes, including nonzero altitudes stored in
+clamped geometries. A clamped geometry with only zero altitudes has no
+stored heights. A layer with only absolute altitudes records EGM96
+(EPSG:5773). Layers containing clamped or relative altitudes use an
+unknown vertical system, and report the relative altitudes and any EGM96
+reference lost from absolute altitudes. Tracks use the enclosing
+MultiTrack's altitude mode when they do not declare one. GML keeps
+vertex heights and fourth ordinates as measures. GML records the
+vertical system or ellipsoid when the retained heights agree, and
+reports an unreadable vertical system. GML reports the loss of Z and M
+when boxes and envelopes become flat rings.</p>
+<p>LandXML points, alignments, parcels and TIN faces keep vertex
+elevations. Supported DXF points, lines, polylines and faces keep their
+placed vertex heights as well as the elevation field. Bulged DXF
+segments with different endpoint heights report the heights interpolated
+at sampled vertices. CityJSON and CityGML lines keep their vertex
+heights. City-model footprints keep height ranges as fields.</p>
+<p>An ArcGIS layer keeps the heights and measures its service gives,
+added whole or read by view.</p>
 <p>Exporting, converting or sharing a layer also repeats what adding it
 said about its positions. A coordinate system defined in a file whose
 datum has no shift to WGS 84 (a NAD 27 <code>.prj</code> without
@@ -2458,14 +3497,15 @@ set the one that does. Such a feature doesn't draw (the map says how
 many it leaves out), and each step that needs longitude/latitude (an
 export in WGS 84, a tool, an edit) leaves it out and says so, or refuses
 naming it where leaving it out would lose it (a write-back, a sync of an
-offline area holding it, a Field Package's list of changes) or a plugin
-tool takes the layer; written back in its own system, it is exact. A
-system that converts a place to beyond ±180.5° longitude or ±90.5°
-latitude (Web Mercator a billion metres east is 8983°) doesn't fit
-either: such a feature is kept and draws out of place. Shapefile,
-GeoJSON, CSV, MapInfo, DXF, LandXML, ArcGIS feature service answers,
-LiDAR point clouds, city models and whole reads of GeoPackage,
-FlatGeobuf, GeoParquet and PostGIS say so.</p>
+offline area holding it, a Field Package's list of changes brought back
+to a layer held in another system) or a plugin tool takes the layer;
+written back in its own system, it is exact. A system that converts a
+place to beyond ±180.5° longitude or ±90.5° latitude (Web Mercator a
+billion metres east is 8983°) doesn't fit either: such a feature is kept
+and draws out of place. Shapefile, GeoJSON, CSV, MapInfo, DXF, LandXML,
+ArcGIS feature service answers, LiDAR point clouds, city models and
+whole reads of GeoPackage, FlatGeobuf, GeoParquet and PostGIS say
+so.</p>
 <p>Coordinate systems of other bodies than the Earth (Mars, the Moon and
 the rest of the IAU's <code>IAU_2015</code> codes, or any datum whose
 ellipsoid isn't the Earth's) aren't read as such yet: every layer is
@@ -2546,15 +3586,28 @@ together, with any sidecars, or choose a ZIP. The override replaces the
 <code>.prj</code> before any conversion and applies to every Shapefile
 in a ZIP; other formats keep their own CRS. This adds a new layer, so
 existing layer edits and styles are not transferred.</p>
+<p>A member of a ZIP is named by the name stored, read as UTF-8, or,
+where that name isn't UTF-8, by its Info-ZIP Unicode Path field if it
+has a valid one. In a name stored in a code page such as Big5 without
+that field, the bytes that aren't UTF-8 become the replacement character
+(U+FFFD), and Add Data says how many names did.</p>
+<p>For Shapefiles in a ZIP, RustGIS matches decoded paths and base names
+ignoring ASCII case. If two members match the same <code>.shp</code>,
+<code>.dbf</code>, <code>.shx</code>, <code>.prj</code> or
+<code>.cpg</code> component, the entire ZIP is refused, even if it also
+contains unrelated layers. Keep each set in its own folder or remove
+duplicate copies. An explicit CRS replaces the <code>.prj</code> and an
+explicit dBASE encoding replaces the <code>.cpg</code>, so duplicates of
+a replaced component are ignored.</p>
 <p>A streamed layer cannot be changed by Define Projection. Use
 <strong>Load All Features</strong> first (up to the read limit), or
 import again with the override; streamed Shapefiles remember that
 override when the project reopens. Layers whose import lost geometry
 must be imported again.</p>
 <p>The same operations are available to scripts and the CLI:</p>
-<div class="sourceCode" id="cb5"><pre
-class="sourceCode json"><code class="sourceCode json"><span id="cb5-1"><a href="#cb5-1" aria-hidden="true" tabindex="-1"></a><span class="fu">{</span><span class="dt">&quot;cmd&quot;</span><span class="fu">:</span><span class="st">&quot;layer.defineProjection&quot;</span><span class="fu">,</span><span class="dt">&quot;params&quot;</span><span class="fu">:{</span><span class="dt">&quot;layer&quot;</span><span class="fu">:</span><span class="st">&quot;Parcels&quot;</span><span class="fu">,</span><span class="dt">&quot;crs&quot;</span><span class="fu">:</span><span class="st">&quot;EPSG:2263&quot;</span><span class="fu">}}</span></span>
-<span id="cb5-2"><a href="#cb5-2" aria-hidden="true" tabindex="-1"></a><span class="fu">{</span><span class="dt">&quot;cmd&quot;</span><span class="fu">:</span><span class="st">&quot;layer.addData&quot;</span><span class="fu">,</span><span class="dt">&quot;params&quot;</span><span class="fu">:{</span><span class="dt">&quot;path&quot;</span><span class="fu">:</span><span class="st">&quot;parcels.shp&quot;</span><span class="fu">,</span><span class="dt">&quot;crs&quot;</span><span class="fu">:</span><span class="st">&quot;EPSG:2263&quot;</span><span class="fu">}}</span></span></code></pre></div>
+<div class="sourceCode" id="cb6"><pre
+class="sourceCode json"><code class="sourceCode json"><span id="cb6-1"><a href="#cb6-1" aria-hidden="true" tabindex="-1"></a><span class="fu">{</span><span class="dt">&quot;cmd&quot;</span><span class="fu">:</span><span class="st">&quot;layer.defineProjection&quot;</span><span class="fu">,</span><span class="dt">&quot;params&quot;</span><span class="fu">:{</span><span class="dt">&quot;layer&quot;</span><span class="fu">:</span><span class="st">&quot;Parcels&quot;</span><span class="fu">,</span><span class="dt">&quot;crs&quot;</span><span class="fu">:</span><span class="st">&quot;EPSG:2263&quot;</span><span class="fu">}}</span></span>
+<span id="cb6-2"><a href="#cb6-2" aria-hidden="true" tabindex="-1"></a><span class="fu">{</span><span class="dt">&quot;cmd&quot;</span><span class="fu">:</span><span class="st">&quot;layer.addData&quot;</span><span class="fu">,</span><span class="dt">&quot;params&quot;</span><span class="fu">:{</span><span class="dt">&quot;path&quot;</span><span class="fu">:</span><span class="st">&quot;parcels.shp&quot;</span><span class="fu">,</span><span class="dt">&quot;crs&quot;</span><span class="fu">:</span><span class="st">&quot;EPSG:2263&quot;</span><span class="fu">}}</span></span></code></pre></div>
 <p><code>layer.addDataBytes</code>, <code>layer.addUrl</code> and
 <code>layer.addDownload</code> also accept <code>crs</code> for zipped
 Shapefiles. The source files and their <code>.prj</code> sidecars are
@@ -2602,7 +3655,21 @@ color-relief <code>.txt</code>, GMT <code>.cpt</code></td>
 href="cartography.html#color-ramps-from-other-tools">Custom color
 ramps</a>.</td>
 </tr>
+<tr>
+<td>Tone curves</td>
+<td>Photoshop curves <code>.acv</code> (versions 1 and 4)</td>
+<td>Read and written as a raster layer's tone curve; curves listed in
+order are composite, red, green and blue (a version 1 file's bitmap
+header sends each to the channel its bit names). A <code>Crv </code>
+extension after the curves names each curve's channel: each channel it
+names takes its curve (a different curve it replaces is counted as
+<code>dropped.curve</code>), and the others keep theirs. Other bytes
+after the curves refuse the file. A curves file dropped on the desktop
+window opens as the selected raster's tone curve. See <a
+href="data.html">Tone curve</a>.</td>
+</tr>
 </tbody>
 </table>
+<footer>RustGIS user guide, built from <code>docs/user-guide</code> for offline reading. Pictures load from the website, so without a connection they show their captions. The newest version is on the site. <a href="index.html">All chapters</a>.</footer>
 </body>
 </html>
