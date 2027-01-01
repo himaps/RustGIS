@@ -6476,11 +6476,10 @@ fn popup(app: &mut RustGisApp, ui: &mut Ui, rect: Rect) {
     }
     egui::Area::new(area).fixed_pos(pos).order(egui::Order::Middle).show(ui.ctx(), |ui| {
         // An Area's ui is bounded by last frame's rect, which would keep a popup shortened by the
-        // grip from growing again; leave room for the cap, the 1px borders and the gaps above and
-        // below a picture (or the one gap between header and rows).
-        let gaps = if picture.is_some() { 2.0 } else { 1.0 };
-        let slack = 2.0 + gaps * ui.spacing().item_spacing.y;
-        ui.set_max_height(limit.y + slack);
+        // grip from growing again. Bound it by the map view instead: the popup never outgrows the
+        // view, so the rows keep their 40px floor even when the header and a picture fill up a
+        // small cap, and a shrunk popup can grow back to the full content height.
+        ui.set_max_height(rect.height());
         let frame = egui::Frame::NONE
             .fill(t.menu)
             .stroke(Stroke::new(1.0, t.border_strong))
@@ -6725,6 +6724,8 @@ fn popup(app: &mut RustGisApp, ui: &mut Ui, rect: Rect) {
                 ui.ctx().data(|m| m.get_temp::<PopupGripDrag>(drag_id)).unwrap_or_else(|| fresh(height_limited))
             };
             if !drag.active {
+                // A mostly sideways frame is width travel: its vertical part is drift and drops
+                // out of the buffer, so only genuinely upward motion starts a shrink.
                 if d.y != 0.0 && d.y.abs() > d.x.abs() {
                     drag.up = (drag.up - d.y).max(0.0);
                     if d.y < 0.0 && drag.up >= POPUP_GRIP_SHRINK_SLOP {
@@ -9376,6 +9377,46 @@ mod tests {
         assert!((up.height() - want).abs() <= 1.5, "2px above the press the popup is {want}px, not {}", up.height());
         h.drop_at(at + vec2(0.0, -2.0));
         h.run_steps(2);
+    }
+
+    /// Upward drift on mostly sideways frames is width travel: it neither shrinks the popup nor
+    /// carries into the vertical phase that follows; only that phase's upward travel shrinks it.
+    #[test]
+    fn the_popup_grip_ignores_upward_drift_on_sideways_frames() {
+        let rows = 10;
+        let mut h = popup_harness(vec2(1000., 700.), feature_of("Medium", 9));
+        let full = popup_panel(&h, "Medium", rows);
+        let at = grip_drag_point(&h);
+        h.drag_at(at);
+        h.run_steps(1);
+        // Diagonal, mostly sideways: the 3px of upward drift per frame is width travel.
+        for step in 1..=4 {
+            h.hover_at(at + vec2(10.0 * step as f32, -3.0 * step as f32));
+            h.run_steps(2);
+            let now = popup_panel(&h, "Medium", rows).height();
+            assert!((now - full.height()).abs() <= 1.5, "drift on sideways frames keeps the height: step {step} is {now}");
+        }
+        // The vertical phase: pure upward frames, ending 26px above the drift's end.
+        for top in [-14.0, -26.0, -38.0] {
+            h.hover_at(at + vec2(40.0, top));
+            h.run_steps(2);
+        }
+        let shrunk = popup_panel(&h, "Medium", rows).height();
+        assert!((full.height() - shrunk - 26.0).abs() <= 1.5, "the vertical phase shrinks 26px: {} -> {shrunk}", full.height());
+        h.drop_at(at + vec2(40.0, -38.0));
+        h.run_steps(2);
+    }
+
+    /// At the minimum cap a picture row must not squeeze the attribute rows below their 40px floor.
+    #[test]
+    fn a_min_cap_popup_with_a_picture_keeps_room_for_the_rows() {
+        let mut h = popup_harness(vec2(1000., 700.), json!({"name": "Photo", "photo": "https://example.com/a.jpg"}));
+        h.ctx.data_mut(|d| d.insert_temp(egui::Id::unique("identify_popup_limit"), vec2(POPUP_LIMIT_DEFAULT.x, POPUP_LIMIT_MIN.y)));
+        h.run_steps(2);
+        let panel = popup_panel(&h, "Photo", 2);
+        // Header + picture row + the 40px rows floor + borders and gaps: about 150px. Before the
+        // Area was bounded by the view, the rows sank to about 29px and the popup stayed under 140.
+        assert!(panel.height() >= 140.0, "the rows keep their floor: the popup is only {}", panel.height());
     }
 
     #[test]
