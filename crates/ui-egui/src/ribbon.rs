@@ -7469,24 +7469,31 @@ fn worldview_menu(app: &mut RustGisApp, ui: &mut Ui) {
     use crate::worldviewui::name;
     use rustgis_engine::sample::{self, Worldview};
     let label = format!("{}\n{}", tl!("Worldview"), name(sample::worldview()));
-    big_form_menu(ui, app, "globe_view", &label, "Whose borders the sample countries and the basemap outline show.", holds_settings(move |ui, app| {
-        // Looked up only while the menu is open: `auto` reads the system's time zone and locale.
-        let wanted = crate::worldviewui::wanted(app);
-        let auto = ui.radio(app.ui.worldview == crate::i18n::AUTO, tl!("Automatic (system)"));
-        if auto.clicked() {
-            let _ = app.run("ui.worldview", json!({"worldview": crate::i18n::AUTO}));
-        }
-        picked(ui, &auto);
-        ui.separator();
-        for w in Worldview::all() {
-            let sel = app.ui.worldview != crate::i18n::AUTO && w == wanted.worldview;
-            let row = ui.radio(sel, name(w));
-            if row.clicked() {
-                let _ = app.run("ui.worldview", json!({"worldview": w.code()}));
+    big_form_menu(
+        ui,
+        app,
+        "globe_view",
+        &label,
+        "Whose borders the sample countries and the basemap outline show.",
+        holds_settings(move |ui, app| {
+            // Looked up only while the menu is open: `auto` reads the system's time zone and locale.
+            let wanted = crate::worldviewui::wanted(app);
+            let auto = ui.radio(app.ui.worldview == crate::i18n::AUTO, tl!("Automatic (system)"));
+            if auto.clicked() {
+                let _ = app.run("ui.worldview", json!({"worldview": crate::i18n::AUTO}));
             }
-            picked(ui, &row);
-        }
-    }));
+            picked(ui, &auto);
+            ui.separator();
+            for w in Worldview::all() {
+                let sel = app.ui.worldview != crate::i18n::AUTO && w == wanted.worldview;
+                let row = ui.radio(sel, name(w));
+                if row.clicked() {
+                    let _ = app.run("ui.worldview", json!({"worldview": w.code()}));
+                }
+                picked(ui, &row);
+            }
+        }),
+    );
 }
 
 /// The interface language picker (Settings › Language).

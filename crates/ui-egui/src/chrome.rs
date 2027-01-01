@@ -212,7 +212,8 @@ pub fn header(app: &mut RustGisApp, ui: &mut Ui) {
                 // project name drop out when there is no room. With the tabs in the header they
                 // carry the names, and the title stands down (as the prototype's after state does).
                 if !app.ui.tabs_in_header {
-                    let title = crate::i18n::shaped(&format!("{}{}", app.session.project.name, if app.session.dirty() { " •" } else { "" }));
+                    let title =
+                        crate::i18n::shaped(&format!("{}{}", app.session.project.name, if app.session.dirty() { " •" } else { "" }));
                     // Paint the separator separately so a right-to-left map name does not make the
                     // shaper reverse the separator onto the far side of the map name.
                     let sep = "  —  ";

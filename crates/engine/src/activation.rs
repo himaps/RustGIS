@@ -131,10 +131,10 @@ pub struct License {
 pub enum Status {
     /// Activated: the license is on file and its machine code is this machine's.
     Activated { license: License },
-/// A trial an older build wrote: `left_days` remaining as of now, `not_started` when the
-/// license file has not named a start date yet (no license at all), `ends_date` the trial's
-/// last day, `YYYY-MM-DD` UTC. Judged for the gate's display only — it never lets the app
-/// open (the distribution is registration-only, [`Status::allowed`]).
+    /// A trial an older build wrote: `left_days` remaining as of now, `not_started` when the
+    /// license file has not named a start date yet (no license at all), `ends_date` the trial's
+    /// last day, `YYYY-MM-DD` UTC. Judged for the gate's display only — it never lets the app
+    /// open (the distribution is registration-only, [`Status::allowed`]).
     Trial { left_days: i64, not_started: bool, ends_date: Option<String> },
     /// The trial is finished, or the clock was rolled back; no path back from here.
     Expired { clock_anomaly: bool },

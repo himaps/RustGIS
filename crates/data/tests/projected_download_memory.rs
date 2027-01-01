@@ -91,7 +91,9 @@ fn measure(case: &str) {
         }
         let crs = if case == "shp" { Crs::from_epsg(32632).unwrap() } else { Crs::LonLat };
         let limit = Limit::new(ROOM);
-        said = rustgis_data::io::write_bytes_noted_within(&ds, format, crs, "t", Default::default(), &limit, None).err().map(|e| e.to_string());
+        said = rustgis_data::io::write_bytes_noted_within(&ds, format, crs, "t", Default::default(), &limit, None)
+            .err()
+            .map(|e| e.to_string());
         passed = limit.passed();
     });
     if let Some(grew) = grew {

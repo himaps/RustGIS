@@ -163,7 +163,7 @@ fn a_large_value_or_shape_is_not_copied_for_a_download() {
     let ds = large_shape_after_a_large_table(vertices());
     let limit = Limit::new(SHARED_ROOM);
     let grew = growth(|| {
-assert!(rustgis_data::io::write_bytes_noted_within(&ds, "shp", Crs::LonLat, "t", Default::default(), &limit, None).is_err());
+        assert!(rustgis_data::io::write_bytes_noted_within(&ds, "shp", Crs::LonLat, "t", Default::default(), &limit, None).is_err());
     });
     assert!(limit.passed());
     if let Some(grew) = grew.filter(|g| *g >= TABLE as u64 + MOST) {

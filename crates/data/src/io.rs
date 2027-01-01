@@ -1316,7 +1316,8 @@ fn lonlat_extent_placed(ds: &Dataset, crs: Crs, placed: Option<rustgis_geom::Ext
 
 /// [`write_bytes_in`] for a dataset already in `crs`'s coordinates.
 fn projected_bytes(ds: &Dataset, ext: &str, crs: Crs, geojson: Option<&GeoJsonExportOptions>) -> Result<(Vec<u8>, usize)> {
-    projected_bytes_within(ds, ext, (crs, ParquetLayout::default()), &Limit::none(), None, geojson).map(|(bytes, left_out, _)| (bytes, left_out))
+    projected_bytes_within(ds, ext, (crs, ParquetLayout::default()), &Limit::none(), None, geojson)
+        .map(|(bytes, left_out, _)| (bytes, left_out))
 }
 
 /// [`projected_bytes`] within `limit` ([`write_bytes_noted_within`]); `geojson` is a GeoJSON
@@ -1582,7 +1583,8 @@ pub fn text_bytes_in_lonlat_within(ds: &Dataset, format: &str, name_field: Optio
     crate::progress::check()?;
     let tally = Cell::default();
     let mut out = limit.buffer();
-    let input = TextInput { ds, walk: Walk::in_lonlat(ds, &to, heights.as_ref()), tally: &tally, name_field, crs: Crs::LonLat, geojson: None };
+    let input =
+        TextInput { ds, walk: Walk::in_lonlat(ds, &to, heights.as_ref()), tally: &tally, name_field, crs: Crs::LonLat, geojson: None };
     let made = text_format(format).write(input, &mut out);
     let Tally { unplaced, without_geometry, gpx_left_out, .. } = tally.get();
     limit.whole(made.map(|_| LonLatText { bytes: out.into_inner(), unplaced, without_geometry, gpx_left_out }))
@@ -5781,9 +5783,7 @@ impl<'a, W: std::io::Write> GeoJsonWriter<'a, W> {
   "crs": {"type": "name", "properties": {"name": "#,
                 )?;
                 serde_json::to_writer(&mut out, crs).map_err(geojson_write_error)?;
-                out.write_all(
-                    br#"}}"#,
-                )?;
+                out.write_all(br#"}}"#)?;
             }
             out.write_all(
                 br#",
@@ -5796,7 +5796,9 @@ impl<'a, W: std::io::Write> GeoJsonWriter<'a, W> {
                 serde_json::to_writer(&mut out, name).map_err(geojson_write_error)?;
             }
             if let Some(epsg) = crs_member {
-                out.write_all(format!(",\"crs\":{{\"type\":\"name\",\"properties\":{{\"name\":\"urn:ogc:def:crs:EPSG::{}\"}}}}", epsg).as_bytes())?;
+                out.write_all(
+                    format!(",\"crs\":{{\"type\":\"name\",\"properties\":{{\"name\":\"urn:ogc:def:crs:EPSG::{}\"}}}}", epsg).as_bytes(),
+                )?;
             } else if let Some(crs) = crs {
                 out.write_all(b",\"crs\":{\"type\":\"name\",\"properties\":{\"name\":")?;
                 serde_json::to_writer(&mut out, crs).map_err(geojson_write_error)?;
@@ -5804,13 +5806,7 @@ impl<'a, W: std::io::Write> GeoJsonWriter<'a, W> {
             }
             out.write_all(b",\"features\":[")?;
         }
-        Ok(GeoJsonWriter {
-            out,
-            names: geojson_names(fields),
-            first: true,
-            opts: opts.clone(),
-            bbox: rustgis_geom::Extent::EMPTY,
-        })
+        Ok(GeoJsonWriter { out, names: geojson_names(fields), first: true, opts: opts.clone(), bbox: rustgis_geom::Extent::EMPTY })
     }
 
     /// Writes the next features.
@@ -14031,7 +14027,8 @@ mod tests {
         assert!((400_000.0..600_000.0).contains(&easting(&text)), "{text}: in EPSG:32650, though held in WGS 84");
 
         // A download gives the same file.
-        let (bytes, left_out, _, _) = write_bytes_noted_within(&ds, "geojson", utm, "l.geojson", Default::default(), &Limit::none(), Some(&opts)).unwrap();
+        let (bytes, left_out, _, _) =
+            write_bytes_noted_within(&ds, "geojson", utm, "l.geojson", Default::default(), &Limit::none(), Some(&opts)).unwrap();
         assert_eq!(left_out, 0);
         assert_eq!(String::from_utf8(bytes).unwrap(), text);
 

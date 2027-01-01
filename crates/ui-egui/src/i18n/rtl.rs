@@ -241,8 +241,8 @@ fn fit_line(line: &str, max_width: f32, max_rows: Option<usize>, width: &dyn Fn(
 
 #[cfg(test)]
 mod tests {
+    use crate::i18n::{Lang, set_current};
     use rustgis_engine::data::display_marks::MARKS;
-    use crate::i18n::{set_current, Lang};
 
     /// What is painted: the display form without its marks.
     fn painted(s: &str) -> String {

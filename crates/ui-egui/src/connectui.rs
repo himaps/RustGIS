@@ -1186,8 +1186,9 @@ mod tests {
         let width = |h: &egui_kittest::Harness<'_, RustGisApp>, label: &str| h.get_by_label(label).rect().width();
         assert!(width(&h, "Copy setup prompt") < 170.0, "the plain one, before the yes");
         assert!(
-            (width(&h, "Let your Agents Control PandaGIS") - crate::assistantpane::tests::green(&h.ctx, "Let your Agents Control PandaGIS"))
-                .abs()
+            (width(&h, "Let your Agents Control PandaGIS")
+                - crate::assistantpane::tests::green(&h.ctx, "Let your Agents Control PandaGIS"))
+            .abs()
                 < 1.0
         );
         h.state_mut().connect.on = Some(true);

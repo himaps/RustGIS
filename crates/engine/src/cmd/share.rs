@@ -1347,8 +1347,17 @@ pub(crate) fn write_layer(
     let (written, left_out, skipped, table, unfit, null_numbers, moved, format_notes, dates) = if streamed_export {
         let ((e, table), layer) = match &chunks {
             Some((src, layer)) => (
-                rustgis_data::export::write_source_filtered(src.as_ref(), layer, Path::new(&path), crs, &gpkg, layout, keep, geojson.as_ref())
-                    .map_err(|e| super::exports::data_error(&e, path))?,
+                rustgis_data::export::write_source_filtered(
+                    src.as_ref(),
+                    layer,
+                    Path::new(&path),
+                    crs,
+                    &gpkg,
+                    layout,
+                    keep,
+                    geojson.as_ref(),
+                )
+                .map_err(|e| super::exports::data_error(&e, path))?,
                 layer,
             ),
             None => (
@@ -1419,12 +1428,13 @@ pub(crate) fn write_layer(
         // The layer's box in longitude/latitude comes back with the write, taken from the places
         // converted for the file when it is written there, so each is converted once.
         let (written, lonlat) = if let Some(room) = download {
-            let (bytes, left_out, notes, lonlat) =
-                room.encode(path, |limit| rustgis_data::io::write_bytes_noted_within(ds, &ext, crs, path, layout, limit, geojson.as_ref()))?;
+            let (bytes, left_out, notes, lonlat) = room
+                .encode(path, |limit| rustgis_data::io::write_bytes_noted_within(ds, &ext, crs, path, layout, limit, geojson.as_ref()))?;
             held = Some(std::sync::Arc::new(bytes));
             (PathWritten { left_out, table: None, notes, declaration_changes: DeclarationChanges::Unchanged }, lonlat)
         } else {
-            rustgis_data::io::write_path_placed(ds, Path::new(&path), crs, &gpkg, layout, geojson.as_ref()).map_err(|e| super::exports::data_error(&e, path))?
+            rustgis_data::io::write_path_placed(ds, Path::new(&path), crs, &gpkg, layout, geojson.as_ref())
+                .map_err(|e| super::exports::data_error(&e, path))?
         };
         lonlat_extent = Some(lonlat);
         let PathWritten { left_out, table, notes, declaration_changes: changes } = written;

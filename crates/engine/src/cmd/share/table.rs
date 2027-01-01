@@ -191,8 +191,9 @@ pub(in crate::cmd) fn table_work(s: &Session, p: &Value) -> Result<Work, String>
         let crs = rustgis_data::raster::Crs::LonLat;
         let mut held = None;
         let written = if let Some(room) = download {
-            let (bytes, left_out, notes, _) =
-                room.encode(&path, |limit| rustgis_data::io::write_bytes_noted_within(&ds, &ext, crs, &path, Default::default(), limit, None))?;
+            let (bytes, left_out, notes, _) = room.encode(&path, |limit| {
+                rustgis_data::io::write_bytes_noted_within(&ds, &ext, crs, &path, Default::default(), limit, None)
+            })?;
             held = Some(std::sync::Arc::new(bytes));
             super::PathWritten { left_out, table: None, notes, declaration_changes: super::DeclarationChanges::Unchanged }
         } else {

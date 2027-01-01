@@ -398,7 +398,8 @@ fn streamed_export_counts_query_omissions_across_chunks() {
     let layer = Dataset::new(ds.name.clone(), ds.geometry_type, ds.fields.clone());
     let (query, _) = Matcher::new(Some("@row_number BETWEEN 5 AND 7").into(), &layer);
     let path = d.join("export.geojson");
-    let (exported, _) = write_chunks_to(&src, &layer, &path, Crs::LonLat, &GpkgTable::default(), CHUNK_BYTES, query.as_ref(), None).unwrap();
+    let (exported, _) =
+        write_chunks_to(&src, &layer, &path, Crs::LonLat, &GpkgTable::default(), CHUNK_BYTES, query.as_ref(), None).unwrap();
     assert_eq!((exported.written, exported.query.filtered, exported.left_out), (3, ds.features.len() - 3, 0));
     let written = read_back(&path);
     let count_field = written.field_index("count").unwrap();
@@ -1138,7 +1139,8 @@ fn write_dataset_filtered_matches_whole_filter_and_gpkg_losses() {
     let query = Some("@row_number >= 2");
     let csv_stream = dir.join("stream.csv");
     let csv_whole = dir.join("whole.csv");
-    let (exported, _) = write_dataset_filtered(&ds, &csv_stream, Crs::LonLat, &GpkgTable::default(), Default::default(), query, None).unwrap();
+    let (exported, _) =
+        write_dataset_filtered(&ds, &csv_stream, Crs::LonLat, &GpkgTable::default(), Default::default(), query, None).unwrap();
     let mut whole = std::borrow::Cow::Borrowed(&ds);
     let report = filter_dataset(&mut whole, query).unwrap();
     crate::io::write_path_placed(&whole, &csv_whole, Crs::LonLat, &GpkgTable::default(), Default::default(), None).unwrap();
@@ -1147,7 +1149,8 @@ fn write_dataset_filtered_matches_whole_filter_and_gpkg_losses() {
     assert_eq!(std::fs::read_to_string(&csv_stream).unwrap(), std::fs::read_to_string(&csv_whole).unwrap());
 
     let gpkg_path = dir.join("stream.gpkg");
-    let (gpkg_exp, _) = write_dataset_filtered(&ds, &gpkg_path, Crs::LonLat, &GpkgTable::default(), Default::default(), query, None).unwrap();
+    let (gpkg_exp, _) =
+        write_dataset_filtered(&ds, &gpkg_path, Crs::LonLat, &GpkgTable::default(), Default::default(), query, None).unwrap();
     assert_eq!(gpkg_exp.written, 4);
     assert_eq!(gpkg_exp.text_in_dates, vec![0, 1, 0]);
     assert_eq!(gpkg_exp.unheld_yes_no, vec![0, 0, 1]);
