@@ -191,9 +191,21 @@ mod tests {
     /// always shows), and the list has no group that is gone.
     #[test]
     fn the_list_has_every_group_of_the_ribbon() {
-        // Of Settings and Help, which hide none.
-        const ALWAYS: [&str; 11] =
-            ["Theme", "Customize", "Language", "Start-up", "Zoom", "Datum Grids", "Map Tiles", "Performance", "Autosave", "Learn", "Help"];
+        // Of Settings and Help, which hide none. License is this fork's activation entry.
+        const ALWAYS: [&str; 12] = [
+            "Theme",
+            "Customize",
+            "Language",
+            "Start-up",
+            "Zoom",
+            "Datum Grids",
+            "Map Tiles",
+            "Performance",
+            "Autosave",
+            "Learn",
+            "Help",
+            "License",
+        ];
         let source = include_str!("../ribbon.rs");
         let code = &source[..source.find("\nmod tests {").unwrap()];
         let drawn: Vec<&str> = code.split(" group(ui, \"").skip(1).map(|s| &s[..s.find('"').unwrap()]).collect();
