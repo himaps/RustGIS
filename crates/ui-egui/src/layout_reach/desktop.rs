@@ -549,6 +549,14 @@ fn surfaces() -> Vec<Surface> {
         ],
         |a, _| a.dialogs.open == Some("extractTiles"),
     ));
+    all.push(Surface::new(
+        "dialog exportRaster",
+        vec![
+            ("map.addTiles", json!({"url":"https://tiles.invalid/world.tif","id":"atlas","name":"Atlas","visible":false})),
+            ("ui.exportRaster", json!({"tiles": 0})),
+        ],
+        |a, _| a.dialogs.open == Some("exportRaster"),
+    ));
     all
 }
 

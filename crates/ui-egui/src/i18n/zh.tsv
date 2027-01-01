@@ -281,6 +281,7 @@ Activate Map	激活地图
 Active class	当前类
 Adapt light to landforms	使光照适应地形
 Add	添加
+Add prefix / suffix	添加前缀 / 后缀
 Add\nData	添加\n数据
 Add ({n})	添加 ({n})
 Add a bar chart of a layer's numeric field.	添加图层数值字段的条形图。
@@ -633,6 +634,7 @@ API key in a header	请求头中的 API 密钥
 API key in the query	查询参数中的 API 密钥
 API key, if it needs one	API 密钥（如需要）
 API's own order	API 自身的顺序
+Append _1, _2 if it exists	已存在时追加 _1、_2
 Appends vector layers of the same geometry type into a new layer, optionally combining their attributes.	将几何类型相同的矢量图层追加到新图层，并可选择合并其属性。
 Application	应用程序
 Apply	应用
@@ -697,6 +699,7 @@ Ask a question about your data, or describe what to do with the map. The assista
 Ask about the map, or tell it what to do…	询问有关地图的问题，或告诉它要做什么…
 Ask about the map, or tell the Assistant what to do with it. It runs RustGIS's commands for you. Changes to the project can be undone; files it writes can't.	询问有关地图的问题，或告诉助手要做什么。它会替您运行 RustGIS 的命令。对工程的更改可以撤销；它写入的文件则不能。
 Ask about your data, or tell the assistant what to do with the map.	询问有关数据的问题，或告诉助手要对地图做什么。
+Ask before saving	保存前询问
 Ask before updating the dataset from this project	从此工程更新数据集前先询问
 Ask OpenRouter to exclude endpoints that collect request data. Turning this off permits more endpoints, subject to your OpenRouter account settings.	要求 OpenRouter 排除收集请求数据的端点。关闭后可使用更多端点，具体取决于你的 OpenRouter 账户设置。
 Ask Where to Unpack Packages	询问包的解压位置
@@ -753,6 +756,7 @@ Authorization	授权
 Auto	自动
 Auto (none from 20°)	自动（20° 起无）
 Auto Cache	自动缓存
+Auto rename	自动重命名
 Auto-complete (2 clicks)	自动完成（2 次单击）
 Auto-complete Profile	自动完成剖面
 Auto: the way the map comes out larger	自动：使地图显示更大的方向
@@ -1295,6 +1299,7 @@ Close Window	关闭窗口
 Close without applying the preview and stop any pending fit. Use Undo after applying a conversion.	关闭预览并停止待处理的拟合。已应用的转换可用“撤销”恢复。
 Close {name}	关闭 {name}
 Closest	最近距离
+Cloud Optimized GeoTIFF (COG)	云优化 GeoTIFF（COG）
 Clusters	聚类
 Coastal plain and escarpment	海岸平原与陡崖
 Coded values, one per line: code=description	编码值，每行一个：代码=描述
@@ -1355,9 +1360,11 @@ Compare two rasters	比较两个栅格
 Compare with	比较值
 Compass rose	罗盘玫瑰
 Completed	已完成
+Compression	压缩
 Concentric rings	同心圆环
 Condition	条件
 Configure a model	配置模型
+Confirm overwrite or skip on conflict	冲突时再确认覆盖或跳过
 Confirm uninstall	确认卸载
 Conflicts	冲突
 Conflicts: {area}	冲突：{area}
@@ -2093,6 +2100,7 @@ Empty Cache	清空缓存
 empty for AWS; https://… for others	AWS 留空；其他服务填写 https://… 地址
 Empty Index Cache	清空索引缓存
 Empty the script and its results ({keys} brings the script back)	清空脚本及其结果（按 {keys} 可恢复脚本）
+Enable	启用
 Enable Editing	启用编辑
 Enable editing	启用编辑
 Enable editing before drawing an annotation.	绘制注记前请先开启编辑。
@@ -2181,6 +2189,7 @@ Exclude this one	排除此项
 Exclude up to {limit}	最多排除 {limit} 个
 Exclude…	排除…
 Existing field	现有字段
+Existing file handling	同名文件处理
 Existing Template	现有模板
 exit rotary	驶出转盘
 exit roundabout	驶出环岛
@@ -2352,12 +2361,14 @@ Figure {n} value	数字 {n} 数值
 Figures	关键数字
 File	文件
 file	文件
+File already exists	同名文件已存在
 File bridge only	仅文件桥接
 File bridge: the script ran	文件桥接：脚本已运行
 File bridge: {error}	文件桥接：{error}
 File export	文件导出
 File menu	文件菜单
 File name	文件名
+File name preview	文件名预览
 file path	文件路径
 Files ({n})	文件（{n}）
 Fill	填充
@@ -3099,6 +3110,7 @@ Keep the data shown now. The layer stays marked; a newer change is reported agai
 Keep the labelled features fixed as the map moves.	地图移动时保持已标注要素不变。
 Keep the last drawing tool active after each graphic.	每次绘制图形后保持上一个绘图工具处于活动状态。
 Keep the last tool active	保持上一个工具处于活动状态
+Keep the original; write nothing	保留原文件，不写出
 Keep Them	保留它们
 Keep this endpoint under Data Sources › Connections, without its password or keys	将此端点保存在数据源 › 连接下，不含其密码或密钥
 Keep this result	保留此结果
@@ -4322,6 +4334,7 @@ Outline width	轮廓宽度
 Outlines {frame}	轮廓 {frame}
 OUTPUT	输出
 Output	输出
+Output file name	输出文件名
 output layer name	输出图层名称
 Output Name	输出名称
 Output Type	输出类型
@@ -4341,7 +4354,11 @@ Overture Maps	Overture Maps
 Overture Maps' open data: buildings, places, transportation, administrative divisions, base layers and addresses. Where the map is, its features are read in place from Overture's GeoParquet files (zoom to a city or smaller); the whole world comes as map tiles.	Overture Maps 的开放数据：建筑物、地点、交通、行政区划、基础图层和地址。地图所在范围内的要素从 Overture 的 GeoParquet 文件就地读取（需缩放到城市或更小范围）；全球范围则以地图瓦片提供。
 Overture Maps…	Overture Maps…
 Overview	概览
+Overviews	概视图
+Overwrite	覆盖
+Overwrite existing file	覆盖同名文件
 Overwrite existing values	覆盖现有值
+Overwrite {name}?	是否覆盖 {name}？
 Own	自定义
 Package	打包
 Package a trained deep learning model.	打包已训练的深度学习模型。
@@ -4933,6 +4950,7 @@ Rename Map	重命名地图
 Rename Map Theme	重命名地图主题
 Rename Project	重命名工程
 Rename Service Group	重命名服务组
+Renamed to avoid overwriting: {name}	为避免覆盖已重命名：{name}
 Rename…	重命名…
 Rendering	渲染
 Renew Earth Engine Layer	续期 Earth Engine 图层
@@ -4953,6 +4971,7 @@ Replace (Enter)	替换（Enter）
 Replace All	全部替换
 Replace All would make the script larger than 1 MB: nothing was replaced	全部替换会使脚本超过 1 MB：未替换任何内容
 Replace every match (one step of Undo)	替换每个匹配项（撤销为一步）
+Replace the existing file	直接替换已有文件
 Replace Web Layer	替换 Web 图层
 Replaced the saved formula {name}	已替换保存的公式 {name}
 Replacement	替换路径
@@ -5754,6 +5773,9 @@ sketch vertex undo	sketch vertex undo
 Skill (SKILL.md or .zip)	技能（SKILL.md 或 .zip）
 Skills	技能
 Skills for the AI Assistant: {names}	AI 助手的技能：{names}
+Skip	跳过
+Skip existing file	跳过同名文件
+Skipped existing file: {name}	已跳过同名文件：{name}
 Skipped rows with missing or non-finite values: {n}	已跳过值缺失或非有限值的行：{n}
 Sky visibility	天空可见度
 Slide 16:9	幻灯片 16:9
@@ -6001,6 +6023,7 @@ Subreport: {name}	子报表：{name}
 Subtitle	副标题
 Subtypes	子类型
 Subtypes, one per line: code=name	子类型，每行一个：代码=名称
+Suffix	后缀
 Suggested filename: {name}	建议文件名：{name}
 Suitability Modeler	适宜性建模器
 Sum	总和
@@ -6397,6 +6420,7 @@ The map is no longer in the project; reopen the dialog for the intended map.	该
 The map is tilted. Circle and box editing requires zero pitch.	地图处于倾斜状态。编辑圆形和矩形框需要俯仰角为零。
 the map isn't on screen in RustGIS (a layout or the catalog is shown), so it was drawn offscreen	RustGIS 中地图未显示在屏幕上（正在显示布局或目录），因此已在屏幕外绘制
 the map it was asked for isn't open	所请求的地图未打开
+The map or layer changed. Open Export Raster again.	地图或图层已变化，请重新打开“导出栅格”。
 The map view as it is now	当前的地图视图
 The map view doesn't overlap the DEM	地图视图与 DEM 不重叠
 The map was switched or renamed since the bookmark was picked: pick it again.	自选择书签后，地图已切换或重命名：请重新选择。
@@ -6910,6 +6934,7 @@ Tile layer has changed; search again	瓦片图层已更改；请重新搜索
 Tile layer not found	未找到瓦片图层
 Tile Layer Properties	瓦片图层属性
 Tile Layers	瓦片图层
+Tile size	分块大小
 tile zoom range	瓦片缩放范围
 Tiles	瓦片
 Tiles of {size} px	{size} px 瓦片

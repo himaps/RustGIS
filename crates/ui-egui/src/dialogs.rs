@@ -59,6 +59,7 @@ pub struct Dialogs {
     /// next one that opens under the same name (the drawings of a drop, one after the other).
     pub(crate) opened: u64,
     pub(crate) extract: Option<crate::extracttiles::Form>,
+    pub(crate) export_raster: Option<crate::exportraster::Form>,
     pub(crate) point_read: Option<PointRead>,
     pub(crate) point_focus: bool,
     /// Project Properties: the system text last read, and what was said of it (and whether that is
@@ -822,6 +823,7 @@ pub fn show(app: &mut RustGisApp, ctx: &egui::Context) {
         "zarr" => "Add Zarr Variable",
         "exportLayer" => "Export Features",
         "exportTable" => "Export Table",
+        "exportRaster" => "Export Raster",
         "saveProject" => "Save Project As",
         "exportOrbit" => "Export Orbit",
         "renameMap" => "Rename Map",
@@ -855,6 +857,7 @@ pub fn show(app: &mut RustGisApp, ctx: &egui::Context) {
 
     let preferred_width = match which {
         "zarr" => 660.0,
+        "exportRaster" => 580.0,
         "addTiles" | "extractTiles" | "addUrl" | "addService" | "s3" => 560.0,
         "newConnection" | "editConnection" | "chooseConnection" | "s3Connections" => 520.0,
         _ => 440.0,
@@ -1195,6 +1198,7 @@ pub fn show(app: &mut RustGisApp, ctx: &egui::Context) {
             }
             "addTiles" => close = add_tiles(app, ui),
             "extractTiles" => close = crate::extracttiles::show(app, ui),
+            "exportRaster" => close = crate::exportraster::dialog(app, ui),
             "addCsv" => close = add_csv(app, ui),
             "addDxf" => close = add_dxf(app, ui),
             "findPlace" => close = crate::geocodeui::find_place(app, ui),
@@ -1503,6 +1507,13 @@ pub fn show(app: &mut RustGisApp, ctx: &egui::Context) {
     }
 }
 
+/// Closes the dialog `which` from a module that finishes it after the picker answers.
+pub(crate) fn close(app: &mut RustGisApp, which: &'static str) {
+    if app.dialogs.open == Some(which) {
+        closed(app, which);
+    }
+}
+
 /// Closes the dialog `which`, dropping what was read for it.
 fn closed(app: &mut RustGisApp, which: &str) {
     app.dialogs.open = None;
@@ -1514,6 +1525,7 @@ fn closed(app: &mut RustGisApp, which: &str) {
     // The forms their own modules keep, as their Cancel drops them (a listing on its way with it).
     app.dialogs.geometry = None;
     app.dialogs.repair = None;
+    app.dialogs.export_raster = None;
     if which == "addDatabase" {
         app.dialogs.b.clear();
     }
@@ -2446,7 +2458,7 @@ fn add_csv(app: &mut RustGisApp, ui: &mut egui::Ui) -> bool {
         let found = csv_columns(file, app.dialogs.mode, crs);
         show_columns(&mut app.dialogs, found);
     }
-    buttons_with_enter(app, ui, "Add", true, !crs_enter, |app| {
+    buttons_with_enter(app, ui, "Add", true, !crs_enter, true, |app| {
         let mut p = json!({});
         if app.dialogs.csv_picked {
             for (key, v) in [("x", &app.dialogs.a), ("y", &app.dialogs.b), ("wkt", &app.dialogs.c)] {
@@ -3918,7 +3930,13 @@ pub(crate) fn buttons_enabled(
     enabled: bool,
     f: impl FnOnce(&mut RustGisApp) -> Result<(), String>,
 ) -> bool {
-    buttons_with_enter(app, ui, ok, enabled, true, f)
+    buttons_with_enter(app, ui, ok, enabled, true, true, f)
+}
+
+/// OK/Cancel row whose submit hands the work to something that answers later (a picker, a
+/// background job): a submit that succeeds does not close the dialog, the late answer does.
+pub(crate) fn buttons_stay(app: &mut RustGisApp, ui: &mut egui::Ui, ok: &str, f: impl FnOnce(&mut RustGisApp) -> Result<(), String>) -> bool {
+    buttons_with_enter(app, ui, ok, true, true, false, f)
 }
 
 /// OK/Cancel row where Enter submission can be suppressed when a child field (such as a CRS input)
@@ -3929,6 +3947,7 @@ fn buttons_with_enter(
     ok: &str,
     enabled: bool,
     allow_enter: bool,
+    close_on_ok: bool,
     f: impl FnOnce(&mut RustGisApp) -> Result<(), String>,
 ) -> bool {
     let mut close = false;
@@ -3949,7 +3968,7 @@ fn buttons_with_enter(
         }
         if enabled && (submit.clicked() || enter) {
             match f(app) {
-                Ok(()) => close = true,
+                Ok(()) => close = close_on_ok,
                 Err(e) => {
                     app.dialogs.error = Some(e);
                     // Enter or the click took the focus: the next key is for the name, not the pane

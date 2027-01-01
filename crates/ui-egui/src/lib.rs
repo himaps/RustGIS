@@ -52,6 +52,7 @@ mod editpanes;
 mod embeddingsui;
 #[cfg(not(target_arch = "wasm32"))]
 mod exportjob;
+mod exportraster;
 mod exprcomplete;
 mod extensionsui;
 mod extracttiles;
@@ -9311,81 +9312,22 @@ impl RustGisApp {
                 return self.run_offering("share.exportRaster", &name, json!({}), None);
             }
             "ui.exportRaster" => {
-                // A tile layer (the one its menu names, else the one picked) is written over the
-                // view at the zoom it shows.
-                // A tile layer asked for by name or index is that one or none, never another.
-                let tile = match p.get("tiles").filter(|t| !t.is_null()) {
-                    Some(v) => {
-                        let all = &self.session.map().tiles;
-                        let named = v.as_str().and_then(|n| all.iter().position(|t| t.name.eq_ignore_ascii_case(n.trim())));
-                        match v.as_u64().and_then(|i| usize::try_from(i).ok()).or(named).filter(|i| *i < all.len()) {
-                            Some(i) => Some(i),
-                            None => {
-                                let why = tl!("No such tile layer").to_string();
-                                self.session.notify(why.clone(), true);
-                                return Err(why);
-                            }
-                        }
+                // The options dialog captures the layer or tile layer, then asks for the path and
+                // applies the same-name policy before the background export starts.
+                let form = match exportraster::Form::new(&self.session, p) {
+                    Ok(form) => form,
+                    Err(e) => {
+                        self.session.notify(e.clone(), true);
+                        return Err(e);
                     }
-                    None => self.session.selected_tile(),
                 };
-                let tiles = self.session.map().tiles.get(tile.unwrap_or(usize::MAX)).map(|t| t.name.clone());
-                let name = match &tiles {
-                    Some(t) => format!("{t}.tif"),
-                    None => self
-                        .session
-                        .active_layer
-                        .and_then(|id| self.session.map().layer(id))
-                        .map(|l| format!("{}.tif", l.name))
-                        .unwrap_or_default(),
-                };
-                // Neither a tile layer nor a raster: said before the save dialog, not after it.
-                let raster = self.session.active_layer.and_then(|id| self.session.map().layer(id)).is_some_and(|l| l.is_raster());
-                if tiles.is_none() && !raster {
-                    let why = tl!("Select a raster or tile layer in the Layers pane first").to_string();
-                    self.session.notify(why.clone(), true);
-                    return Err(why);
-                }
-                let tile = tile.filter(|_| tiles.is_some());
-                let owner = dialogs::MapOwner::of(&self.session);
-                let tile_target = tile.and_then(|i| self.session.map().tiles.get(i).map(|t| (i, t.id.clone(), t.kind)));
-                let layer_target = if tile_target.is_none() {
-                    self.session.active_layer.and_then(|id| self.session.map().layer(id)).map(|l| (l.id, l.instance_id()))
-                } else {
-                    None
-                };
-                return self.ask_save(&name, &["tif", "tiff"], tl!("GeoTIFF"), move |app, picked| {
-                    if let Some(path) = picked {
-                        if !owner.holds(&app.session) {
-                            stale_pick(app, tl!("the project or map"));
-                            return Ok(Value::Null);
-                        }
-                        let alive = if let Some((i, id, kind)) = &tile_target {
-                            app.session.map().tiles.get(*i).is_some_and(|t| t.id == *id && t.kind == *kind)
-                        } else if let Some((id, instance)) = layer_target {
-                            app.session.map().layer(id).is_some_and(|l| l.instance_id() == instance)
-                        } else {
-                            false
-                        };
-                        if !alive {
-                            stale_pick(app, tl!("the layer or tile layer"));
-                            return Ok(Value::Null);
-                        }
-                        let params = match tile {
-                            Some(i) => json!({"path": path, "tiles": i}),
-                            None => match layer_target {
-                                Some((id, _)) => json!({"path": path, "layer": id}),
-                                None => json!({"path": path}),
-                            },
-                        };
-                        // Written on a thread of its own, with progress and Cancel in the status bar.
-                        #[cfg(not(target_arch = "wasm32"))]
-                        return exportjob::start(app, "share.exportRaster", params);
-                        #[cfg(target_arch = "wasm32")]
-                        return app.run("share.exportRaster", params);
-                    }
-                    Ok(Value::Null)
+                self.dialogs.replace_with(dialogs::Dialogs {
+                    open: Some("exportRaster"),
+                    export_raster: Some(form),
+                    reset_collapse: true,
+                    ..Default::default()
                 });
+                return Ok(Value::Null);
             }
             "ui.exportMap" => {
                 let name = format!("{}.png", self.session.map().name);
