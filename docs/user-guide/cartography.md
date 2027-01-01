@@ -466,6 +466,25 @@ layer.orderClasses={"layer":"Hazard","values":["High","Medium","Low"]}
 layer.orderClasses={"layer":"Hazard","by":"name"}
 ```
 
+**Roads by Type** draws a line layer of roads as a road map. The Symbology pane has the button when
+the layer has road types in a field `highway` (OpenStreetMap), `class` (Overture Maps) or `fclass`
+(Geofabrik); in a large layer it can take a moment to appear, as the features are looked at in the
+background. Reading the types shows its progress and can be cancelled. Each type gets its width and colour, the larger roads a casing, cycleways,
+paths and tracks dashes, and the more important road is drawn on top where two cross. `motorway_link`
+and the other links go with their road, as one legend entry. The palettes are **Classic**, **Quiet
+Greys** for roads that are only context, and **Night** for a dark basemap. Types it doesn't know are
+drawn as `<all other values>`, and a notice names them (of a layer read in place, those in the view).
+A width by field and expressions for the stroke's colour or width would draw over the classes, so they
+are removed, and a notice says so; Undo brings them back. The result is ordinary Unique Values: change
+a class's colour or width there, and its casing with **Strokes for**. It classes the types in the
+layer now; of a layer read in place, all types it knows. By command, `field` names another field with
+OpenStreetMap's values:
+
+```text
+layer.styleRoads={"layer":"Roads","palette":"quiet"}
+layer.styleRoads={"layer":"Streets","field":"road_type"}
+```
+
 `value` names a Unique Values class, `index` a Graduated Colors class (0 is the lowest) and
 `other` the `<all other values>` class; `outline` sets a class's outline colour.
 `#RRGGBBAA` sets the fill opacity exactly for every geometry type: `FF` is fully opaque for
@@ -985,7 +1004,11 @@ Turn labels on per layer (Labeling › Labels › **Label**), then:
 - **Weight** (Labeling pane › Position): where labels compete for a place, the heavier class's
   label wins, whatever its layer's place in the list, as QGIS's label priority (0 to 10, 5 to
   start with). Between equal weights the layer above wins, then the class listed first, then the
-  class's **Priority field**, then the bigger polygon, then the name whose box, with its line
+  class's **Priority field**. With **Try other places inside and around the polygon**, names that fit
+  inside go next, those with the least room to move first. RustGIS estimates that room from the
+  spread of the places it found inside at the chosen size, on one line if possible, otherwise on
+  two if stacking is on. Among ties and names that don't fit, the bigger polygon comes first.
+  With the option off, the bigger polygon still comes first. Next comes the name whose box, with its line
   breaks, is smaller, as more names fit that way (so for points and lines, which have no area;
   names sized by an expression go as the rows do, or the biggest would all come last); labels moved
   by hand still come before all of them. So the rivers' names can win over the towns' without moving

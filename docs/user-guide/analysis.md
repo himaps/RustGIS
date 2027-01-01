@@ -2816,7 +2816,9 @@ keeps the project as it is, in memory until it closes, `project.checkpoints` lis
 came since. It keeps the project's file and doesn't save. Files written and edits saved to a
 GeoPackage or PostGIS since then stay as they are, and an agent can't restore over changes you made.
 Up to 10 checkpoints are kept, within a budget of their own the size of `undoBytes`; the oldest are
-dropped, and a message names them.
+dropped, and a message names them. `project.deleteCheckpoint={"name": "before relief"}` deletes one
+you no longer need and frees the memory only it holds. That can't be undone, and an agent can't
+delete a checkpoint you took.
 
 Before an edit of a layer's or table's features or fields, RustGIS checks that this copy fits
 beside what it already holds: the open layers, tables and rasters, what only Undo and Redo keep,
@@ -3091,6 +3093,12 @@ gives an error and leaves the
 original steps intact. References to a step that is not earlier in the model, or has no layer
 output, also stop graph conversion before data can be dropped. Larger models can still run as
 steps or be shared as a web tool.
+
+Among the tools whose connections are ready, a graph runs the one furthest to the left first. Where
+a step changes a layer already on the map (the Select tools, Trace Network's selection, Calculate
+Geometry Attributes), the conversion and **Arrange** keep it in order with the other steps that read
+that layer, so a tool placed after a selection still takes the selected features. Steps that share
+no such layer may change places.
 
 In a multi-layer step, use `["%1", "Countries"]` to combine the first output with Countries.
 The text list `"%1;Countries"` names two layers literally. For tools that accept files on an
